@@ -568,6 +568,15 @@
                 },
                 deep: true
             },
+            realTimeState (current, previous) {
+                const { state } = current
+                const { state: oldState } = previous
+                const isRunningChanged = state !== oldState && [state, oldState].includes('RUNNING')
+                    && oldState !== 'READY'
+                if (isRunningChanged && this.nodeDetailConfig.component_code === 'remote_plugin') {
+                    this.loadNodeInfo()
+                }
+            },
             nodeDisplayStatus: {
                 handler (val) {
                     // 设置节点树状态
@@ -810,6 +819,7 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
+                this.$set(record, 'outputMediaTypes', this.getOutputMediaTypes())
                 this.$set(record, 'outputs', outputs)
                 this.$set(record, 'inputs', inputsInfo)
                 this.$set(record, 'failInfo', failInfo)
@@ -843,6 +853,13 @@
                     console.log(e)
                 }
             },
+            getOutputMediaTypes () {
+                if (!this.isThirdPartyNode || !this.pluginOutputs) return {}
+                return this.pluginOutputs.reduce((acc, output) => {
+                    if (output.mediaType) acc[output.key] = output.mediaType
+                    return acc
+                }, {})
+            },
             async getNodeConfig (type, version, pluginVersion) {
                 if (
                     atomFilter.isConfigExists(type, version, this.atomFormConfig)
@@ -871,6 +888,7 @@
                                     name: val.title,
                                     key,
                                     type: val.type,
+                                    mediaType: val.contentMediaType,
                                     schema: { description: val.description || '--' }
                                 })
                             }
