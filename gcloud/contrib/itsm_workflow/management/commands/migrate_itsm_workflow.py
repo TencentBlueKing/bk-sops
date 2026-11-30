@@ -17,7 +17,7 @@ from io import BytesIO
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
-from gcloud.utils.admin import get_admin_username
+from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from packages.bkapi.bk_itsm4.shortcuts import get_client_by_username
 
 logger = logging.getLogger("root")
@@ -30,7 +30,12 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         tenant_id = options.get("tenant_id")
 
-        client = get_client_by_username(get_admin_username(), stage=settings.BK_APIGW_STAGE_NAME)
+        if not tenant_id:
+            logger.error("tenant_id is required")
+            return
+
+        username = get_bk_username_by_tenant(tenant_id)
+        client = get_client_by_username(username, stage=settings.BK_APIGW_STAGE_NAME)
         # 注册itsm system
         try:
             client.api.system_create(
