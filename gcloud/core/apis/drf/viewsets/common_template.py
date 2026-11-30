@@ -27,6 +27,7 @@ from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.common_template.signals import post_template_save_commit
 from gcloud.contrib.audit.utils import bk_audit_add_event
 from gcloud.contrib.collection.models import Collection
@@ -281,10 +282,10 @@ class CommonTemplateViewSet(GcloudModelViewSet):
 
         # 安全检查：全局流程只能由创建者租户编辑
         # 理念：全局流程"读共享、写隔离"
-        if template.tenant_mode == 'global' and template.tenant_id != request.user.tenant_id:
+        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot edit global template created by other tenant. "
-                "Global templates can only be edited by the creator tenant."
+                "Global templates can only be edited by the system tenant."
             )
 
         serializer = CreateCommonTemplateSerializer(
@@ -338,10 +339,10 @@ class CommonTemplateViewSet(GcloudModelViewSet):
         template = self.get_object()
 
         # 安全检查：全局流程只能由创建者租户编辑
-        if template.tenant_mode == 'global' and template.tenant_id != request.user.tenant_id:
+        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot edit global template created by other tenant. "
-                "Global templates can only be edited by the creator tenant."
+                "Global templates can only be edited by the system tenant."
             )
 
         editor = request.user.username
@@ -374,10 +375,10 @@ class CommonTemplateViewSet(GcloudModelViewSet):
 
         # 安全检查：全局流程只能由创建者租户删除
         # 理念：全局流程"读共享、写隔离"
-        if template.tenant_mode == 'global' and template.tenant_id != request.user.tenant_id:
+        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot delete global template created by other tenant. "
-                "Global templates can only be deleted by the creator tenant."
+                "Global templates can only be deleted by the system tenant."
             )
 
         can_delete, message = manager.can_delete(template)
