@@ -317,7 +317,10 @@ def resources_for_common_flow_obj(common_flow_obj, tenant_id=None):
 
 
 def resources_list_for_common_flows(common_flow_id_list, tenant_id):
-    qs = CommonTemplate.objects.tenant_filter(tenant_id).filter(
+    # 鉴权名单不做租户过滤：跨租户流程进入名单后，由 PermissionService.validate_local_resources
+    # 内部仍带 tenant_filter 的 local_resource_queryset 识别并抛 IAMResourceNotFound，实现跨租户越权拦截。
+    # tenant_id 参数保留以兼容调用方签名。
+    qs = CommonTemplate.objects.filter(
         id__in=common_flow_id_list, is_deleted=False
     ).values(
         "id", "pipeline_template__creator", "pipeline_template__name"
