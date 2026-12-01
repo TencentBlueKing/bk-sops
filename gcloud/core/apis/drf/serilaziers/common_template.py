@@ -98,7 +98,7 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
     tenant_id = serializers.CharField(help_text="租户ID", required=False)
     tenant_mode = serializers.ChoiceField(
         choices=TENANT_MODE_CHOICES,
-        help_text="租户模式：single 单租户（默认）；global 全租户（仅 system 租户可设置）",
+        help_text="租户模式：single 单租户（默认）；global 全租户（读共享、写隔离，仅 system 租户可设置）",
         required=False,
     )
     project_scope = serializers.ListSerializer(

@@ -887,7 +887,6 @@
         }
     }
 }
-
 .tenant-mode-tip {
     margin-left: 10px;
     font-size: 12px;
