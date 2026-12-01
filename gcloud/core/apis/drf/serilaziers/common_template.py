@@ -232,7 +232,7 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             tenant_mode = tenant_mode or TENANT_MODE_SINGLE
             if tenant_mode == TENANT_MODE_GLOBAL:
                 if user.tenant_id != SYSTEM_TENANT_ID:
-                    raise serializers.ValidationError(_("仅 system 租户可将公共流程设置为全局共享模式"))
+                    raise serializers.ValidationError(_("仅 system 租户可将公共流程设置为全租户共享模式"))
                 attrs["tenant_id"] = ""
             else:
                 attrs["tenant_id"] = user.tenant_id

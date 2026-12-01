@@ -280,8 +280,8 @@ class CommonTemplateViewSet(GcloudModelViewSet):
         partial = kwargs.pop("partial", False)
         template = self.get_object()
 
-        # 安全检查：全局流程只能由创建者租户编辑
-        # 理念：全局流程"读共享、写隔离"
+        # 安全检查：全租户流程只能由创建者租户编辑
+        # 理念：全租户流程"读共享、写隔离"
         if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot edit global template created by other tenant. "
@@ -338,7 +338,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     def update_specific_fields(self, request, *args, **kwargs):
         template = self.get_object()
 
-        # 安全检查：全局流程只能由创建者租户编辑
+        # 安全检查：全租户流程只能由创建者租户编辑
         if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot edit global template created by other tenant. "
@@ -373,8 +373,8 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     def destroy(self, request, *args, **kwargs):
         template = self.get_object()
 
-        # 安全检查：全局流程只能由创建者租户删除
-        # 理念：全局流程"读共享、写隔离"
+        # 安全检查：全租户流程只能由创建者租户删除
+        # 理念：全租户流程"读共享、写隔离"
         if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
             raise PermissionDenied(
                 "Cannot delete global template created by other tenant. "

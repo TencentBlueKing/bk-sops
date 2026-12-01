@@ -43,6 +43,12 @@
                             @change="onFileChange" />
                     </div>
                 </bk-alert>
+                <div
+                    v-if="common && isMultiTenantMode && isSystemTenant"
+                    class="global-switch-wrap">
+                    <bk-switcher v-model="isGlobalAll"></bk-switcher>
+                    <span>{{ $t('本批导入流程全部设为全租户') }}</span>
+                </div>
                 <div class="table-title">
                     <span>{{ $t('文件解析流程') + $t('（') }}{{ ('file' in importData.error) ? 0 : importData.yaml_docs.length }}{{ $t('）') }}</span>
                 </div>
@@ -92,6 +98,19 @@
                                     </bk-option>
                                 </bk-select>
                             </div>
+                        </template>
+                    </bk-table-column>
+                    <bk-table-column
+                        v-if="common && isMultiTenantMode && isSystemTenant"
+                        :label="$t('是否全租户')"
+                        :width="120"
+                        :render-header="renderTableHeader">
+                        <template slot-scope="{ row }">
+                            <bk-switcher
+                                :value="getTenantModeValue(row)"
+                                :disabled="row.refer !== 'noOverrider'"
+                                @change="handleTenantModeChange($event, row)">
+                            </bk-switcher>
                         </template>
                     </bk-table-column>
                     <div class="empty-data" slot="empty">
@@ -165,6 +184,19 @@
                                         </bk-option>
                                     </bk-select>
                                 </div>
+                            </template>
+                        </bk-table-column>
+                        <bk-table-column
+                            v-if="common && isMultiTenantMode && isSystemTenant"
+                            :label="$t('是否全租户')"
+                            :width="120"
+                            :render-header="renderTableHeader">
+                            <template slot-scope="{ row }">
+                                <bk-switcher
+                                    :value="getTenantModeValue(row)"
+                                    :disabled="row.refer !== 'noOverrider'"
+                                    @change="handleTenantModeChange($event, row)">
+                                </bk-switcher>
                             </template>
                         </bk-table-column>
                         <div class="empty-data" slot="empty">
@@ -273,10 +305,20 @@
                     current: 1,
                     count: 0,
                     limit: 15
-                }
+                },
+                tenantModes: {}, // 可读 id -> 'global' | 'single'
+                isGlobalAll: false // 总开关：一键将新建流程置为全租户
             }
         },
         computed: {
+            // 是否 system 租户
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
+            },
+            // 是否多租户模式
+            isMultiTenantMode () {
+                return !!window.ENABLE_MULTI_TENANT_MODE
+            },
             // 顶层流程
             topFlowTableList () {
                 return this.topFlowList.slice((this.topFlowPagination.current - 1) * 5, this.topFlowPagination.current * 5)
@@ -294,6 +336,17 @@
                         return acc
                     }, {})
                 }
+            }
+        },
+        watch: {
+            // 总开关变化时批量设置新建流程的租户模式（覆盖/复用流程不参与）
+            isGlobalAll (val) {
+                const mode = val ? 'global' : 'single'
+                this.topFlowList.concat(this.subFlowList).forEach(item => {
+                    if (item.refer === 'noOverrider') {
+                        this.$set(this.tenantModes, item.meta.id, mode)
+                    }
+                })
             }
         },
         created () {
@@ -321,6 +374,9 @@
                             item.refer = 'noOverrider'
                         })
                         this.overriders = {}
+                        // 重新上传文件时重置租户模式状态，避免沿用上一次的选择
+                        this.tenantModes = {}
+                        this.isGlobalAll = false
                         this.topFlowPagination = {
                             current: 1,
                             count: ('file' in res.data.error) ? 0 : this.topFlowList.length
@@ -460,6 +516,26 @@
                     return errors
                 }
                 return null
+            },
+            // 计算「是否全租户」开关的显示值：
+            // - 覆盖流程：读被覆盖目标流程的真实 tenant_mode（方案 A：覆盖不改租户模式）
+            // - 新建流程：读用户选择的 tenantModes
+            // - 复用流程：不新建，恒为 false（开关已禁用）
+            getTenantModeValue (row) {
+                if (row.refer === 'overrider') {
+                    const targetId = this.overriders[row.meta.id]
+                    const list = this.common ? this.commonTemplateList : this.templateList
+                    const target = list.find(item => item.id === targetId)
+                    return !!(target && target.tenant_mode === 'global')
+                }
+                if (row.refer === 'noOverrider') {
+                    return this.tenantModes[row.meta.id] === 'global'
+                }
+                return false
+            },
+            // 切换单个流程的租户模式
+            handleTenantModeChange (val, row) {
+                this.$set(this.tenantModes, row.meta.id, val ? 'global' : 'single')
             },
             onFileChange (e) {
                 const file = e.target.files[0]
@@ -634,6 +710,7 @@
                     data.append('data_file', this.file)
                     data.append('override_mappings', JSON.stringify(this.overriders))
                     data.append('refer_mappings', JSON.stringify(this.reference))
+                    data.append('tenant_modes', JSON.stringify(this.tenantModes))
                     if (this.common) {
                         data.append('template_type', 'common')
                     } else {
@@ -661,6 +738,8 @@
                 this.checkResult = false
                 this.overriders = {}
                 this.reference = {}
+                this.tenantModes = {}
+                this.isGlobalAll = false
                 if (this.$refs.tplFile) {
                     this.$refs.tplFile.value = null
                 }
@@ -717,6 +796,16 @@
     .tpl-overrider-select {
         display: flex;
         align-items: center;
+    }
+    .global-switch-wrap {
+        display: flex;
+        align-items: center;
+        margin-top: 12px;
+        font-size: 12px;
+        color: #313238;
+        & > span {
+            margin-left: 8px;
+        }
     }
     .check-msg-title {
         margin-top: 26px;

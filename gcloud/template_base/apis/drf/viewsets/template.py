@@ -78,10 +78,10 @@ class CommonTemplateViewSet(TemplateViewSet):
     def get_queryset(self):
         """
         IAM V4 的多租户过滤逻辑
-        支持全局模式（tenant_mode='global'）和单租户模式（tenant_mode='single'）
+        支持全租户模式（tenant_mode='global'）和单租户模式（tenant_mode='single'）
         """
         queryset = super().get_queryset()
         tenant_id = self.request.user.tenant_id
-        # 支持全局流程：返回 global 流程 + 本租户的流程
+        # 支持全租户流程：返回 global 流程 + 本租户的流程
         queryset = queryset.filter(Q(tenant_mode='global') | Q(tenant_id=tenant_id))
         return queryset

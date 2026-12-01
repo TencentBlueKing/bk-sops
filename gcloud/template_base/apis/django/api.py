@@ -29,6 +29,8 @@ from rest_framework.request import Request
 
 from gcloud import err_code
 from gcloud.conf import settings
+from gcloud.common_template.models import CommonTemplate
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
 from gcloud.contrib.audit.operations import audit_imported_templates
 from gcloud.core.models import Project
 from gcloud.exceptions import FlowExportError
@@ -298,13 +300,37 @@ def import_yaml_templates(request: Request):
     template_type = request.data.get("template_type")
     project_id = request.data.get("project_id")
     template_kwargs = request.data.get("template_kwargs") or {}
+    tenant_modes = request.data.get("tenant_modes") or {}
 
     bk_biz_id = None
     if template_type == "project" and project_id:
         template_kwargs.update({"project_id": int(project_id)})
         bk_biz_id = Project.objects.filter(id=project_id).only("bk_biz_id").first().bk_biz_id
     elif template_type == "common":
-        template_kwargs.update({"tenant_id": request.user.tenant_id})
+        # 后端强制校验：仅 system 租户可导入 global，防止绕过前端直接构造请求
+        if TENANT_MODE_GLOBAL in tenant_modes.values() and request.user.tenant_id != SYSTEM_TENANT_ID:
+            return JsonResponse(
+                {
+                    "result": False,
+                    "data": None,
+                    "message": _("仅 system 租户可将公共流程导入为全租户模式"),
+                    "code": err_code.UNKNOWN_ERROR.code,
+                }
+            )
+        # 后端强制校验：仅 system 租户可覆盖导入 global 流程，防止越权篡改 global 内容与更新人
+        if request.user.tenant_id != SYSTEM_TENANT_ID and override_mappings:
+            global_override_ids = CommonTemplate.objects.filter(
+                id__in=list(override_mappings.values()), tenant_mode=TENANT_MODE_GLOBAL, is_deleted=False
+            ).values_list("id", flat=True)
+            if global_override_ids:
+                return JsonResponse(
+                    {
+                        "result": False,
+                        "data": None,
+                        "message": _("仅 system 租户可覆盖导入全租户流程"),
+                        "code": err_code.UNKNOWN_ERROR.code,
+                    }
+                )
     convertor_handler = YamlSchemaConverterHandler("v1")
     load_yaml_result = convertor_handler.load_yaml_docs(f)
     if not load_yaml_result["result"]:
@@ -326,6 +352,17 @@ def import_yaml_templates(request: Request):
     templates = convert_result["data"]["templates"]
     import_data = []
     for template_id in template_order:
+        # 每个流程独立拷贝一份 template_kwargs，避免多个流程共用同一引用导致租户信息互相污染
+        per_template_kwargs = dict(template_kwargs)
+        if template_type == "common":
+            # 新建流程按 tenant_modes 逐流程写入租户；覆盖流程走 manager.update，不读取该参数，tenant_mode 天然冻结
+            mode = tenant_modes.get(template_id, TENANT_MODE_SINGLE)
+            if mode == TENANT_MODE_GLOBAL:
+                per_template_kwargs.update({"tenant_id": "", "tenant_mode": TENANT_MODE_GLOBAL})
+            else:
+                per_template_kwargs.update(
+                    {"tenant_id": request.user.tenant_id, "tenant_mode": TENANT_MODE_SINGLE}
+                )
         import_data.append(
             {
                 "name": templates[template_id]["name"],
@@ -333,7 +370,7 @@ def import_yaml_templates(request: Request):
                 "pipeline_tree": templates[template_id]["tree"],
                 "override_template_id": override_mappings.get(template_id),
                 "refer_template_config": refer_mappings.get(template_id),
-                "template_kwargs": template_kwargs,
+                "template_kwargs": per_template_kwargs,
                 "id": template_id,
             }
         )
