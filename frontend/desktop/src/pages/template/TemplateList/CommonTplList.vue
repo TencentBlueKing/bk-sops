@@ -89,7 +89,7 @@
                                         @click.prevent="getJumpUrl('view', row.id)">
                                         {{row.name}}
                                     </a>
-                                    <span v-if="row.tenant_mode === 'global'" class="global-tag">{{ $t('全局') }}</span>
+                                    <span v-if="row.tenant_mode === 'global'" class="global-tag">{{ $t('全租户') }}</span>
                                 </div>
                                 <template v-else-if="['creator_name', 'editor_name'].includes(item.id)">
                                     <UserDisplayName :name="row[item.id]" />

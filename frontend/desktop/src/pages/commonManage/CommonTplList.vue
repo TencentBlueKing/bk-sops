@@ -134,7 +134,7 @@
                                     <span
                                         v-if="row.tenant_mode === 'global'"
                                         class="global-tenant-tag">
-                                        {{$t('全局')}}
+                                        {{$t('全租户')}}
                                     </span>
                                 </div>
                                 <!--子流程更新-->
