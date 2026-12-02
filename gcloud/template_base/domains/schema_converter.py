@@ -607,7 +607,7 @@ class YamlSchemaConverter(BaseSchemaConverter):
                     is_deleted=False
                 )
             else:
-                # 无租户上下文，只查询全局流程
+                # 无租户上下文，只查询全租户流程
                 qs = CommonTemplate.objects.filter(
                     tenant_mode=TENANT_MODE_GLOBAL, pk__in=missing_ids, is_deleted=False
                 )

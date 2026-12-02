@@ -64,8 +64,8 @@ class TemplatePermissionMixin:
                 .filter(id__in=template_ids, is_deleted=False)
             )
 
-            # 安全检查：全局流程只能由创建者租户删除
-            # 理念：全局流程"读共享、写隔离"
+            # 安全检查：全租户流程只能由创建者租户删除
+            # 理念：全租户流程"读共享、写隔离"
             for template in templates:
                 if template.tenant_mode == TENANT_MODE_GLOBAL and template.tenant_id != tenant_id:
                     raise PermissionDenied(

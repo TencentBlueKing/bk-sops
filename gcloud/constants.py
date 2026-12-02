@@ -108,6 +108,9 @@ TEMPLATE_SOURCE = [
 TENANT_MODE_SINGLE = "single"
 TENANT_MODE_GLOBAL = "global"
 
+# system 平台运维租户
+SYSTEM_TENANT_ID = "system"
+
 TENANT_MODE_CHOICES = [
     (TENANT_MODE_SINGLE, _("单租户")),
     (TENANT_MODE_GLOBAL, _("全租户")),

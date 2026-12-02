@@ -116,14 +116,14 @@
                             }">
                         </i>
                     </bk-form-item>
-                    <bk-form-item v-if="common && isMultiTenantMode && isSuperUser"
-                        :label="$t('全局共享')"
+                    <bk-form-item v-if="common && isMultiTenantMode && isSystemTenant"
+                        :label="$t('租户模式')"
                         data-test-id="tabTemplateConfig_form_tenantMode">
                         <bk-switcher
                             v-model="isGlobalTenantMode"
-                            :disabled="isViewMode">
+                            :disabled="isViewMode || !!formData.template_id">
                         </bk-switcher>
-                        <span class="tenant-mode-tip">{{ $t('开启后该公共流程对所有租户可见（读共享），仅创建者租户可编辑/删除') }}</span>
+                        <span class="tenant-mode-tip">{{ $t('开启后该公共流程对所有租户可见（读共享），仅 system 租户可编辑/删除') }}</span>
                     </bk-form-item>
                     <bk-form-item v-if="common"
                         property="project_scope"
@@ -440,9 +440,7 @@
             ...mapState({
                 'username': state => state.username,
                 'timeout': state => state.template.time_out,
-                'infoBasicConfig': state => state.infoBasicConfig,
-                'isSuperUser': state => state.isSuperUser,
-                'isMultiTenantMode': state => state.isMultiTenantMode
+                'infoBasicConfig': state => state.infoBasicConfig
             }),
             ...mapState('project', {
                 'projectId': state => state.project_id,
@@ -450,6 +448,12 @@
                 'authActions': state => state.authActions,
                 'projectList': state => state.userProjectList
             }),
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
+            },
+            isMultiTenantMode () {
+                return !!window.ENABLE_MULTI_TENANT_MODE
+            },
             allProjectIds () {
                 if (!this.projectList) return []
                 return this.projectList.map(item => item.id)
@@ -888,5 +892,4 @@
     font-size: 12px;
     color: #979ba5;
 }
-
 </style>

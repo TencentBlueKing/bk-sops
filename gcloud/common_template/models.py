@@ -40,7 +40,7 @@ class CommonTemplateManager(BaseTemplateManager):
         仅返回「租户可见且未删除」的流程，内部已强制过滤 is_deleted=False，调用方无需重复添加。
 
         :param tenant_id: 租户ID
-        :param include_global: 是否包含全局模式的流程（默认 True）
+        :param include_global: 是否包含全租户模式的流程（默认 True）
         :return: 过滤后的查询集
 
         使用示例:
@@ -60,7 +60,7 @@ class CommonTemplateManager(BaseTemplateManager):
         多租户获取单个对象
 
         :param tenant_id: 租户ID
-        :param include_global: 是否包含全局模式的流程（默认 True）
+        :param include_global: 是否包含全租户模式的流程（默认 True）
         :param kwargs: 其他过滤条件
         :return: 单个模板对象
         :raises: CommonTemplate.DoesNotExist
