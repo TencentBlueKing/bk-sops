@@ -88,11 +88,20 @@ class TemplateImporter:
                             and self.template_model_cls is apps.get_model("tasktmpl3", "TaskTemplate")
                             and refer_template_config["template_type"] == "common"
                         ):
+                            # 获取项目的租户ID
+                            from gcloud.core.models import Project
+
+                            project = Project.objects.get(id=project_id)
+
+                            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist 以匹配外层异常契约
+                            template = CommonTemplate.objects.tenant_get(
+                                project.tenant_id, id=template_id, is_deleted=False
+                            )
+
+                            # 检查项目可见范围
                             result = CommonTemplate.objects.check_template_project_scope(project_id, template_id)
                             if not result["result"]:
                                 raise Exception(f"流程导入失败，{result['message']}")
-                            # 引用公共子流程时，template 取自 CommonTemplate，避免后续访问 template 时未定义
-                            template = CommonTemplate.objects.get(id=template_id)
                         else:
                             template = self.template_model_cls.objects.get(id=template_id)
                     except (self.template_model_cls.DoesNotExist, CommonTemplate.DoesNotExist) as e:

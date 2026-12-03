@@ -131,6 +131,11 @@
                                         @click.prevent="getJumpUrl('view', row.id)">
                                         {{row.name}}
                                     </a>
+                                    <span
+                                        v-if="row.tenant_mode === 'global'"
+                                        class="global-tenant-tag">
+                                        {{$t('全租户')}}
+                                    </span>
                                 </div>
                                 <!--子流程更新-->
                                 <div v-else-if="item.id === 'subprocess_has_update'" :class="['subflow-update', { 'subflow-has-update': row.subprocess_has_update }]">
@@ -184,10 +189,10 @@
                                             <ul slot="content">
                                                 <li class="opt-btn">
                                                     <a
-                                                        v-if="!hasPermission(['common_flow_edit'], props.row.auth_actions)"
+                                                        v-if="!canEditTemplate(props.row)"
                                                         v-cursor
                                                         class="text-permission-disable"
-                                                        @click="onTemplatePermissonCheck(['common_flow_edit'], props.row)">
+                                                        @click="onEditTemplate(props.row)">
                                                         {{$t('编辑')}}
                                                     </a>
                                                     <a
@@ -571,6 +576,10 @@
                     return { prop: ordering, order: 'ascending' }
                 }
                 return {}
+            },
+            // 是否 system 租户
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
             }
         },
         watch: {
@@ -711,6 +720,10 @@
                 if (edit_time && edit_time[0] && edit_time[1]) {
                     data['pipeline_template__edit_time__gte'] = moment(edit_time[0]).format('YYYY-MM-DD HH:mm:ss')
                     data['pipeline_template__edit_time__lte'] = moment(edit_time[1]).format('YYYY-MM-DD HH:mm:ss')
+                }
+                // 管理列表场景：非 system 租户只显示本租户流程（过滤 global）
+                if (!this.isSystemTenant) {
+                    data.only_self_tenant = 'true'
                 }
                 return data
             },
@@ -1200,6 +1213,21 @@
                 }
                 this.applyForPermission(required, curPermission, permissionData)
             },
+            // 是否可编辑：非 system 租户不能编辑 global（全租户）流程
+            canEditTemplate (row) {
+                if (row.tenant_mode === 'global' && !this.isSystemTenant) {
+                    return false
+                }
+                return this.hasPermission(['common_flow_edit'], row.auth_actions)
+            },
+            // 点击编辑：先拦截非当前租户流程，再走权限申请流程
+            onEditTemplate (row) {
+                if (row.tenant_mode === 'global' && !this.isSystemTenant) {
+                    this.$bkMessage({ message: i18n.t('不能操作非当前租户内的流程'), theme: 'warning' })
+                    return
+                }
+                this.onTemplatePermissonCheck(['common_flow_edit'], row)
+            },
             async onDeleteConfirm (templateId) {
                 if (this.pending.delete) return
                 this.pending.delete = true
@@ -1556,6 +1584,18 @@ a {
     }
     a.template-name {
         color: $blueDefault;
+    }
+    .global-tenant-tag {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 0 6px;
+        height: 16px;
+        line-height: 16px;
+        font-size: 12px;
+        color: #3a84ff;
+        background: #e1ecff;
+        border-radius: 2px;
+        vertical-align: middle;
     }
     .template-operation > .text-permission-disable {
         padding: 5px;

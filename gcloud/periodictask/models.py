@@ -239,9 +239,16 @@ class PeriodicTask(models.Model):
                 name = template.name
         elif self.template_source == COMMON:
             try:
-                template = CommonTemplate.objects.get(id=self.template_id)
+                # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist
+                template = CommonTemplate.objects.tenant_get(
+                    self.project.tenant_id, id=self.template_id, is_deleted=False
+                )
             except CommonTemplate.DoesNotExist:
-                logger.warning(_("公共流程模板[id={template_id}]不存在").format(template_id=self.template_id))
+                logger.warning(
+                    _("公共流程模板[id={template_id}]不存在或无权访问").format(
+                        template_id=self.template_id
+                    )
+                )
             else:
                 name = template.name
         return name
@@ -251,7 +258,10 @@ class PeriodicTask(models.Model):
         if self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         elif self.template_source == COMMON:
-            return CommonTemplate.objects.get(pk=self.template_id)
+            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
+            return CommonTemplate.objects.tenant_get(
+                self.project.tenant_id, pk=self.template_id, is_deleted=False
+            )
 
     @property
     def template_expired(self):
