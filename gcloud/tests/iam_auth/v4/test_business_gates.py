@@ -4,6 +4,9 @@ from unittest import mock
 import ujson as json
 from django.core.cache import cache
 from django.test import TestCase
+from django_celery_beat.models import CrontabSchedule
+from django_celery_beat.models import PeriodicTask as CeleryPeriodicTask
+from pipeline.models import Snapshot
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
@@ -17,7 +20,6 @@ from gcloud.core.apis.drf.viewsets.project_config import ProjectConfigViewSet
 from gcloud.core.apis.drf.viewsets.resource_config import ResourceConfigViewSet
 from gcloud.core.apis.drf.viewsets.staff_group import StaffGroupSetViewSet
 from gcloud.core.models import Project, ResourceConfig, StaffGroupSet
-from gcloud.external_plugins.models import CachePackageSource
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
 from gcloud.iam_auth.exceptions import IAMPermissionDenied, IAMResourceNotFound
 from gcloud.iam_auth.resource_api_v4.providers.project import ProjectResourceProvider
@@ -25,6 +27,7 @@ from gcloud.iam_auth.scope_resolver import ScopeResolver
 from gcloud.iam_auth.types import AuthorizedScope
 from gcloud.iam_auth.view_interceptors.apigw.functionalization_task_view import FunctionViewInterceptor
 from gcloud.iam_auth.view_interceptors.taskflow import BatchStatusViewInterceptor
+from gcloud.periodictask.models import PeriodicTask, PipelinePeriodicTask
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -44,6 +47,41 @@ class TenantBoundaryDatabaseTest(TestCase):
     def test_f02_resource_factory_accepts_owner_tenant_and_rejects_other_tenant(self):
         self.assertEqual(res_factory.resources_for_project(self.project_t1.id, "t1")[0].id, str(self.project_t1.id))
         self.assertEqual(res_factory.resources_for_project(self.project_t1.id, "t2"), [])
+
+    def test_periodic_task_owner_permissions_stay_with_original_creator_after_edit(self):
+        celery_task = CeleryPeriodicTask.objects.create(
+            name="periodic-owner-test", task="test", crontab=CrontabSchedule.objects.create()
+        )
+        pipeline_task = PipelinePeriodicTask.objects.create(
+            name="periodic",
+            cron="{}",
+            creator="bob",
+            snapshot=Snapshot.objects.create_snapshot({}),
+            celery_task=celery_task,
+        )
+        task = PeriodicTask(project=self.project_t1, task=pipeline_task, creator="alice", editor="bob")
+        task.save()
+
+        resources = (
+            res_factory.resources_for_periodic_task_obj(task)[0],
+            res_factory.resources_for_periodic_task(task.id, "t1")[0],
+            res_factory.resources_list_for_periodic_tasks([task.id], "t1")[0][0],
+        )
+        client = mock.Mock()
+        client.direct_auth.return_value = False
+        client.direct_auth_by_resources.side_effect = lambda tenant_id, subject, action_id, resources: {
+            resource.id: False for resource in resources
+        }
+        service = PermissionService(client)
+        for resource in resources:
+            check = PermissionCheck(IAMMeta.PERIODIC_TASK_EDIT_ACTION, resource)
+            self.assertTrue(service.is_allowed("alice", "t1", check))
+            self.assertFalse(service.is_allowed("bob", "t1", check))
+
+        resolver = ScopeResolver(client)
+        view_action = IAMMeta.PERIODIC_TASK_VIEW_ACTION
+        self.assertEqual(resolver.authorized_scope("alice", "t1", view_action).ids("periodic_task"), {str(task.id)})
+        self.assertTrue(resolver.authorized_scope("bob", "t1", view_action).is_empty)
 
     def test_f02_effective_time_project_lookup_is_tenant_scoped(self):
         denied = effective_time_for_task("project", 999999, self.project_t1.id, "t2")
