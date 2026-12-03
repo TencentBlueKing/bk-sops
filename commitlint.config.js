@@ -56,8 +56,7 @@ const Configuration = {
       (commit) => commit === '',
       (message) => message.includes('Merge'),
       (message) => message.includes('merge'),
-      (message) => message.includes('ignore'),
-      (message) => message.includes('(#8631)')
+      (message) => message.includes('ignore')
   ],
   /*
    * Whether commitlint uses the default ignore rules.
