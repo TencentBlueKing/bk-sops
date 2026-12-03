@@ -63,7 +63,8 @@ def register_project(request):
         )
 
     username = settings.SYSTEM_USE_API_ACCOUNT
-    bk_username = get_bk_username_by_tenant(request.user.tenant_id)
+    tenant_id = request.user.tenant_id
+    bk_username = get_bk_username_by_tenant(tenant_id)
     supplier_account = EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
     client = get_client_by_username(bk_username, stage=settings.BK_APIGW_STAGE_NAME)
     biz_kwargs = {
@@ -72,7 +73,7 @@ def register_project(request):
     biz_result = client.api.search_business(
         biz_kwargs,
         path_params={"bk_supplier_account": supplier_account},
-        headers={"X-Bk-Tenant-Id": request.user.tenant_id},
+        headers={"X-Bk-Tenant-Id": tenant_id},
     )
 
     if not biz_result["result"] or not biz_result["data"]["info"]:
@@ -90,6 +91,7 @@ def register_project(request):
         "time_zone": biz_info.get("time_zone", ""),
         "life_cycle": biz_info.get("life_cycle", ""),
         "status": biz_info.get("bk_data_status", "enable"),
+        "tenant_id": tenant_id,
     }
 
     project_defaults = {
@@ -98,7 +100,7 @@ def register_project(request):
         "creator": username,
         "desc": "",
         "from_cmdb": True,
-        "tenant_id": request.user.tenant_id,
+        "tenant_id": tenant_id,
     }
 
     try:
