@@ -58,7 +58,7 @@ def creator_local_queryset(resource_type, username, tenant_id):
         "task": "pipeline_instance__creator",
         "common_flow": "pipeline_template__creator",
         "mini_app": "creator",
-        "periodic_task": "task__creator",
+        "periodic_task": "creator",
         "clocked_task": "creator",
     }
     creator_field = creator_fields.get(resource_type)
