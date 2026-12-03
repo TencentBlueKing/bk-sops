@@ -119,11 +119,19 @@
                     <bk-form-item v-if="common && isMultiTenantMode && isSystemTenant"
                         :label="$t('租户模式')"
                         data-test-id="tabTemplateConfig_form_tenantMode">
-                        <bk-switcher
-                            v-model="isGlobalTenantMode"
-                            :disabled="isViewMode || !!formData.template_id">
-                        </bk-switcher>
-                        <span class="tenant-mode-tip">{{ $t('开启后该公共流程对所有租户可见（读共享），仅 system 租户可编辑/删除') }}</span>
+                        <bk-radio-group class="tenant-mode-radio" v-model="formData.tenant_mode">
+                            <bk-radio-button
+                                value="single"
+                                :disabled="isViewMode || !!formData.template_id">
+                                {{ $t('单租户') }}
+                            </bk-radio-button>
+                            <bk-radio-button
+                                value="global"
+                                :disabled="isViewMode || !!formData.template_id">
+                                {{ $t('全租户') }}
+                            </bk-radio-button>
+                        </bk-radio-group>
+                        <span class="tenant-mode-tip">{{ $t('全租户流程对所有租户可见（读共享），仅 system 租户可编辑/删除') }}</span>
                     </bk-form-item>
                     <bk-form-item v-if="common"
                         property="project_scope"
@@ -462,14 +470,6 @@
                 return {
                     isAllScope: this.isOutermostBaseInfoAllProjectScope,
                     projectIds: this.baseInfoProjectScopeList.slice()
-                }
-            },
-            isGlobalTenantMode: {
-                get () {
-                    return this.formData.tenant_mode === 'global'
-                },
-                set (val) {
-                    this.formData.tenant_mode = val ? 'global' : 'single'
                 }
             }
         },
@@ -891,5 +891,32 @@
     margin-left: 10px;
     font-size: 12px;
     color: #979ba5;
+}
+// 租户模式单选按钮：框框取中间值（高度 28px），字号 12px 保留
+.tenant-mode-radio {
+    ::v-deep .bk-radio-button-text {
+        height: 28px;
+        line-height: 26px;
+        min-width: 52px;
+        padding: 0 10px;
+        font-size: 12px;
+    }
+}
+// 禁用态下选中的租户模式按钮保留高亮，未选中才置灰（bk-radio-button 默认 disabled 会覆盖 checked）
+::v-deep .bk-form-radio-button .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
+    background: #e1ecff;
+    color: #3a84ff;
+    border-color: #3a84ff;
+}
+// 第二个及以后按钮选中时补左边框（disabled 移除 border-left / 相邻按钮遮挡），避免影响第一个按钮
+::v-deep .bk-form-radio-button:not(:first-child) .bk-radio-button-input:checked + .bk-radio-button-text {
+    box-shadow: -1px 0 0 #3a84ff;
+}
+// disabled 态恢复第一个按钮的左边框（外边界，未选中灰 / 选中蓝）
+::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:disabled + .bk-radio-button-text {
+    border-left: 1px solid #c4c6cc;
+}
+::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
+    border-left: 1px solid #3a84ff;
 }
 </style>

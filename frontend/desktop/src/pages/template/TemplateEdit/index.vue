@@ -428,6 +428,10 @@
             isViewMode () {
                 return this.type === 'view'
             },
+            // 是否 system 租户
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
+            },
             nodeTargetMaps () {
                 return this.lines.reduce((acc, cur) => {
                     const { source, target } = cur
@@ -463,6 +467,12 @@
             '$route.params.type' (val) {
                 const data = this.getTplTabData()
                 if (val === 'edit') {
+                    // 非 system 租户禁止编辑 global（全租户）流程：详情页 → 编辑页组件复用时拦截
+                    if (this.$store.state.template.tenant_mode === 'global' && !this.isSystemTenant) {
+                        this.$bkMessage({ message: i18n.t('不能操作非当前租户内的流程'), theme: 'warning' })
+                        this.$router.replace({ name: 'commonProcessList' })
+                        return
+                    }
                     tplTabCount.setTab(data, 'add')
                 } else {
                     tplTabCount.setTab(data, 'del')
@@ -683,6 +693,12 @@
                         common: this.common
                     }
                     const templateData = await this.loadTemplateData(data)
+                    // 非 system 租户禁止编辑 global（全租户）流程，直接跳回公共流程列表
+                    if (this.type === 'edit' && templateData.tenant_mode === 'global' && !this.isSystemTenant) {
+                        this.$bkMessage({ message: i18n.t('不能操作非当前租户内的流程'), theme: 'warning' })
+                        this.$router.replace({ name: 'commonProcessList' })
+                        return
+                    }
                     this.tplActions = templateData.auth_actions
                     if (this.type === 'clone') {
                         templateData.name = templateData.name.slice(0, STRING_LENGTH.TEMPLATE_NAME_MAX_LENGTH - 6) + '_clone'
