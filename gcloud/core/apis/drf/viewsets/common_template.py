@@ -124,7 +124,10 @@ class CommonTemplateViewSet(GcloudModelViewSet):
         公共流程的多租户过滤逻辑：
         - tenant_mode='global': 所有租户可见（读共享）
         - tenant_mode='single': 只有对应租户可见（租户隔离）
+        - only_self_tenant=true: 管理列表场景，只返回本租户流程（排除 global）
         """
+        if self.request.query_params.get("only_self_tenant") == "true":
+            return queryset.filter(tenant_id=tenant_id)
         return queryset.filter(Q(tenant_mode=TENANT_MODE_GLOBAL) | Q(tenant_id=tenant_id))
 
     @staticmethod
