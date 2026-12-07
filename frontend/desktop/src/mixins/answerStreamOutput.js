@@ -11,30 +11,30 @@
 */
 import axios from 'axios'
 import { mapState } from 'vuex'
-import AnswerStream, { answerUrl, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/answerStream.js'
+import AnswerStream, { executionPreviewUrl, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/answerStream.js'
 
 export default {
     data () {
         return {
             answerStream: null,
-            answerHistoryRequest: null,
+            reasoningRequest: null,
             streamingOutput: null,
-            finishedStream: null
+            executionReasoning: null
         }
     },
     computed: {
         ...mapState('project', {
-            answerStreamProjectId: state => state.project_id
+            executionPreviewProjectId: state => state.project_id
         }),
-        answerStreamTarget () {
+        executionPreviewTarget () {
             const { state, loop, version, output_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
             const { component_code, instance_id, node_id, subprocess_stack } = this.nodeDetailConfig
             if (!enabled || !version || this.adminView || component_code !== 'remote_plugin'
                 || answerStreamCapability?.protocol !== 'agui-sse-v1') return null
 
-            const kind = state === 'RUNNING' ? 'stream' : 'history'
+            const kind = state === 'RUNNING' ? 'stream' : 'reasoning'
             if (!['RUNNING', 'FINISHED', 'FAILED'].includes(state)) return null
-            return answerUrl(kind, this.answerStreamProjectId, {
+            return executionPreviewUrl(kind, this.executionPreviewProjectId, {
                 instanceId: instance_id,
                 nodeId: node_id,
                 subprocessStack: subprocess_stack,
@@ -44,10 +44,10 @@ export default {
         }
     },
     watch: {
-        answerStreamTarget: {
+        executionPreviewTarget: {
             immediate: true,
             handler (url) {
-                this.closeAnswerStream()
+                this.closeExecutionPreview()
                 if (!url) return
                 if (this.executeInfo.state === 'RUNNING') {
                     this.answerStream = new AnswerStream({
@@ -59,29 +59,29 @@ export default {
                     this.answerStream.open()
                     return
                 }
-                this.loadAnswerHistory(url)
+                this.loadExecutionReasoning(url)
             }
         }
     },
     beforeDestroy () {
-        this.closeAnswerStream()
+        this.closeExecutionPreview()
     },
     methods: {
-        async loadAnswerHistory (url) {
+        async loadExecutionReasoning (url) {
             const request = new AbortController()
-            this.answerHistoryRequest = request
+            this.reasoningRequest = request
             for (const delay of [0, ...RETRY_DELAYS]) {
                 if (delay) await new Promise(resolve => setTimeout(resolve, delay))
-                if (request !== this.answerHistoryRequest) return
+                if (request !== this.reasoningRequest) return
                 try {
                     const response = await axios.get(url, { signal: request.signal, showErrorMessage: false })
-                    if (request !== this.answerHistoryRequest) return
+                    if (request !== this.reasoningRequest) return
                     const { result, data, reason } = response.data
                     if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
                     if (result && Array.isArray(data?.messages) && data.messages.length) {
-                        this.finishedStream = {
+                        this.executionReasoning = {
                             key: this.executeInfo.answerStreamCapability.output_key,
-                            events: [{ type: 'MESSAGES_SNAPSHOT', messages: data.messages }]
+                            messages: data.messages
                         }
                     }
                     return
@@ -92,13 +92,13 @@ export default {
                 }
             }
         },
-        closeAnswerStream () {
+        closeExecutionPreview () {
             if (this.answerStream) this.answerStream.close()
-            if (this.answerHistoryRequest) this.answerHistoryRequest.abort()
+            if (this.reasoningRequest) this.reasoningRequest.abort()
             this.answerStream = null
-            this.answerHistoryRequest = null
+            this.reasoningRequest = null
             this.streamingOutput = null
-            this.finishedStream = null
+            this.executionReasoning = null
         }
     }
 }

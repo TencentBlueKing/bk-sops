@@ -69,7 +69,7 @@ from gcloud.taskflow3.apis.django.validators import (
     TaskCloneValidator,
     TaskFuncClaimValidator,
 )
-from gcloud.taskflow3.domains.answer_stream import answer_history_response, is_enabled, output_stream_response
+from gcloud.taskflow3.domains.answer_stream import is_enabled, output_stream_response, reasoning_response
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
@@ -240,8 +240,8 @@ def output_stream(request, project_id):
 @require_GET
 @request_validate(DetailValidator)
 @iam_intercept(DetailViewInterceptor())
-def answer_history(request, project_id):
-    return answer_history_response(project_id, request.GET)
+def reasoning(request, project_id):
+    return reasoning_response(project_id, request.GET)
 
 
 @require_GET

@@ -54,17 +54,17 @@ class AnswerStreamTestCase(TestCase):
 
     def test_stale_or_missing_version_does_not_resolve(self):
         for version in ("old", None):
-            with self.assertRaisesRegex(answer_stream.AnswerStreamUnavailable, "execution_changed"):
+            with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "execution_changed"):
                 answer_stream.locate_execution(self.task, "n1", [], "1", version, stream=True)
 
-    def test_history_requires_terminal_attempt(self):
-        with self.assertRaisesRegex(answer_stream.AnswerStreamUnavailable, "not_ready"):
+    def test_reasoning_requires_terminal_attempt(self):
+        with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "not_ready"):
             answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=False)
         self.state["n1"]["state"] = states.FINISHED
         target = answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=False)
         self.assertEqual(target[-1], "n1:next:1")
 
-    def test_history_unavailable_reason_uses_aidev_error_envelope(self):
+    def test_reasoning_unavailable_reason_uses_aidev_error_envelope(self):
         response = mock.Mock(status_code=409)
         response.json.return_value = {"error": {"data": {"reason": "not_ready"}}}
         self.assertEqual(answer_stream._reason(response), "not_ready")
@@ -76,7 +76,7 @@ class AnswerStreamTestCase(TestCase):
         ready = mock.MagicMock(status_code=200, headers={"Content-Type": "text/event-stream; charset=utf-8"})
         ready.__enter__.return_value = ready
         ready.iter_content.return_value = iter([b"event: ready\ndata: {}\n\n"])
-        with mock.patch.object(answer_stream, "_request_answer", side_effect=[stale, ready]) as upstream:
+        with mock.patch.object(answer_stream, "_request_execution_preview", side_effect=[stale, ready]) as upstream:
             events = answer_stream.answer_events(self.task, "n1", [], "1", "next", sleep=mock.Mock())
             self.assertEqual(list(events), [b": waiting\n\n", b"event: ready\ndata: {}\n\n"])
         self.assertEqual(upstream.call_count, 2)
@@ -88,9 +88,32 @@ class AnswerStreamTestCase(TestCase):
             response = client.return_value.get_detail_response.return_value.__enter__.return_value
             response.status_code = 200
             response.json.return_value = {"result": True, "data": {}}
-            with self.assertRaisesRegex(answer_stream.AnswerStreamUnavailable, "unsupported"):
-                answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
-        client.return_value.get_execution_answer.assert_not_called()
+            for stream in (True, False):
+                with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "unsupported"):
+                    answer_stream._request_execution_preview(("ai", "2.0", "trace", "n1:next:1"), stream=stream)
+        client.return_value.get_execution_output_stream.assert_not_called()
+        client.return_value.get_execution_reasoning.assert_not_called()
+
+    def test_reasoning_reads_messages_through_the_execution_reasoning_api(self):
+        self.state["n1"]["state"] = states.FINISHED
+        target = (self.task, "n1", [], "1", "next")
+        with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
+            answer_stream, "_resolve_request", return_value=target
+        ), mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+            detail = client.return_value.get_detail_response.return_value.__enter__.return_value
+            detail.status_code = 200
+            detail.json.return_value = {
+                "result": True,
+                "data": {"output_stream": {"protocol": "agui-sse-v1"}},
+            }
+            messages = [{"role": "reasoning", "content": ["核对结果"]}]
+            reasoning = client.return_value.get_execution_reasoning.return_value.__enter__.return_value
+            reasoning.status_code = 200
+            reasoning.json.return_value = {"result": True, "data": {"messages": messages}}
+            response = answer_stream.reasoning_response(3, {})
+        self.assertEqual(json.loads(response.content), {"result": True, "data": {"messages": messages}})
+        client.return_value.get_execution_reasoning.assert_called_once_with("trace", "n1:next:1")
+        client.return_value.get_execution_output_stream.assert_not_called()
 
     def test_preview_connection_limit_releases_slot_on_disconnect(self):
         with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
@@ -114,10 +137,11 @@ class AnswerStreamTestCase(TestCase):
                 "result": True,
                 "data": {"output_stream": {"protocol": "agui-sse-v1"}},
             }
-            answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
+            answer_stream._request_execution_preview(("ai", "2.0", "trace", "n1:next:1"), stream=True)
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
         client.assert_called_once_with("ai", request_options=options)
         client.return_value.get_detail_response.assert_called_once_with("2.0", **options)
+        client.return_value.get_execution_output_stream.assert_called_once_with("trace", "n1:next:1")
 
     def test_transient_plugin_detail_http_errors_are_retryable(self):
         for status, reason in ((429, "busy"), (503, "upstream_error")):
@@ -126,7 +150,7 @@ class AnswerStreamTestCase(TestCase):
                 response.status_code = status
                 expected = answer_stream.sse("end", {"reason": reason})
                 self.assertEqual(list(answer_stream.answer_events(self.task, "n1", [], "1", "next")), [expected])
-                client.return_value.get_execution_answer.assert_not_called()
+                client.return_value.get_execution_output_stream.assert_not_called()
 
     def test_bounded_paas_lookup_passes_options_to_requests(self):
         url = "https://paas.test/system/bk_plugins/ai"
@@ -138,8 +162,8 @@ class AnswerStreamTestCase(TestCase):
             client.get_paas_plugin_info("ai", environment="prod", request_options=options)
         request.assert_called_once_with(url, params={}, headers={}, timeout=(2, 3), allow_redirects=False)
 
-    def test_normal_routes_use_the_answer_views(self):
-        for operation in ("output_stream", "answer_history"):
+    def test_normal_routes_use_the_preview_views(self):
+        for operation in ("output_stream", "reasoning"):
             match = resolve(f"/taskflow/api/nodes/{operation}/3/")
             self.assertEqual(match.func.__name__, operation)
             self.assertEqual(match.kwargs, {"project_id": "3"})
@@ -147,9 +171,15 @@ class AnswerStreamTestCase(TestCase):
     def test_plugin_client_uses_the_gateway_and_disallows_redirects(self):
         client = object.__new__(answer_stream.PluginServiceApiClient)
         client.plugin_apigw_name = "ai"
-        for stream, path, accept, read_timeout in (
-            (True, "bk_plugin/stream/trace", "text/event-stream", 60),
-            (False, "bk_plugin/openapi/agent/answer_history/trace/", "application/json", 5),
+        for method, stream, path, accept, read_timeout in (
+            (client.get_execution_output_stream, True, "bk_plugin/stream/trace", "text/event-stream", 60),
+            (
+                client.get_execution_reasoning,
+                False,
+                "bk_plugin/openapi/agent/execution/trace/reasoning/",
+                "application/json",
+                5,
+            ),
         ):
             with self.subTest(stream=stream):
                 with mock.patch.multiple(
@@ -159,7 +189,7 @@ class AnswerStreamTestCase(TestCase):
                     PLUGIN_SERVICE_APIGW_APP_CODE="sops",
                     PLUGIN_SERVICE_APIGW_APP_SECRET="unit-test",
                 ), mock.patch("plugin_service.plugin_client.requests.get") as request:
-                    client.get_execution_answer("trace", "n1:next:1", stream=stream)
+                    method("trace", "n1:next:1")
                 request.assert_called_once_with(
                     f"https://ai.gateway.test/stage/{path}",
                     headers={

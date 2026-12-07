@@ -95,18 +95,22 @@ class PluginServiceApiClient:
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
 
-    def get_execution_answer(self, trace_id, execution_id, *, stream):
-        """The streaming caller owns the returned response and must close it."""
-        if stream:
-            path_params = ["bk_plugin", "stream", trace_id]
-        else:
-            path_params = ["bk_plugin", "openapi", "agent", "answer_history", trace_id, ""]
+    def get_execution_output_stream(self, trace_id, node_execution_id):
+        path_params = ["bk_plugin", "stream", trace_id]
+        return self._request_execution_preview(path_params, node_execution_id, stream=True)
+
+    def get_execution_reasoning(self, trace_id, node_execution_id):
+        path_params = ["bk_plugin", "openapi", "agent", "execution", trace_id, "reasoning", ""]
+        return self._request_execution_preview(path_params, node_execution_id, stream=False)
+
+    def _request_execution_preview(self, path_params, node_execution_id, *, stream):
+        """返回原始响应，由调用方负责关闭。"""
         url, headers = self._prepare_apigw_api_request(path_params=path_params)
         headers["Accept"] = "text/event-stream" if stream else "application/json"
         return requests.get(
             url,
             headers=headers,
-            params={"node_execution_id": execution_id},
+            params={"node_execution_id": node_execution_id},
             stream=stream,
             timeout=(5, 60 if stream else 5),
             allow_redirects=False,

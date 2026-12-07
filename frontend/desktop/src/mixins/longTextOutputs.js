@@ -38,8 +38,8 @@ export default {
             type: Object,
             default: null
         },
-        // 节点结束前最近收到的流式事件 { key, events }，null 表示没有
-        finishedStream: {
+        // 节点执行结束后读取的思考消息 { key, messages }，null 表示没有
+        executionReasoning: {
             type: Object,
             default: null
         }
@@ -48,7 +48,7 @@ export default {
         outputRows () {
             if (!Array.isArray(this.outputsInfo)) return []
             const rows = this.outputsInfo
-            const preview = this.streamingOutput || this.finishedStream
+            const preview = this.streamingOutput || this.executionReasoning
             if (!preview || !preview.key) return rows
             const { key } = preview
             const previewRow = { name: key, value: '', ...rows.find(item => item.key === key), key, streaming: !!this.streamingOutput }
@@ -63,13 +63,14 @@ export default {
             return this.outputRows.filter(item => !this.getTextFormat(item))
         },
         // 思考过程 + 正式输出正文；没有思考过程时返回 null，按普通长文本显示
-        finishedOutputEvents () {
-            if (!this.finishedStream) return null
-            const { key, events } = this.finishedStream
+        reasoningOutputEvents () {
+            if (!this.executionReasoning) return null
+            const { key, messages } = this.executionReasoning
+            const reasoning = { type: 'MESSAGES_SNAPSHOT', messages }
             const output = this.outputRows.find(item => item.key === key)
-            if (!output || typeof output.value !== 'string' || !output.value) return events
+            if (!output || typeof output.value !== 'string' || !output.value) return [reasoning]
             return [
-                ...events,
+                reasoning,
                 { type: 'TEXT_MESSAGE_START', messageId: 'output', role: 'assistant' },
                 { type: 'TEXT_MESSAGE_CONTENT', messageId: 'output', delta: output.value },
                 { type: 'TEXT_MESSAGE_END', messageId: 'output' }
@@ -88,14 +89,14 @@ export default {
         // 交给 LongTextViewer 的 AG-UI 事件：流式中用实时事件，结束后用保留的思考过程；返回同一数组，避免重画
         getOutputEvents (output) {
             if (output.streaming) return this.streamingOutput.events
-            return this.finishedStream && output.key === this.finishedStream.key ? this.finishedOutputEvents : null
+            return output.key === this.executionReasoning?.key ? this.reasoningOutputEvents : null
         },
         // 长文本显示格式（markdown | text）：流式行、明确声明的 Markdown 或多行纯文本；空表示按原单元格显示
         getTextFormat (output) {
             if (this.nodeDetailConfig.component_code !== 'remote_plugin') return ''
             const mediaType = this.outputMediaTypes[output.key]
             const format = MEDIA_TYPE_FORMATS[mediaType] || 'text'
-            if (output.streaming || this.finishedStream?.key === output.key) return format
+            if (output.streaming || this.executionReasoning?.key === output.key) return format
             const { value } = output
             if (typeof value !== 'string' || !value || URL_REG.test(value)) return ''
             return mediaType === 'text/markdown' || (mediaType === 'text/plain' && value.includes('\n')) ? format : ''

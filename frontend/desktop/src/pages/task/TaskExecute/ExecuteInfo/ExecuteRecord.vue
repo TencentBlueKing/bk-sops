@@ -57,7 +57,7 @@
                     :outputs="executeInfo.outputsInfo"
                     :output-media-types="executeInfo.outputMediaTypes"
                     :streaming-output="streamingOutput"
-                    :finished-stream="finishedStream"
+                    :execution-reasoning="executionReasoning"
                     :node-detail-config="nodeDetailConfig">
                 </OutputParams>
             </template>

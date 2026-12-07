@@ -11,7 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 
 
-Resolve a task node attempt and proxy application-authenticated answers.
+按节点执行读取插件实时输出和 AIDev 思考消息。
 """
 
 import json
@@ -42,7 +42,7 @@ PREVIEW_REQUEST_OPTIONS = {"timeout": (2, 3), "retry": False, "allow_redirects":
 _stream_slots = BoundedSemaphore(3)
 
 
-class AnswerStreamUnavailable(Exception):
+class ExecutionPreviewUnavailable(Exception):
     """The current attempt has no usable answer preview."""
 
 
@@ -61,48 +61,50 @@ def _node_component_code(task, node_id, subprocess_stack):
             tree = tree["activities"][subprocess_id]["pipeline"]
         node = tree["activities"][node_id]
     except (KeyError, TypeError):
-        raise AnswerStreamUnavailable("node_not_found")
+        raise ExecutionPreviewUnavailable("node_not_found")
     return (node.get("component") or {}).get("code") if node.get("type") == "ServiceActivity" else None
 
 
 def locate_execution(task, node_id, subprocess_stack, loop, version, *, stream):
     if task.engine_ver != 2:
-        raise AnswerStreamUnavailable("engine_not_supported")
+        raise ExecutionPreviewUnavailable("engine_not_supported")
     if not task.has_node(node_id) or _node_component_code(task, node_id, subprocess_stack) != "remote_plugin":
-        raise AnswerStreamUnavailable("node_not_found")
+        raise ExecutionPreviewUnavailable("node_not_found")
 
     runtime = BambooDjangoRuntime()
     states = bamboo_engine_api.get_children_states(runtime=runtime, node_id=node_id)
     state = (states.data or {}).get(node_id) if states.result else None
     if not version or not loop or not state or state.get("version") != version or str(state.get("loop")) != str(loop):
-        raise AnswerStreamUnavailable("execution_changed")
+        raise ExecutionPreviewUnavailable("execution_changed")
 
     running = state["state"] == bamboo_engine_states.RUNNING
     if not ((stream and running) or state["state"] in TERMINAL_STATES):
-        raise AnswerStreamUnavailable("not_ready" if running else "unsupported")
+        raise ExecutionPreviewUnavailable("not_ready" if running else "unsupported")
 
     result = bamboo_engine_api.get_execution_data(runtime=runtime, node_id=node_id)
     execution = result.data if result.result else {}
     inputs = execution.get("inputs") or {}
     trace_id = (execution.get("outputs") or {}).get("trace_id")
     if not inputs.get("plugin_code") or not inputs.get("plugin_version") or not trace_id:
-        raise AnswerStreamUnavailable("not_ready" if running else "unsupported")
+        raise ExecutionPreviewUnavailable("not_ready" if running else "unsupported")
     if not isinstance(trace_id, str) or not TRACE_ID_PATTERN.fullmatch(trace_id):
-        raise AnswerStreamUnavailable("unsupported")
+        raise ExecutionPreviewUnavailable("unsupported")
     return inputs["plugin_code"], inputs["plugin_version"], trace_id, node_execution_id(node_id, version, loop)
 
 
-def _request_answer(target, *, stream):
+def _request_execution_preview(target, *, stream):
     plugin_code, version, trace_id, execution_id = target
     client = PluginServiceApiClient(plugin_code, request_options=PREVIEW_REQUEST_OPTIONS)
     with client.get_detail_response(version, **PREVIEW_REQUEST_OPTIONS) as response:
         if response.status_code != 200:
-            raise AnswerStreamUnavailable(_reason(response))
+            raise ExecutionPreviewUnavailable(_reason(response))
         detail = response.json()
     data = detail.get("data") if isinstance(detail, dict) and detail.get("result") else None
     if output_stream_capability(data).get("protocol") != env.ANSWER_STREAM_PROTOCOL:
-        raise AnswerStreamUnavailable("unsupported")
-    return client.get_execution_answer(trace_id, execution_id, stream=stream)
+        raise ExecutionPreviewUnavailable("unsupported")
+    if stream:
+        return client.get_execution_output_stream(trace_id, execution_id)
+    return client.get_execution_reasoning(trace_id, execution_id)
 
 
 def _reason(response):
@@ -131,11 +133,11 @@ def answer_events(task, node_id, subprocess_stack, loop, version, clock=time.mon
     while True:
         try:
             target = locate_execution(task, node_id, subprocess_stack, loop, version, stream=True)
-            with _request_answer(target, stream=True) as response:
+            with _request_execution_preview(target, stream=True) as response:
                 if response.status_code != 200:
-                    raise AnswerStreamUnavailable(_reason(response))
+                    raise ExecutionPreviewUnavailable(_reason(response))
                 if "text/event-stream" not in response.headers.get("Content-Type", "").lower():
-                    raise AnswerStreamUnavailable("unsupported")
+                    raise ExecutionPreviewUnavailable("unsupported")
                 try:
                     for chunk in response.iter_content(chunk_size=None):
                         if chunk:
@@ -147,7 +149,7 @@ def answer_events(task, node_id, subprocess_stack, loop, version, clock=time.mon
                     logger.warning("Plugin answer stream was interrupted", exc_info=True)
                     yield sse("end", {"reason": "upstream_error"})
                 return
-        except AnswerStreamUnavailable as exc:
+        except ExecutionPreviewUnavailable as exc:
             reason = str(exc)
             if reason != "not_ready" or clock() - started >= READY_WAIT:
                 event = "end" if reason in {"busy", "not_ready", "upstream_error"} else "unsupported"
@@ -165,7 +167,7 @@ def _resolve_request(project_id, query):
     try:
         task = TaskFlowInstance.objects.get(pk=query["instance_id"], project_id=project_id)
     except TaskFlowInstance.DoesNotExist:
-        raise AnswerStreamUnavailable("node_not_found")
+        raise ExecutionPreviewUnavailable("node_not_found")
     return (
         task,
         query["node_id"],
@@ -184,7 +186,7 @@ def _limited_answer_events(project_id, query):
         return
     try:
         yield from answer_events(*_resolve_request(project_id, query))
-    except AnswerStreamUnavailable as exc:
+    except ExecutionPreviewUnavailable as exc:
         yield sse("unsupported", {"reason": str(exc)})
     finally:
         _stream_slots.release()
@@ -199,22 +201,22 @@ def output_stream_response(project_id, query):
     return response
 
 
-def answer_history_response(project_id, query):
+def reasoning_response(project_id, query):
     try:
         if not is_enabled():
-            raise AnswerStreamUnavailable("disabled")
+            raise ExecutionPreviewUnavailable("disabled")
         target = locate_execution(*_resolve_request(project_id, query), stream=False)
-        with _request_answer(target, stream=False) as response:
+        with _request_execution_preview(target, stream=False) as response:
             if response.status_code != 200:
-                raise AnswerStreamUnavailable(_reason(response))
+                raise ExecutionPreviewUnavailable(_reason(response))
             payload = response.json()
             messages = payload["data"]["messages"]
             if not payload["result"] or not isinstance(messages, list):
-                raise AnswerStreamUnavailable("unsupported")
-    except AnswerStreamUnavailable as exc:
+                raise ExecutionPreviewUnavailable("unsupported")
+    except ExecutionPreviewUnavailable as exc:
         return JsonResponse({"result": False, "reason": str(exc)})
     except (PluginServiceException, requests.RequestException, ValueError, KeyError, TypeError):
-        logger.warning("Unable to load plugin answer history", exc_info=True)
+        logger.warning("Unable to load plugin execution reasoning", exc_info=True)
         return JsonResponse({"result": False, "reason": "upstream_error"})
     response = JsonResponse({"result": True, "data": {"messages": messages}})
     response["Cache-Control"] = "no-store"
