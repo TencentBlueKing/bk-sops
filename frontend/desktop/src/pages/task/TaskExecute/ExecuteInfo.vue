@@ -570,7 +570,7 @@
                 deep: true
             },
             realTimeState (current, previous) {
-                if (!this.isThirdPartyNode || !this.executeRecord.answer_stream_enabled) return
+                if (!this.isThirdPartyNode || !this.executeInfo.answer_stream_enabled) return
                 const changed = current.state !== previous.state || current.retry !== previous.retry
                     || current.loop !== previous.loop
                 if (changed && [current.state, previous.state].includes('RUNNING')) {
@@ -733,7 +733,7 @@
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    await this.getNodeConfig(componentCode, version, pluginVersion)
+                    await this.getNodeConfig(componentCode, version, pluginVersion, record.answer_stream_enabled)
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
                     const scheme = Array.isArray(this.renderConfig) ? this.renderConfig.find(item => item.tag_code === cur) : null
@@ -820,7 +820,8 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
-                if (this.isThirdPartyNode && record.answer_stream_enabled) {
+                if (this.isThirdPartyNode && record.answer_stream_enabled
+                    && this.answerStreamCapability?.protocol === 'agui-sse-v1') {
                     this.$set(record, 'answerStreamCapability', this.answerStreamCapability)
                     this.$set(record, 'outputMediaTypes', this.pluginOutputs.reduce((types, output) => {
                         if (output.mediaType) types[output.key] = output.mediaType
@@ -860,11 +861,11 @@
                     console.log(e)
                 }
             },
-            async getNodeConfig (type, version, pluginVersion) {
+            async getNodeConfig (type, version, pluginVersion, includeAnswerStream = false) {
                 if (
                     atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
-                    && !this.isThirdPartyNode
+                    && !(this.isThirdPartyNode && includeAnswerStream)
                 ) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]

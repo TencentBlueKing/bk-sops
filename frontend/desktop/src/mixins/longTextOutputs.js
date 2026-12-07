@@ -17,7 +17,7 @@
 import LongTextViewer from '@/components/common/LongTextViewer.vue'
 import { URL_REG } from '@/constants/index.js'
 
-// 插件在 Outputs schema 中用 contentMediaType 声明的类型 → 长文本显示格式；未声明时按 markdown
+// 插件在 Outputs schema 中用 contentMediaType 声明的长文本显示格式
 const MEDIA_TYPE_FORMATS = {
     'text/markdown': 'markdown',
     'text/plain': 'text'

@@ -10,6 +10,7 @@
 * specific language governing permissions and limitations under the License.
 */
 const RETRY_DELAYS = [1000, 2000, 4000]
+const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 
 export function answerUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
     const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
@@ -55,6 +56,10 @@ export default class AnswerStream {
         })
         on('agui', event => this.append(event))
         on('end', ({ reason }) => {
+            if (RETRYABLE_END_REASONS.includes(reason)) {
+                this.reconnect()
+                return
+            }
             // 回放没有新内容时保留已收到的内容；结束正在生成的消息（如思考中、正文中断开）
             this.pendingClear = false
             if (this.state.events.length) this.append({ type: 'RUN_FINISHED' })
@@ -63,14 +68,18 @@ export default class AnswerStream {
         on('unsupported', () => this.finish('unsupported'))
         source.onerror = () => {
             if (this.source !== source) return
-            this.closeSource()
-            if (this.retries >= RETRY_DELAYS.length) {
-                this.update({ status: 'broken' })
-                return
-            }
-            this.update({ status: 'reconnecting' })
-            this.retryTimer = setTimeout(() => this.open(), RETRY_DELAYS[this.retries++])
+            this.reconnect()
         }
+    }
+
+    reconnect () {
+        this.closeSource()
+        if (this.retries >= RETRY_DELAYS.length) {
+            this.update({ status: 'broken' })
+            return
+        }
+        this.update({ status: 'reconnecting' })
+        this.retryTimer = setTimeout(() => this.open(), RETRY_DELAYS[this.retries++])
     }
 
     append (event) {

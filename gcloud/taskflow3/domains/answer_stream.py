@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import time
+from threading import BoundedSemaphore
 
 import requests
 from bamboo_engine import api as bamboo_engine_api
@@ -36,6 +37,9 @@ TERMINAL_STATES = {bamboo_engine_states.FINISHED, bamboo_engine_states.FAILED}
 TRACE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 READY_WAIT = 20
 MAX_DURATION = 30 * 60
+PREVIEW_REQUEST_OPTIONS = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
+# Leave threads available for regular requests in the default 10-thread Web worker.
+_stream_slots = BoundedSemaphore(3)
 
 
 class AnswerStreamUnavailable(Exception):
@@ -90,15 +94,19 @@ def locate_execution(task, node_id, subprocess_stack, loop, version, *, stream):
 
 def _request_answer(target, *, stream):
     plugin_code, version, trace_id, execution_id = target
-    client = PluginServiceApiClient(plugin_code)
-    detail = client.get_detail(version)
+    client = PluginServiceApiClient(plugin_code, request_options=PREVIEW_REQUEST_OPTIONS)
+    detail = client.get_detail(version, **PREVIEW_REQUEST_OPTIONS)
     capability = ((detail.get("data") or {}).get("answer_stream") or {}) if detail.get("result") else {}
-    if capability.get("protocol") != env.ANSWER_STREAM_PROTOCOL:
+    if not isinstance(capability, dict) or capability.get("protocol") != env.ANSWER_STREAM_PROTOCOL:
         raise AnswerStreamUnavailable("unsupported")
     return client.get_execution_answer(trace_id, execution_id, stream=stream)
 
 
 def _reason(response):
+    if response.status_code == 429:
+        return "busy"
+    if response.status_code >= 500:
+        return "upstream_error"
     if response.status_code == 409:
         try:
             payload = response.json()
@@ -131,12 +139,14 @@ def answer_events(task, node_id, subprocess_stack, loop, version, clock=time.mon
                     yield sse("end", {"reason": "upstream_error"})
                 return
         except AnswerStreamUnavailable as exc:
-            if str(exc) != "not_ready" or clock() - started >= READY_WAIT:
-                yield sse("unsupported", {"reason": str(exc)})
+            reason = str(exc)
+            if reason != "not_ready" or clock() - started >= READY_WAIT:
+                event = "end" if reason in {"busy", "not_ready", "upstream_error"} else "unsupported"
+                yield sse(event, {"reason": reason})
                 return
         except (PluginServiceException, requests.RequestException):
             logger.warning("Unable to connect to plugin answer stream", exc_info=True)
-            yield sse("unsupported", {"reason": "upstream_unreachable"})
+            yield sse("end", {"reason": "upstream_error"})
             return
         yield b": waiting\n\n"
         sleep(1)
@@ -156,14 +166,25 @@ def _resolve_request(project_id, query):
     )
 
 
-def answer_stream_response(project_id, query):
+def _limited_answer_events(project_id, query):
+    if not is_enabled():
+        yield sse("unsupported", {"reason": "disabled"})
+        return
+    if not _stream_slots.acquire(blocking=False):
+        yield sse("end", {"reason": "busy"})
+        return
     try:
-        if not is_enabled():
-            raise AnswerStreamUnavailable("disabled")
-        events = answer_events(*_resolve_request(project_id, query))
+        yield from answer_events(*_resolve_request(project_id, query))
     except AnswerStreamUnavailable as exc:
-        events = iter([sse("unsupported", {"reason": str(exc)})])
-    response = StreamingHttpResponse(events, content_type="text/event-stream; charset=utf-8")
+        yield sse("unsupported", {"reason": str(exc)})
+    finally:
+        _stream_slots.release()
+
+
+def answer_stream_response(project_id, query):
+    response = StreamingHttpResponse(
+        _limited_answer_events(project_id, query), content_type="text/event-stream; charset=utf-8"
+    )
     response["Cache-Control"] = "no-store"
     response["X-Accel-Buffering"] = "no"
     return response

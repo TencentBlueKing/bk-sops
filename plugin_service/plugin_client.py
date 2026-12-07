@@ -27,13 +27,13 @@ logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
 
 
 class PluginServiceApiClient:
-    def __init__(self, plugin_code, plugin_host=None):
+    def __init__(self, plugin_code, plugin_host=None, *, request_options=None):
         if not env.USE_PLUGIN_SERVICE == "1":
             raise PluginServiceNotUse("插件服务未启用，请联系管理员进行配置")
         self.plugin_code = plugin_code
 
         # 如果请求报错，会抛出PluginServiceException类型异常，需要调用方进行捕获处理
-        result = PluginServiceApiClient.get_plugin_app_detail(plugin_code)
+        result = PluginServiceApiClient.get_plugin_app_detail(plugin_code, **(request_options or {}))
         if not result["result"]:
             raise PluginServiceException(result["message"])
         self.plugin_host = plugin_host or os.path.join(result["data"]["url"], "bk_plugin/")
@@ -81,10 +81,10 @@ class PluginServiceApiClient:
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
 
     @json_response_decoder
-    def get_detail(self, version):
+    def get_detail(self, version, **request_options):
         url = os.path.join(self.plugin_host, "detail", version)
 
-        return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
+        return PluginServiceApiClient._request_api_and_error_retry(url, method="get", **request_options)
 
     @data_parser
     @json_response_decoder
@@ -172,8 +172,9 @@ class PluginServiceApiClient:
 
     @staticmethod
     @check_use_plugin_service
-    def get_plugin_app_detail(plugin_code):
-        result = PluginServiceApiClient.get_paas_plugin_info(plugin_code, environment="prod")
+    def get_plugin_app_detail(plugin_code, **request_options):
+        options = {"request_options": request_options} if request_options else {}
+        result = PluginServiceApiClient.get_paas_plugin_info(plugin_code, environment="prod", **options)
 
         if result.get("result") is False:
             return {
@@ -213,7 +214,15 @@ class PluginServiceApiClient:
     @staticmethod
     @json_response_decoder
     def get_paas_plugin_info(
-        plugin_code=None, environment=None, limit=100, offset=0, search_term=None, distributor_code_name=None, **kwargs
+        plugin_code=None,
+        environment=None,
+        limit=100,
+        offset=0,
+        search_term=None,
+        distributor_code_name=None,
+        *,
+        request_options=None,
+        **kwargs,
     ):
         """可支持通过PaaS平台请求获取插件服务列表或插件详情"""
         url, headers = PluginServiceApiClient._prepare_paas_api_request(
@@ -228,7 +237,7 @@ class PluginServiceApiClient:
             if distributor_code_name:
                 params.update({"distributor_code_name": distributor_code_name})
         return PluginServiceApiClient._request_api_and_error_retry(
-            url, method="get", params={**params, **kwargs}, headers=headers
+            url, method="get", params={**params, **kwargs}, headers=headers, **(request_options or {})
         )
 
     @staticmethod
@@ -314,7 +323,7 @@ class PluginServiceApiClient:
         return url, headers
 
     @staticmethod
-    def _request_api_and_error_retry(url, method, **kwargs):
+    def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
         """请求API接口,失败进行重试"""
 
         # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
@@ -351,6 +360,10 @@ class PluginServiceApiClient:
         )
         if env.PAASV3_APIGW_API_TOKEN:
             message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
+
+        if not retry:
+            logger.info(f"[PluginServiceApiClient] {message}")
+            return getattr(requests, method)(url, **kwargs)
 
         for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
             try:

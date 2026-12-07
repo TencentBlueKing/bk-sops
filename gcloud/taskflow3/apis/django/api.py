@@ -224,7 +224,7 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
-    if is_enabled() and task.engine_ver == 2 and ctx["result"] and ctx["data"].get("version"):
+    if is_enabled() and task.engine_ver == 2 and component_code == "remote_plugin" and ctx["result"]:
         ctx["data"]["answer_stream_enabled"] = True
 
     return JsonResponse(ctx)

@@ -115,6 +115,7 @@ class RemotePluginService(BasePluginService):
         capability = detail_result["data"].get("answer_stream") or {}
         if (
             plugin_service_env.ENABLE_NODE_ANSWER_STREAM
+            and isinstance(capability, dict)
             and capability.get("protocol") == plugin_service_env.ANSWER_STREAM_PROTOCOL
             and "node_execution_id" in detail_result["data"]["context_inputs"]["properties"]
             and getattr(self, "version", None)

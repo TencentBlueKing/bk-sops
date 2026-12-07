@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -82,6 +83,41 @@ class AnswerStreamTestCase(TestCase):
             with self.assertRaisesRegex(answer_stream.AnswerStreamUnavailable, "unsupported"):
                 answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
         client.return_value.get_execution_answer.assert_not_called()
+
+    def test_preview_connection_limit_releases_slot_on_disconnect(self):
+        with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
+            answer_stream, "_stream_slots", BoundedSemaphore(1)
+        ), mock.patch.object(answer_stream, "_resolve_request", return_value=()), mock.patch.object(
+            answer_stream, "answer_events", side_effect=lambda *args: iter([b"event: ready\n\n"])
+        ):
+            first = answer_stream.answer_stream_response(3, {})
+            self.assertEqual(next(iter(first.streaming_content)), b"event: ready\n\n")
+            overflow = answer_stream.answer_stream_response(3, {})
+            self.assertIn(b'"reason": "busy"', b"".join(overflow.streaming_content))
+            first.close()
+            next_response = answer_stream.answer_stream_response(3, {})
+            self.assertEqual(b"".join(next_response.streaming_content), b"event: ready\n\n")
+
+    def test_preview_metadata_requests_use_a_short_timeout_and_no_retries(self):
+        with mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+            client.return_value.get_detail.return_value = {
+                "result": True,
+                "data": {"answer_stream": {"protocol": "agui-sse-v1"}},
+            }
+            answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
+        options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
+        client.assert_called_once_with("ai", request_options=options)
+        client.return_value.get_detail.assert_called_once_with("2.0", **options)
+
+    def test_bounded_paas_lookup_passes_options_to_requests(self):
+        url = "https://paas.test/system/bk_plugins/ai"
+        options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
+        client = answer_stream.PluginServiceApiClient
+        with mock.patch.object(client, "_prepare_paas_api_request", return_value=(url, {})), mock.patch(
+            "plugin_service.plugin_client.requests.get", return_value=mock.Mock(status_code=200)
+        ) as request:
+            client.get_paas_plugin_info("ai", environment="prod", request_options=options)
+        request.assert_called_once_with(url, params={}, headers={}, timeout=(2, 3), allow_redirects=False)
 
     def test_normal_routes_use_the_answer_views(self):
         for operation in ("answer_stream", "answer_history"):
