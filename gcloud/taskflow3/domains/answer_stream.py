@@ -95,8 +95,12 @@ def locate_execution(task, node_id, subprocess_stack, loop, version, *, stream):
 def _request_answer(target, *, stream):
     plugin_code, version, trace_id, execution_id = target
     client = PluginServiceApiClient(plugin_code, request_options=PREVIEW_REQUEST_OPTIONS)
-    detail = client.get_detail(version, **PREVIEW_REQUEST_OPTIONS)
-    capability = ((detail.get("data") or {}).get("answer_stream") or {}) if detail.get("result") else {}
+    with client.get_detail_response(version, **PREVIEW_REQUEST_OPTIONS) as response:
+        if response.status_code != 200:
+            raise AnswerStreamUnavailable(_reason(response))
+        detail = response.json()
+    data = detail.get("data") if isinstance(detail, dict) and detail.get("result") else None
+    capability = data.get("answer_stream") if isinstance(data, dict) else None
     if not isinstance(capability, dict) or capability.get("protocol") != env.ANSWER_STREAM_PROTOCOL:
         raise AnswerStreamUnavailable("unsupported")
     return client.get_execution_answer(trace_id, execution_id, stream=stream)
@@ -144,7 +148,7 @@ def answer_events(task, node_id, subprocess_stack, loop, version, clock=time.mon
                 event = "end" if reason in {"busy", "not_ready", "upstream_error"} else "unsupported"
                 yield sse(event, {"reason": reason})
                 return
-        except (PluginServiceException, requests.RequestException):
+        except (PluginServiceException, requests.RequestException, ValueError):
             logger.warning("Unable to connect to plugin answer stream", exc_info=True)
             yield sse("end", {"reason": "upstream_error"})
             return

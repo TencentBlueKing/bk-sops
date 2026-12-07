@@ -319,7 +319,9 @@
                 loading: true,
                 isRenderOutputForm: false,
                 executeInfo: {},
-                answerStreamCapability: null,
+                answerStreamCapability: undefined,
+                answerStreamPluginDetail: null,
+                nodeDetailRequest: 0,
                 pluginOutputs: [],
                 historyInfo: [],
                 renderConfig: [],
@@ -334,6 +336,7 @@
                 },
                 loop: 1,
                 theExecuteTime: undefined,
+                followLatestLoop: true,
                 isReadyStatus: true,
                 curActiveTab: 'record',
                 theExecuteRecord: 0,
@@ -545,9 +548,11 @@
                     if (val.node_id !== undefined) {
                         this.loop = 1
                         this.theExecuteTime = undefined
+                        this.followLatestLoop = true
                         this.curActiveTab = 'record'
                         // 未执行的独立子流程节点
                         if (this.notPerformedSubNode) {
+                            this.nodeDetailRequest += 1
                             this.loading = false
                             this.subprocessLoading = false
                             this.randomKey = new Date().getTime()
@@ -570,11 +575,14 @@
                 deep: true
             },
             realTimeState (current, previous) {
-                if (!this.isThirdPartyNode || !this.executeInfo.answer_stream_enabled) return
+                const { answer_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
+                if (!this.isThirdPartyNode || this.adminView || !enabled) return
+                if (answerStreamCapability !== undefined && answerStreamCapability?.protocol !== 'agui-sse-v1') return
+                if (current.loop) this.loop = current.loop
                 const changed = current.state !== previous.state || current.retry !== previous.retry
                     || current.loop !== previous.loop
-                if (changed && [current.state, previous.state].includes('RUNNING')) {
-                    this.loadNodeInfo()
+                if (this.followLatestLoop && changed && [current.state, previous.state].includes('RUNNING')) {
+                    this.loadNodeInfo(true)
                 }
             },
             nodeDisplayStatus: {
@@ -615,12 +623,14 @@
             ...mapActions('admin/', [
                 'taskflowNodeDetail'
             ]),
-            async loadNodeInfo () {
+            async loadNodeInfo (followLatest = false) {
+                const request = ++this.nodeDetailRequest
                 this.loading = true
                 try {
                     this.renderConfig = []
-                    this.answerStreamCapability = null
-                    let respData = await this.getTaskNodeDetail()
+                    this.answerStreamCapability = undefined
+                    let respData = await this.getTaskNodeDetail(this.nodeDetailConfig, followLatest)
+                    if (request !== this.nodeDetailRequest) return
                     if (!respData) {
                         this.isReadyStatus = false
                         this.executeInfo = {}
@@ -632,7 +642,8 @@
                     this.isReadyStatus = ['RUNNING', 'SUSPENDED', 'FINISHED', 'FAILED'].indexOf(respData.state) > -1
 
                     await this.setFillRecordField(respData)
-                    if (this.theExecuteTime === undefined) {
+                    if (request !== this.nodeDetailRequest) return
+                    if (followLatest || this.theExecuteTime === undefined) {
                         this.loop = respData.loop
                         this.theExecuteTime = respData.loop
                     }
@@ -647,6 +658,7 @@
                         if (taskId) { // 子流程任务已执行才可以查详情和状态
                             // 获取子流程任务详情
                             await this.getSubprocessData(taskId, nodeInfo)
+                            if (request !== this.nodeDetailRequest) return
                             this.subprocessTasks[taskId] = {
                                 root_node,
                                 node_id
@@ -670,24 +682,29 @@
                     this.theExecuteRecord = this.historyInfo.length
                     // 获取记录详情
                     await this.onSelectExecuteRecord(this.theExecuteRecord)
+                    if (request !== this.nodeDetailRequest) return
                     this.executeInfo.name = this.location.name || NODE_DICT[this.location.type]
                     const { component_code: componentCode, version } = this.nodeDetailConfig
                     this.executeInfo.plugin_version = this.isThirdPartyNode ? respData.inputs.plugin_version : version
                     if (this.isThirdPartyNode) {
                         const resp = await this.loadPluginServiceAppDetail({ plugin_code: this.thirdPartyNodeCode })
+                        if (request !== this.nodeDetailRequest) return
                         this.executeInfo.plugin_name = resp.data.name
                     } else if (atomFilter.isConfigExists(componentCode, version, this.atomFormInfo)) {
                         const pluginInfo = this.atomFormInfo[componentCode][version]
                         this.executeInfo.plugin_name = `${pluginInfo.group_name}-${pluginInfo.name}`
                     }
                 } catch (e) {
+                    if (request !== this.nodeDetailRequest) return
                     this.theExecuteTime = undefined
                     this.executeInfo = {}
                     this.historyInfo = []
                     console.log(e)
                 } finally {
-                    this.randomKey = new Date().getTime()
-                    this.loading = false
+                    if (request === this.nodeDetailRequest) {
+                        this.randomKey = new Date().getTime()
+                        this.loading = false
+                    }
                 }
             },
             close () {
@@ -733,7 +750,7 @@
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    await this.getNodeConfig(componentCode, version, pluginVersion, record.answer_stream_enabled)
+                    await this.getNodeConfig(componentCode, version, pluginVersion, !this.adminView && record.answer_stream_enabled)
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
                     const scheme = Array.isArray(this.renderConfig) ? this.renderConfig.find(item => item.tag_code === cur) : null
@@ -820,9 +837,10 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
-                if (this.isThirdPartyNode && record.answer_stream_enabled
-                    && this.answerStreamCapability?.protocol === 'agui-sse-v1') {
+                if (this.isThirdPartyNode && !this.adminView && record.answer_stream_enabled) {
                     this.$set(record, 'answerStreamCapability', this.answerStreamCapability)
+                }
+                if (record.answerStreamCapability?.protocol === 'agui-sse-v1') {
                     this.$set(record, 'outputMediaTypes', this.pluginOutputs.reduce((types, output) => {
                         if (output.mediaType) types[output.key] = output.mediaType
                         return types
@@ -834,9 +852,9 @@
                 this.$set(record, 'last_time', tools.timeTransform(record.elapsed_time))
                 this.$set(record, 'isExpand', true)
             },
-            async getTaskNodeDetail (nodeConfig = this.nodeDetailConfig) {
+            async getTaskNodeDetail (nodeConfig = this.nodeDetailConfig, followLatest = false) {
                 try {
-                    let query = Object.assign({}, nodeConfig, { loop: this.theExecuteTime })
+                    let query = Object.assign({}, nodeConfig, { loop: followLatest ? undefined : this.theExecuteTime })
                     let res
 
                     // 非任务节点请求参数不传 component_code
@@ -862,64 +880,75 @@
                 }
             },
             async getNodeConfig (type, version, pluginVersion, includeAnswerStream = false) {
-                if (
-                    atomFilter.isConfigExists(type, version, this.atomFormConfig)
+                const request = this.nodeDetailRequest
+                const cached = atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
-                    && !(this.isThirdPartyNode && includeAnswerStream)
-                ) {
+                if (cached) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
                     this.isRenderOutputForm = true
-                } else {
-                    try {
-                        const res = await this.loadAtomConfig({ atom: type, version, scope: 'task' })
-                        // 第三方插件节点拼接输出参数
-                        if (this.isThirdPartyNode) {
+                    if (!this.isThirdPartyNode || !includeAnswerStream) return
+                }
+                try {
+                    const res = cached ? null : await this.loadAtomConfig({ atom: type, version, scope: 'task' })
+                    if (request !== this.nodeDetailRequest) return
+                    // 第三方插件节点拼接输出参数
+                    if (this.isThirdPartyNode) {
+                        const pluginCode = this.thirdPartyNodeCode
+                        const key = JSON.stringify([pluginCode, pluginVersion])
+                        let detail = includeAnswerStream && this.answerStreamPluginDetail?.key === key
+                            ? this.answerStreamPluginDetail.data : null
+                        if (!detail) {
                             const resp = await this.loadPluginServiceDetail({
-                                plugin_code: this.thirdPartyNodeCode,
+                                plugin_code: pluginCode,
                                 plugin_version: pluginVersion,
                                 with_app_detail: true
                             })
-                            if (!resp.result) return
-                            const { outputs: respsOutputs, forms, inputs, answer_stream: answerStream } = resp.data
-                            this.answerStreamCapability = answerStream || null
-                            // 输出参数
-                            const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
-                            const outputs = []
-                            for (const [key, val] of Object.entries(respsOutputs.properties)) {
-                                outputs.push({
-                                    name: val.title,
-                                    key,
-                                    type: val.type,
-                                    mediaType: val.contentMediaType,
-                                    schema: { description: val.description || '--' }
-                                })
-                            }
-                            this.pluginOutputs = outputs
-                            this.outputRenderConfig = [...storeOutputs, ...outputs]
-                            // 设置host
-                            const { origin } = window.location
-                            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
-                            $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
-                            if (forms.renderform) {
-                                // 输入参数
-                                const renderFrom = forms.renderform
-                                executePluginFormScript(renderFrom, this.thirdPartyNodeCode, this)
-                                const config = $.atoms[this.thirdPartyNodeCode]
-                                this.renderConfig = config || []
-                            } else {
-                                $.atoms[this.thirdPartyNodeCode] = inputs
-                                this.renderConfig = inputs || {}
-                                this.outputs = [] // jsonschema form输出参数
-                            }
-                            return
+                            if (request !== this.nodeDetailRequest || !resp.result) return
+                            detail = resp.data
+                            if (includeAnswerStream) this.answerStreamPluginDetail = { key, data: detail }
                         }
-                        this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
-                        if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
-                            this.outputRenderConfig = this.atomOutputConfig[type][version]
+                        const { outputs: respsOutputs, forms, inputs, answer_stream: answerStream } = detail
+                        this.answerStreamCapability = answerStream || null
+                        if (cached && answerStream?.protocol !== 'agui-sse-v1') return
+                        // 输出参数
+                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
+                        const outputs = []
+                        for (const [key, val] of Object.entries(respsOutputs.properties)) {
+                            outputs.push({
+                                name: val.title,
+                                key,
+                                type: val.type,
+                                mediaType: val.contentMediaType,
+                                schema: { description: val.description || '--' }
+                            })
                         }
-                        this.isRenderOutputForm = res.isRenderOutputForm
-                    } catch (e) {
+                        this.pluginOutputs = outputs
+                        this.outputRenderConfig = [...storeOutputs, ...outputs]
+                        // 设置host
+                        const { origin } = window.location
+                        const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
+                        $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
+                        if (forms.renderform) {
+                            // 输入参数
+                            const renderFrom = forms.renderform
+                            executePluginFormScript(renderFrom, this.thirdPartyNodeCode, this)
+                            const config = $.atoms[this.thirdPartyNodeCode]
+                            this.renderConfig = config || []
+                        } else {
+                            $.atoms[this.thirdPartyNodeCode] = inputs
+                            this.renderConfig = inputs || {}
+                            this.outputs = [] // jsonschema form输出参数
+                        }
+                        return
+                    }
+                    this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
+                    if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
+                        this.outputRenderConfig = this.atomOutputConfig[type][version]
+                    }
+                    this.isRenderOutputForm = res.isRenderOutputForm
+                } catch (e) {
+                    if (request === this.nodeDetailRequest && !cached) {
                         this.$bkMessage({
                             message: e,
                             theme: 'error',
@@ -1046,16 +1075,19 @@
             },
             onSelectExecuteTime (time) {
                 this.theExecuteTime = time
+                this.followLatestLoop = Number(time) === Number(this.loop)
                 this.loadNodeInfo()
                 this.randomKey = new Date().getTime()
             },
             async onSelectExecuteRecord (time) {
+                const request = this.nodeDetailRequest
                 this.theExecuteRecord = time
                 const record = this.historyInfo[time - 1]
                 if (record) {
                     if (!('isExpand' in record)) {
                         await this.setFillRecordField(record)
                     }
+                    if (request !== this.nodeDetailRequest || time !== this.theExecuteRecord) return
                     this.executeRecord = record
                 } else {
                     this.executeRecord = {}

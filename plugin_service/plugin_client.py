@@ -82,8 +82,10 @@ class PluginServiceApiClient:
 
     @json_response_decoder
     def get_detail(self, version, **request_options):
-        url = os.path.join(self.plugin_host, "detail", version)
+        return self.get_detail_response(version, **request_options)
 
+    def get_detail_response(self, version, **request_options):
+        url = os.path.join(self.plugin_host, "detail", version)
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", **request_options)
 
     @data_parser

@@ -10,7 +10,7 @@
 * specific language governing permissions and limitations under the License.
 */
 import { mapState } from 'vuex'
-import AnswerStream, { answerUrl } from '@/utils/answerStream.js'
+import AnswerStream, { answerUrl, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/answerStream.js'
 
 export default {
     data () {
@@ -69,17 +69,28 @@ export default {
         async loadAnswerHistory (url) {
             const request = new AbortController()
             this.answerHistoryRequest = request
-            try {
-                const response = await fetch(url, { signal: request.signal })
-                if (!response.ok) return
-                const { result, data } = await response.json()
-                if (request !== this.answerHistoryRequest || !result || !Array.isArray(data?.messages) || !data.messages.length) return
-                this.finishedStream = {
-                    key: this.executeInfo.answerStreamCapability.output_key,
-                    events: [{ type: 'MESSAGES_SNAPSHOT', messages: data.messages }]
+            for (const delay of [0, ...RETRY_DELAYS]) {
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+                if (request !== this.answerHistoryRequest) return
+                try {
+                    const response = await fetch(url, { signal: request.signal })
+                    if (!response.ok) {
+                        if (response.status === 429 || response.status >= 500) continue
+                        return
+                    }
+                    const { result, data, reason } = await response.json()
+                    if (request !== this.answerHistoryRequest) return
+                    if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
+                    if (result && Array.isArray(data?.messages) && data.messages.length) {
+                        this.finishedStream = {
+                            key: this.executeInfo.answerStreamCapability.output_key,
+                            events: [{ type: 'MESSAGES_SNAPSHOT', messages: data.messages }]
+                        }
+                    }
+                    return
+                } catch (error) {
+                    if (error.name === 'AbortError') return
                 }
-            } catch (error) {
-                if (error.name !== 'AbortError') this.finishedStream = null
             }
         },
         closeAnswerStream () {

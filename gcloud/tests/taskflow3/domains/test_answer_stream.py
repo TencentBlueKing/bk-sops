@@ -79,7 +79,9 @@ class AnswerStreamTestCase(TestCase):
 
     def test_legacy_plugin_without_capability_is_not_called(self):
         with mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
-            client.return_value.get_detail.return_value = {"result": True, "data": {}}
+            response = client.return_value.get_detail_response.return_value.__enter__.return_value
+            response.status_code = 200
+            response.json.return_value = {"result": True, "data": {}}
             with self.assertRaisesRegex(answer_stream.AnswerStreamUnavailable, "unsupported"):
                 answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
         client.return_value.get_execution_answer.assert_not_called()
@@ -100,14 +102,25 @@ class AnswerStreamTestCase(TestCase):
 
     def test_preview_metadata_requests_use_a_short_timeout_and_no_retries(self):
         with mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
-            client.return_value.get_detail.return_value = {
+            response = client.return_value.get_detail_response.return_value.__enter__.return_value
+            response.status_code = 200
+            response.json.return_value = {
                 "result": True,
                 "data": {"answer_stream": {"protocol": "agui-sse-v1"}},
             }
             answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
         client.assert_called_once_with("ai", request_options=options)
-        client.return_value.get_detail.assert_called_once_with("2.0", **options)
+        client.return_value.get_detail_response.assert_called_once_with("2.0", **options)
+
+    def test_transient_plugin_detail_http_errors_are_retryable(self):
+        for status, reason in ((429, "busy"), (503, "upstream_error")):
+            with self.subTest(status=status), mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+                response = client.return_value.get_detail_response.return_value.__enter__.return_value
+                response.status_code = status
+                expected = answer_stream.sse("end", {"reason": reason})
+                self.assertEqual(list(answer_stream.answer_events(self.task, "n1", [], "1", "next")), [expected])
+                client.return_value.get_execution_answer.assert_not_called()
 
     def test_bounded_paas_lookup_passes_options_to_requests(self):
         url = "https://paas.test/system/bk_plugins/ai"

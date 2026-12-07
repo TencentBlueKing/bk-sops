@@ -9,8 +9,8 @@
 * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 * specific language governing permissions and limitations under the License.
 */
-const RETRY_DELAYS = [1000, 2000, 4000]
-const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
+export const RETRY_DELAYS = [1000, 2000, 4000]
+export const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 
 export function answerUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
     const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
