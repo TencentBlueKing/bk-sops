@@ -12,12 +12,12 @@
 /**
  * 输出参数中的第三方插件长文本（含运行中的流式输出）：排在表格最前，整行用 LongTextViewer 显示
  * 使用方需有 outputsInfo（输出数组）和 nodeDetailConfig
- * 节点结束后，若本页收到过该输出的流式事件（finishedStream），继续显示其中的思考过程，正文用正式输出
+ * 节点结束后用历史消息展示思考过程，正文取节点正式输出
  */
 import LongTextViewer from '@/components/common/LongTextViewer.vue'
 import { URL_REG } from '@/constants/index.js'
 
-// 插件在 Outputs schema 中用 contentMediaType 声明的类型 → 长文本显示格式；未声明时按 markdown
+// 插件在 Outputs schema 中用 contentMediaType 声明的长文本显示格式
 const MEDIA_TYPE_FORMATS = {
     'text/markdown': 'markdown',
     'text/plain': 'text'
@@ -38,8 +38,8 @@ export default {
             type: Object,
             default: null
         },
-        // 节点结束前最近收到的流式事件 { key, events }，null 表示没有
-        finishedStream: {
+        // 节点执行结束后读取的思考消息 { key, messages }，null 表示没有
+        executionReasoning: {
             type: Object,
             default: null
         }
@@ -48,10 +48,11 @@ export default {
         outputRows () {
             if (!Array.isArray(this.outputsInfo)) return []
             const rows = this.outputsInfo
-            if (!this.streamingOutput) return rows
-            const { key } = this.streamingOutput
-            const streamingRow = { name: key, value: '', ...rows.find(item => item.key === key), key, streaming: true }
-            return [streamingRow, ...rows.filter(item => item.key !== key)]
+            const preview = this.streamingOutput || this.executionReasoning
+            if (!preview || !preview.key) return rows
+            const { key } = preview
+            const previewRow = { name: key, value: '', ...rows.find(item => item.key === key), key, streaming: !!this.streamingOutput }
+            return [previewRow, ...rows.filter(item => item.key !== key)]
         },
         longTextOutputs () {
             return this.outputRows.filter(item => this.getTextFormat(item))
@@ -62,15 +63,14 @@ export default {
             return this.outputRows.filter(item => !this.getTextFormat(item))
         },
         // 思考过程 + 正式输出正文；没有思考过程时返回 null，按普通长文本显示
-        finishedOutputEvents () {
-            if (!this.finishedStream) return null
-            const { key, events } = this.finishedStream
-            const thinking = events.filter(event => event.type.startsWith('THINKING_'))
+        reasoningOutputEvents () {
+            if (!this.executionReasoning) return null
+            const { key, messages } = this.executionReasoning
+            const reasoning = { type: 'MESSAGES_SNAPSHOT', messages }
             const output = this.outputRows.find(item => item.key === key)
-            if (!thinking.length || !output || typeof output.value !== 'string') return null
-            if (thinking[thinking.length - 1].type !== 'THINKING_END') thinking.push({ type: 'THINKING_END' })
+            if (!output || typeof output.value !== 'string' || !output.value) return [reasoning]
             return [
-                ...thinking,
+                reasoning,
                 { type: 'TEXT_MESSAGE_START', messageId: 'output', role: 'assistant' },
                 { type: 'TEXT_MESSAGE_CONTENT', messageId: 'output', delta: output.value },
                 { type: 'TEXT_MESSAGE_END', messageId: 'output' }
@@ -86,20 +86,25 @@ export default {
         }
     },
     methods: {
+        getOutputText (output) {
+            return output.streaming ? this.streamingOutput.text : String(output.value ?? '')
+        },
         // 交给 LongTextViewer 的 AG-UI 事件：流式中用实时事件，结束后用保留的思考过程；返回同一数组，避免重画
         getOutputEvents (output) {
             if (output.streaming) return this.streamingOutput.events
-            return this.finishedStream && output.key === this.finishedStream.key ? this.finishedOutputEvents : null
+            return output.key === this.executionReasoning?.key ? this.reasoningOutputEvents : null
         },
-        // 长文本显示格式（markdown | text）：流式行、声明为 markdown 或含换行的字符串；空表示按原单元格显示
+        // 长文本显示格式（markdown | text）：流式行、明确声明的 Markdown 或多行纯文本；空表示按原单元格显示
         getTextFormat (output) {
             if (this.nodeDetailConfig.component_code !== 'remote_plugin') return ''
+            // 结构化输出沿用普通单元格展示，避免转换为 [object Object] 或被思考消息遮住。
+            if (!output.streaming && output.value != null && typeof output.value !== 'string') return ''
             const mediaType = this.outputMediaTypes[output.key]
-            const format = MEDIA_TYPE_FORMATS[mediaType] || 'markdown'
-            if (output.streaming) return format
+            const format = MEDIA_TYPE_FORMATS[mediaType] || 'text'
+            if (output.streaming || this.executionReasoning?.key === output.key) return format
             const { value } = output
             if (typeof value !== 'string' || !value || URL_REG.test(value)) return ''
-            return value.includes('\n') || mediaType === 'text/markdown' ? format : ''
+            return mediaType === 'text/markdown' || (mediaType === 'text/plain' && value.includes('\n')) ? format : ''
         }
     }
 }

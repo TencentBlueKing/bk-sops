@@ -19,7 +19,7 @@ from blueapps.account.decorators import login_exempt
 from cryptography.fernet import Fernet
 from django.db import transaction
 from django.db.models import Max, Value
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.utils.translation import ugettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -70,14 +70,19 @@ from gcloud.taskflow3.apis.django.validators import (
     TaskCloneValidator,
     TaskFuncClaimValidator,
 )
-from gcloud.taskflow3.domains.answer_stream import answer_stream_response
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
+from gcloud.taskflow3.domains.execution_preview import (
+    ExecutionPreviewUnavailable,
+    get_execution_reasoning,
+    iter_node_output_stream,
+)
 from gcloud.taskflow3.models import TaskFlowInstance, TimeoutNodeConfig
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle, get_task_operation_frequence
 from pipeline_web.preview import preview_template_tree
+from plugin_service import env as plugin_service_env
 
 logger = logging.getLogger("root")
 get_client_by_user = settings.ESB_GET_CLIENT_BY_USER
@@ -225,23 +230,42 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
+    if (
+        plugin_service_env.ENABLE_NODE_EXECUTION_PREVIEW
+        and task.engine_ver == 2
+        and component_code == "remote_plugin"
+        and ctx["result"]
+    ):
+        ctx["data"]["output_stream_enabled"] = True
+
     return JsonResponse(ctx)
 
 
 @require_GET
 @request_validate(DetailValidator)
 @iam_intercept(DetailViewInterceptor())
-def answer_stream(request, project_id):
-    """
-    第三方插件节点的只读回答流（SSE）：运行中为实时回答，结束后为会话记录中的思考过程
-    param: instance_id: 任务实例 ID, string, query, required
-    param: node_id: 节点 ID, string, query, required
-    param: loop: 节点重入次数, int, query
-    param: subprocess_stack: 子流程堆栈, string, query
+def output_stream(request, project_id):
+    last_event_id = request.META.get("HTTP_LAST_EVENT_ID")
+    response = StreamingHttpResponse(
+        iter_node_output_stream(project_id, request.GET, last_event_id=last_event_id),
+        content_type="text/event-stream; charset=utf-8",
+    )
+    response["Cache-Control"] = "no-store"
+    response["X-Accel-Buffering"] = "no"
+    return response
 
-    return: text/event-stream，事件 ready / reset / agui / end；无法提供时只返回一条 unsupported
-    """
-    return answer_stream_response(project_id, request.GET)
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def reasoning(request, project_id):
+    try:
+        messages = get_execution_reasoning(project_id, request.GET)
+    except ExecutionPreviewUnavailable as exc:
+        return JsonResponse({"result": False, "reason": str(exc)})
+    response = JsonResponse({"result": True, "data": {"messages": messages}})
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_GET

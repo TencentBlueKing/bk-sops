@@ -17,3 +17,14 @@ def handle_plain_message(message):
     if env.PAASV3_APIGW_API_TOKEN:
         message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
     return message.replace(env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******")
+
+
+def node_execution_id(node_id, version, loop):
+    return f"{node_id}:{version}:{loop}"
+
+
+def output_stream_capability(detail):
+    if not isinstance(detail, dict):
+        return {}
+    capability = detail.get("output_stream")
+    return capability if isinstance(capability, dict) else {}

@@ -35,7 +35,7 @@ axios.interceptors.request.use(
 axios.interceptors.response.use(
     response => {
         if (response.data.hasOwnProperty('result')) {
-            if (!response.data.result) {
+            if (!response.data.result && response.config.showErrorMessage !== false) {
                 const info = {
                     message: response.data,
                     traceId: response.headers['sops-trace-id'],
@@ -48,12 +48,14 @@ axios.interceptors.response.use(
     },
     error => {
         // 取消接口请求
-        if (error.message === 'cancelled') {
+        if (axios.isCancel(error) || error.message === 'cancelled') {
             console.warn('cancelled')
             return Promise.reject(error)
         }
 
         const response = error.response
+        if (!response) return Promise.reject(error)
+
         console.log(response)
         if (response.data.message) {
             response.data.msg = response.data.message
@@ -65,6 +67,7 @@ axios.interceptors.response.use(
 
         switch (response.status) {
             case 400:
+                if (response.config.showErrorMessage === false) break
                 const msg = response.data.error || response.data.msg || response.data.msg.error
                 const errorInfo = {
                     traceId: response.headers['sops-trace-id'],
@@ -116,7 +119,9 @@ axios.interceptors.response.use(
                 }
                 break
             case 500:
-                bus.$emit('showErrorModal', response.status, response.data.responseText)
+                if (response.config.showErrorMessage !== false) {
+                    bus.$emit('showErrorModal', response.status, response.data.responseText)
+                }
                 break
         }
         if (!response.data) {

@@ -1,9 +1,9 @@
 const en = {
-    '生成中，最终结果以节点完成后的输出为准': 'Generating. The final output after the node finishes prevails',
-    '生成完毕，等待节点结束': 'Generated, waiting for the node to finish',
-    '连接中断，正在重连': 'Connection lost, reconnecting',
-    '连接中断，节点结束后将显示最终输出': 'Connection lost, the final output will be shown when the node finishes',
-    '原文': 'Raw',
+    '生成中，最终结果以节点完成后的输出为准': 'Generating. The final answer appears when the node finishes.',
+    '生成完毕，等待节点结束': 'Answer generated. Waiting for the node to finish.',
+    '连接中断，正在重连': 'Connection interrupted. Reconnecting.',
+    '连接中断，节点结束后将显示最终输出': 'Connection interrupted. The final answer appears when the node finishes.',
+    '原文': 'Raw text',
     '复制原文': 'Copy raw text',
 
     // 导航

@@ -20,7 +20,7 @@ import '@blueking/chat-x/dist/index.css'
 
 export default function mountAgentMessages (el) {
     const messageModule = useMessage({})
-    const protocol = new AGUIProtocol()
+    let protocol = new AGUIProtocol()
     protocol.injectMessageModule(messageModule)
 
     // 沿用小鲸消息列表的类名（ai-message-container > message-group-messages），代码块、消息间距等样式都限定在它下面
@@ -39,6 +39,8 @@ export default function mountAgentMessages (el) {
         },
         clear () {
             messageModule.list.value = []
+            protocol = new AGUIProtocol()
+            protocol.injectMessageModule(messageModule)
         },
         // 等小鲸组件完成本次渲染
         rendered () {
