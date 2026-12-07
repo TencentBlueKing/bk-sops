@@ -15,7 +15,8 @@ export const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 export function answerUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
     const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
     if (subprocessStack) params.set('subprocess_stack', subprocessStack)
-    return `${window.SITE_URL}taskflow/api/nodes/answer_${kind}/${projectId}/?${params}`
+    const endpoint = kind === 'stream' ? 'output_stream' : 'answer_history'
+    return `${window.SITE_URL}taskflow/api/nodes/${endpoint}/${projectId}/?${params}`
 }
 
 export default class AnswerStream {

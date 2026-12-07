@@ -30,7 +30,7 @@ from gcloud.taskflow3.models import TaskFlowInstance
 from plugin_service import env
 from plugin_service.exceptions import PluginServiceException
 from plugin_service.plugin_client import PluginServiceApiClient
-from plugin_service.utils import node_execution_id
+from plugin_service.utils import node_execution_id, output_stream_capability
 
 logger = logging.getLogger("root")
 TERMINAL_STATES = {bamboo_engine_states.FINISHED, bamboo_engine_states.FAILED}
@@ -100,8 +100,7 @@ def _request_answer(target, *, stream):
             raise AnswerStreamUnavailable(_reason(response))
         detail = response.json()
     data = detail.get("data") if isinstance(detail, dict) and detail.get("result") else None
-    capability = data.get("answer_stream") if isinstance(data, dict) else None
-    if not isinstance(capability, dict) or capability.get("protocol") != env.ANSWER_STREAM_PROTOCOL:
+    if output_stream_capability(data).get("protocol") != env.ANSWER_STREAM_PROTOCOL:
         raise AnswerStreamUnavailable("unsupported")
     return client.get_execution_answer(trace_id, execution_id, stream=stream)
 
@@ -185,7 +184,7 @@ def _limited_answer_events(project_id, query):
         _stream_slots.release()
 
 
-def answer_stream_response(project_id, query):
+def output_stream_response(project_id, query):
     response = StreamingHttpResponse(
         _limited_answer_events(project_id, query), content_type="text/event-stream; charset=utf-8"
     )

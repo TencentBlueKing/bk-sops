@@ -97,7 +97,7 @@ class PluginServiceApiClient:
 
     def get_execution_answer(self, trace_id, execution_id, *, stream):
         """The streaming caller owns the returned response and must close it."""
-        endpoint = "answer_stream" if stream else "answer_history"
+        endpoint = "output_stream" if stream else "answer_history"
         url, headers = self._prepare_apigw_api_request(["bk_plugin", "openapi", endpoint, trace_id, ""])
         headers["Accept"] = "text/event-stream" if stream else "application/json"
         return requests.get(

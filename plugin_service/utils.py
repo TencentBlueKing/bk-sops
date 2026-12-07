@@ -21,3 +21,10 @@ def handle_plain_message(message):
 
 def node_execution_id(node_id, version, loop):
     return f"{node_id}:{version}:{loop}"
+
+
+def output_stream_capability(detail):
+    if not isinstance(detail, dict):
+        return {}
+    capability = detail.get("output_stream")
+    return capability if isinstance(capability, dict) else {}

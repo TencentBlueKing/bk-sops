@@ -92,12 +92,12 @@ class AnswerStreamTestCase(TestCase):
         ), mock.patch.object(answer_stream, "_resolve_request", return_value=()), mock.patch.object(
             answer_stream, "answer_events", side_effect=lambda *args: iter([b"event: ready\n\n"])
         ):
-            first = answer_stream.answer_stream_response(3, {})
+            first = answer_stream.output_stream_response(3, {})
             self.assertEqual(next(iter(first.streaming_content)), b"event: ready\n\n")
-            overflow = answer_stream.answer_stream_response(3, {})
+            overflow = answer_stream.output_stream_response(3, {})
             self.assertIn(b'"reason": "busy"', b"".join(overflow.streaming_content))
             first.close()
-            next_response = answer_stream.answer_stream_response(3, {})
+            next_response = answer_stream.output_stream_response(3, {})
             self.assertEqual(b"".join(next_response.streaming_content), b"event: ready\n\n")
 
     def test_preview_metadata_requests_use_a_short_timeout_and_no_retries(self):
@@ -106,7 +106,7 @@ class AnswerStreamTestCase(TestCase):
             response.status_code = 200
             response.json.return_value = {
                 "result": True,
-                "data": {"answer_stream": {"protocol": "agui-sse-v1"}},
+                "data": {"output_stream": {"protocol": "agui-sse-v1"}},
             }
             answer_stream._request_answer(("ai", "2.0", "trace", "n1:next:1"), stream=True)
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
@@ -133,19 +133,19 @@ class AnswerStreamTestCase(TestCase):
         request.assert_called_once_with(url, params={}, headers={}, timeout=(2, 3), allow_redirects=False)
 
     def test_normal_routes_use_the_answer_views(self):
-        for operation in ("answer_stream", "answer_history"):
+        for operation in ("output_stream", "answer_history"):
             match = resolve(f"/taskflow/api/nodes/{operation}/3/")
             self.assertEqual(match.func.__name__, operation)
             self.assertEqual(match.kwargs, {"project_id": "3"})
 
     def test_plugin_client_uses_the_gateway_and_disallows_redirects(self):
         client = object.__new__(answer_stream.PluginServiceApiClient)
-        gateway = "https://gateway.test/stage/bk_plugin/openapi/answer_stream/trace/"
+        gateway = "https://gateway.test/stage/bk_plugin/openapi/output_stream/trace/"
         headers = {"X-Bkapi-Authorization": "unit-test"}
         with mock.patch.object(client, "_prepare_apigw_api_request", return_value=(gateway, headers)) as prepare:
             with mock.patch("plugin_service.plugin_client.requests.get") as request:
                 client.get_execution_answer("trace", "n1:next:1", stream=True)
-        prepare.assert_called_once_with(["bk_plugin", "openapi", "answer_stream", "trace", ""])
+        prepare.assert_called_once_with(["bk_plugin", "openapi", "output_stream", "trace", ""])
         request.assert_called_once_with(
             gateway,
             headers={**headers, "Accept": "text/event-stream"},

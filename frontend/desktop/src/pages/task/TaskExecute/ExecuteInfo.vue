@@ -575,7 +575,7 @@
                 deep: true
             },
             realTimeState (current, previous) {
-                const { answer_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
+                const { output_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
                 if (!this.isThirdPartyNode || this.adminView || !enabled) return
                 if (answerStreamCapability !== undefined && answerStreamCapability?.protocol !== 'agui-sse-v1') return
                 if (current.loop) this.loop = current.loop
@@ -750,7 +750,7 @@
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    await this.getNodeConfig(componentCode, version, pluginVersion, !this.adminView && record.answer_stream_enabled)
+                    await this.getNodeConfig(componentCode, version, pluginVersion, !this.adminView && record.output_stream_enabled)
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
                     const scheme = Array.isArray(this.renderConfig) ? this.renderConfig.find(item => item.tag_code === cur) : null
@@ -837,7 +837,7 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
-                if (this.isThirdPartyNode && !this.adminView && record.answer_stream_enabled) {
+                if (this.isThirdPartyNode && !this.adminView && record.output_stream_enabled) {
                     this.$set(record, 'answerStreamCapability', this.answerStreamCapability)
                 }
                 if (record.answerStreamCapability?.protocol === 'agui-sse-v1') {
@@ -908,9 +908,9 @@
                             detail = resp.data
                             if (includeAnswerStream) this.answerStreamPluginDetail = { key, data: detail }
                         }
-                        const { outputs: respsOutputs, forms, inputs, answer_stream: answerStream } = detail
-                        this.answerStreamCapability = answerStream || null
-                        if (cached && answerStream?.protocol !== 'agui-sse-v1') return
+                        const { outputs: respsOutputs, forms, inputs, output_stream: outputStream } = detail
+                        this.answerStreamCapability = outputStream || null
+                        if (cached && outputStream?.protocol !== 'agui-sse-v1') return
                         // 输出参数
                         const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                         const outputs = []

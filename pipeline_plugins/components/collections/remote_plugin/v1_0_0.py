@@ -28,7 +28,7 @@ from plugin_service import env as plugin_service_env
 from plugin_service.conf import PLUGIN_LOGGER
 from plugin_service.exceptions import PluginServiceException
 from plugin_service.plugin_client import PluginServiceApiClient
-from plugin_service.utils import node_execution_id
+from plugin_service.utils import node_execution_id, output_stream_capability
 
 logger = logging.getLogger(PLUGIN_LOGGER)
 
@@ -112,10 +112,9 @@ class RemotePluginService(BasePluginService):
             ]
         )
 
-        capability = detail_result["data"].get("answer_stream") or {}
+        capability = output_stream_capability(detail_result["data"])
         if (
             plugin_service_env.ENABLE_NODE_ANSWER_STREAM
-            and isinstance(capability, dict)
             and capability.get("protocol") == plugin_service_env.ANSWER_STREAM_PROTOCOL
             and "node_execution_id" in detail_result["data"]["context_inputs"]["properties"]
             and getattr(self, "version", None)

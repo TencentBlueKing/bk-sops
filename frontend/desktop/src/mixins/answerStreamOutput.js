@@ -26,7 +26,7 @@ export default {
             answerStreamProjectId: state => state.project_id
         }),
         answerStreamTarget () {
-            const { state, loop, version, answer_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
+            const { state, loop, version, output_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
             const { component_code, instance_id, node_id, subprocess_stack } = this.nodeDetailConfig
             if (!enabled || !version || this.adminView || component_code !== 'remote_plugin'
                 || answerStreamCapability?.protocol !== 'agui-sse-v1') return null
