@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -140,17 +141,29 @@ class AnswerStreamTestCase(TestCase):
 
     def test_plugin_client_uses_the_gateway_and_disallows_redirects(self):
         client = object.__new__(answer_stream.PluginServiceApiClient)
-        gateway = "https://gateway.test/stage/bk_plugin/openapi/output_stream/trace/"
-        headers = {"X-Bkapi-Authorization": "unit-test"}
-        with mock.patch.object(client, "_prepare_apigw_api_request", return_value=(gateway, headers)) as prepare:
-            with mock.patch("plugin_service.plugin_client.requests.get") as request:
-                client.get_execution_answer("trace", "n1:next:1", stream=True)
-        prepare.assert_called_once_with(["bk_plugin", "openapi", "output_stream", "trace", ""])
-        request.assert_called_once_with(
-            gateway,
-            headers={**headers, "Accept": "text/event-stream"},
-            params={"node_execution_id": "n1:next:1"},
-            stream=True,
-            timeout=(5, 60),
-            allow_redirects=False,
-        )
+        client.plugin_apigw_name = "ai"
+        for stream, path, accept, read_timeout in (
+            (True, "bk_plugin/stream/trace", "text/event-stream", 60),
+            (False, "bk_plugin/openapi/answer_history/trace/", "application/json", 5),
+        ):
+            with self.subTest(stream=stream):
+                with mock.patch.multiple(
+                    "plugin_service.plugin_client.env",
+                    PLUGIN_APIGW_API_HOST_FORMAT="https://{}.gateway.test",
+                    APIGW_ENVIRONMENT="stage",
+                    PLUGIN_SERVICE_APIGW_APP_CODE="sops",
+                    PLUGIN_SERVICE_APIGW_APP_SECRET="unit-test",
+                ), mock.patch("plugin_service.plugin_client.requests.get") as request:
+                    client.get_execution_answer("trace", "n1:next:1", stream=stream)
+                request.assert_called_once_with(
+                    f"https://ai.gateway.test/stage/{path}",
+                    headers={
+                        "X-Bkapi-Authorization": json.dumps({"bk_app_code": "sops", "bk_app_secret": "unit-test"}),
+                        "Content-Type": "application/json",
+                        "Accept": accept,
+                    },
+                    params={"node_execution_id": "n1:next:1"},
+                    stream=stream,
+                    timeout=(5, read_timeout),
+                    allow_redirects=False,
+                )
