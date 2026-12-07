@@ -149,7 +149,7 @@ class AnswerStreamTestCase(TestCase):
         client.plugin_apigw_name = "ai"
         for stream, path, accept, read_timeout in (
             (True, "bk_plugin/stream/trace", "text/event-stream", 60),
-            (False, "bk_plugin/openapi/answer_history/trace/", "application/json", 5),
+            (False, "bk_plugin/openapi/agent/answer_history/trace/", "application/json", 5),
         ):
             with self.subTest(stream=stream):
                 with mock.patch.multiple(
