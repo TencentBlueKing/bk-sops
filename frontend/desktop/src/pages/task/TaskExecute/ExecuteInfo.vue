@@ -319,6 +319,7 @@
                 loading: true,
                 isRenderOutputForm: false,
                 executeInfo: {},
+                answerStreamCapability: null,
                 pluginOutputs: [],
                 historyInfo: [],
                 renderConfig: [],
@@ -569,11 +570,10 @@
                 deep: true
             },
             realTimeState (current, previous) {
-                const { state } = current
-                const { state: oldState } = previous
-                const isRunningChanged = state !== oldState && [state, oldState].includes('RUNNING')
-                    && oldState !== 'READY'
-                if (isRunningChanged && this.nodeDetailConfig.component_code === 'remote_plugin') {
+                if (!this.isThirdPartyNode || !this.executeRecord.answer_stream_enabled) return
+                const changed = current.state !== previous.state || current.retry !== previous.retry
+                    || current.loop !== previous.loop
+                if (changed && [current.state, previous.state].includes('RUNNING')) {
                     this.loadNodeInfo()
                 }
             },
@@ -619,6 +619,7 @@
                 this.loading = true
                 try {
                     this.renderConfig = []
+                    this.answerStreamCapability = null
                     let respData = await this.getTaskNodeDetail()
                     if (!respData) {
                         this.isReadyStatus = false
@@ -819,7 +820,13 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
-                this.$set(record, 'outputMediaTypes', this.getOutputMediaTypes())
+                if (this.isThirdPartyNode && record.answer_stream_enabled) {
+                    this.$set(record, 'answerStreamCapability', this.answerStreamCapability)
+                    this.$set(record, 'outputMediaTypes', this.pluginOutputs.reduce((types, output) => {
+                        if (output.mediaType) types[output.key] = output.mediaType
+                        return types
+                    }, {}))
+                }
                 this.$set(record, 'outputs', outputs)
                 this.$set(record, 'inputs', inputsInfo)
                 this.$set(record, 'failInfo', failInfo)
@@ -853,17 +860,11 @@
                     console.log(e)
                 }
             },
-            getOutputMediaTypes () {
-                if (!this.isThirdPartyNode || !this.pluginOutputs) return {}
-                return this.pluginOutputs.reduce((acc, output) => {
-                    if (output.mediaType) acc[output.key] = output.mediaType
-                    return acc
-                }, {})
-            },
             async getNodeConfig (type, version, pluginVersion) {
                 if (
                     atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
+                    && !this.isThirdPartyNode
                 ) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
@@ -879,7 +880,8 @@
                                 with_app_detail: true
                             })
                             if (!resp.result) return
-                            const { outputs: respsOutputs, forms, inputs } = resp.data
+                            const { outputs: respsOutputs, forms, inputs, answer_stream: answerStream } = resp.data
+                            this.answerStreamCapability = answerStream || null
                             // 输出参数
                             const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                             const outputs = []

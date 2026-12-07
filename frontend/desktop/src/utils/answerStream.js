@@ -9,22 +9,17 @@
 * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 * specific language governing permissions and limitations under the License.
 */
-/**
- * 第三方插件节点运行中的只读回答流（taskflow/api/nodes/answer_stream）
- *
- * 服务端每次连接都从本次执行开头回放，重连后回放出内容时清空重画，因此不会产生缺口；
- * 若重连时执行已结束、队列已清理（没有可回放内容），保留断线前已收到的内容。
- * state.events：本轮 AG-UI 事件（思考过程、正文），交给小鲸消息组件渲染；state.text：正文原文
- * status: connecting | streaming | done | reconnecting | broken | unsupported
- */
 const RETRY_DELAYS = [1000, 2000, 4000]
 
+export function answerUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
+    const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
+    if (subprocessStack) params.set('subprocess_stack', subprocessStack)
+    return `${window.SITE_URL}taskflow/api/nodes/answer_${kind}/${projectId}/?${params}`
+}
+
 export default class AnswerStream {
-    constructor ({ projectId, instanceId, nodeId, subprocessStack, loop, onChange }) {
-        const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId })
-        if (subprocessStack) params.append('subprocess_stack', subprocessStack)
-        if (loop) params.append('loop', loop)
-        this.url = `${window.SITE_URL}taskflow/api/nodes/answer_stream/${projectId}/?${params.toString()}`
+    constructor ({ url, onChange }) {
+        this.url = url
         this.onChange = onChange
         this.source = null
         this.retryTimer = null
@@ -43,11 +38,14 @@ export default class AnswerStream {
             source.addEventListener(name, (event) => {
                 // 旧连接的迟到事件直接丢弃
                 if (this.source !== source) return
-                handler(event.data ? JSON.parse(event.data) : {})
+                try {
+                    handler(event.data ? JSON.parse(event.data) : {})
+                } catch {
+                    this.finish('broken')
+                }
             })
         }
         on('ready', ({ output_key: key }) => {
-            this.retries = 0
             this.pendingClear = true
             this.update({ key: key || 'output', status: 'streaming' })
         })
@@ -56,11 +54,11 @@ export default class AnswerStream {
             this.pendingClear = true
         })
         on('agui', event => this.append(event))
-        on('end', () => {
+        on('end', ({ reason }) => {
             // 回放没有新内容时保留已收到的内容；结束正在生成的消息（如思考中、正文中断开）
             this.pendingClear = false
             if (this.state.events.length) this.append({ type: 'RUN_FINISHED' })
-            this.finish('done')
+            this.finish(['completed', 'finished'].includes(reason) ? 'done' : 'broken')
         })
         on('unsupported', () => this.finish('unsupported'))
         source.onerror = () => {

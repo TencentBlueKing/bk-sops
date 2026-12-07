@@ -32,6 +32,7 @@ urlpatterns = [
     url(r"^api/nodes/data/(?P<project_id>\d+)/$", api.data),
     url(r"^api/nodes/detail/(?P<project_id>\d+)/$", api.detail),
     url(r"^api/nodes/answer_stream/(?P<project_id>\d+)/$", api.answer_stream),
+    url(r"^api/nodes/answer_history/(?P<project_id>\d+)/$", api.answer_history),
     url(r"^api/nodes/get_job_instance_log/(?P<biz_cc_id>\d+)/$", api.get_job_instance_log),
     url(r"^api/nodes/spec/timer/reset/(?P<project_id>\d+)/$", api.spec_nodes_timer_reset),
     url(r"^api/preview_task_tree/(?P<project_id>\d+)/$", api.preview_task_tree),

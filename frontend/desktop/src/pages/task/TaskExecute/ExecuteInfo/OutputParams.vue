@@ -195,6 +195,39 @@
         margin-top: 32px;
     }
     .outputs-section .operation-table {
+        flex: 1;
+        table-layout: fixed;
+        width: calc(100% - 24px);
+        margin: 13px 12px 0;
+        th, td {
+            width: 30%;
+            padding: 16px 13px;
+            font-weight: normal;
+            color: #313238;
+            background: #f5f7fa;
+            border: none;
+            border-bottom: 1px solid #dcdee5;
+        }
+        td {
+            color: #63656e;
+            background: #fff;
+        }
+        .output-value {
+            width: 50%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            word-break: break-all;
+        }
+    }
+    .outputs-section .full-code-editor {
+        height: 400px;
+        margin: 13px 12px 0;
+    }
+    .no-data-wrapper {
+        margin-top: 32px;
+    }
+    .outputs-section .operation-table {
         .long-text-head td {
             padding-bottom: 0;
             border-bottom: none;

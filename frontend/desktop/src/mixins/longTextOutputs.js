@@ -12,7 +12,7 @@
 /**
  * 输出参数中的第三方插件长文本（含运行中的流式输出）：排在表格最前，整行用 LongTextViewer 显示
  * 使用方需有 outputsInfo（输出数组）和 nodeDetailConfig
- * 节点结束后，若本页收到过该输出的流式事件（finishedStream），继续显示其中的思考过程，正文用正式输出
+ * 节点结束后用历史消息展示思考过程，正文取节点正式输出
  */
 import LongTextViewer from '@/components/common/LongTextViewer.vue'
 import { URL_REG } from '@/constants/index.js'
@@ -48,10 +48,11 @@ export default {
         outputRows () {
             if (!Array.isArray(this.outputsInfo)) return []
             const rows = this.outputsInfo
-            if (!this.streamingOutput) return rows
-            const { key } = this.streamingOutput
-            const streamingRow = { name: key, value: '', ...rows.find(item => item.key === key), key, streaming: true }
-            return [streamingRow, ...rows.filter(item => item.key !== key)]
+            const preview = this.streamingOutput || this.finishedStream
+            if (!preview || !preview.key) return rows
+            const { key } = preview
+            const previewRow = { name: key, value: '', ...rows.find(item => item.key === key), key, streaming: !!this.streamingOutput }
+            return [previewRow, ...rows.filter(item => item.key !== key)]
         },
         longTextOutputs () {
             return this.outputRows.filter(item => this.getTextFormat(item))
@@ -65,12 +66,10 @@ export default {
         finishedOutputEvents () {
             if (!this.finishedStream) return null
             const { key, events } = this.finishedStream
-            const thinking = events.filter(event => event.type.startsWith('THINKING_'))
             const output = this.outputRows.find(item => item.key === key)
-            if (!thinking.length || !output || typeof output.value !== 'string') return null
-            if (thinking[thinking.length - 1].type !== 'THINKING_END') thinking.push({ type: 'THINKING_END' })
+            if (!output || typeof output.value !== 'string' || !output.value) return events
             return [
-                ...thinking,
+                ...events,
                 { type: 'TEXT_MESSAGE_START', messageId: 'output', role: 'assistant' },
                 { type: 'TEXT_MESSAGE_CONTENT', messageId: 'output', delta: output.value },
                 { type: 'TEXT_MESSAGE_END', messageId: 'output' }
@@ -91,15 +90,15 @@ export default {
             if (output.streaming) return this.streamingOutput.events
             return this.finishedStream && output.key === this.finishedStream.key ? this.finishedOutputEvents : null
         },
-        // 长文本显示格式（markdown | text）：流式行、声明为 markdown 或含换行的字符串；空表示按原单元格显示
+        // 长文本显示格式（markdown | text）：流式行、明确声明的 Markdown 或多行纯文本；空表示按原单元格显示
         getTextFormat (output) {
             if (this.nodeDetailConfig.component_code !== 'remote_plugin') return ''
             const mediaType = this.outputMediaTypes[output.key]
-            const format = MEDIA_TYPE_FORMATS[mediaType] || 'markdown'
-            if (output.streaming) return format
+            const format = MEDIA_TYPE_FORMATS[mediaType] || 'text'
+            if (output.streaming || this.finishedStream?.key === output.key) return format
             const { value } = output
             if (typeof value !== 'string' || !value || URL_REG.test(value)) return ''
-            return value.includes('\n') || mediaType === 'text/markdown' ? format : ''
+            return mediaType === 'text/markdown' || (mediaType === 'text/plain' && value.includes('\n')) ? format : ''
         }
     }
 }

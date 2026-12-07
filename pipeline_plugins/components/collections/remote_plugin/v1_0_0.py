@@ -24,9 +24,11 @@ from pipeline.eri.runtime import BambooDjangoRuntime
 
 from pipeline_plugins.base import BasePluginService
 from pipeline_plugins.components.utils.sites.open.utils import get_node_callback_url
+from plugin_service import env as plugin_service_env
 from plugin_service.conf import PLUGIN_LOGGER
 from plugin_service.exceptions import PluginServiceException
 from plugin_service.plugin_client import PluginServiceApiClient
+from plugin_service.utils import node_execution_id
 
 logger = logging.getLogger(PLUGIN_LOGGER)
 
@@ -109,6 +111,16 @@ class RemotePluginService(BasePluginService):
                 if key in parent_data.inputs
             ]
         )
+
+        capability = detail_result["data"].get("answer_stream") or {}
+        if (
+            plugin_service_env.ENABLE_NODE_ANSWER_STREAM
+            and capability.get("protocol") == plugin_service_env.ANSWER_STREAM_PROTOCOL
+            and "node_execution_id" in detail_result["data"]["context_inputs"]["properties"]
+            and getattr(self, "version", None)
+            and getattr(self, "loop", None) is not None
+        ):
+            plugin_context["node_execution_id"] = node_execution_id(self.id, self.version, self.loop)
 
         # 处理回调的情况
         if detail_result["data"].get("enable_plugin_callback"):

@@ -93,6 +93,20 @@ class PluginServiceApiClient:
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
 
+    def get_execution_answer(self, trace_id, execution_id, *, stream):
+        """The streaming caller owns the returned response and must close it."""
+        endpoint = "answer_stream" if stream else "answer_history"
+        url, headers = self._prepare_apigw_api_request(["bk_plugin", "openapi", endpoint, trace_id, ""])
+        headers["Accept"] = "text/event-stream" if stream else "application/json"
+        return requests.get(
+            url,
+            headers=headers,
+            params={"node_execution_id": execution_id},
+            stream=stream,
+            timeout=(5, 60 if stream else 5),
+            allow_redirects=False,
+        )
+
     @staticmethod
     @check_use_plugin_service
     def get_plugin_logs(plugin_code, trace_id, scroll_id=None):

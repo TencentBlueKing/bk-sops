@@ -17,3 +17,7 @@ def handle_plain_message(message):
     if env.PAASV3_APIGW_API_TOKEN:
         message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
     return message.replace(env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******")
+
+
+def node_execution_id(node_id, version, loop):
+    return f"{node_id}:{version}:{loop}"
