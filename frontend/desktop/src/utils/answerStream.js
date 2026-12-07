@@ -16,7 +16,7 @@ export function answerUrl (kind, projectId, { instanceId, nodeId, subprocessStac
     const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
     if (subprocessStack) params.set('subprocess_stack', subprocessStack)
     const endpoint = kind === 'stream' ? 'output_stream' : 'answer_history'
-    return `${window.SITE_URL}taskflow/api/nodes/${endpoint}/${projectId}/?${params}`
+    return `taskflow/api/nodes/${endpoint}/${projectId}/?${params}`
 }
 
 export default class AnswerStream {
@@ -34,7 +34,7 @@ export default class AnswerStream {
 
     open () {
         if (this.closed) return
-        const source = new EventSource(this.url)
+        const source = new EventSource(`${window.SITE_URL}${this.url}`)
         this.source = source
         const on = (name, handler) => {
             source.addEventListener(name, (event) => {

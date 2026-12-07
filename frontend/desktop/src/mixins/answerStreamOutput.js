@@ -9,6 +9,7 @@
 * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 * specific language governing permissions and limitations under the License.
 */
+import axios from 'axios'
 import { mapState } from 'vuex'
 import AnswerStream, { answerUrl, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/answerStream.js'
 
@@ -73,13 +74,9 @@ export default {
                 if (delay) await new Promise(resolve => setTimeout(resolve, delay))
                 if (request !== this.answerHistoryRequest) return
                 try {
-                    const response = await fetch(url, { signal: request.signal })
-                    if (!response.ok) {
-                        if (response.status === 429 || response.status >= 500) continue
-                        return
-                    }
-                    const { result, data, reason } = await response.json()
+                    const response = await axios.get(url, { signal: request.signal, showErrorMessage: false })
                     if (request !== this.answerHistoryRequest) return
+                    const { result, data, reason } = response.data
                     if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
                     if (result && Array.isArray(data?.messages) && data.messages.length) {
                         this.finishedStream = {
@@ -89,7 +86,9 @@ export default {
                     }
                     return
                 } catch (error) {
-                    if (error.name === 'AbortError') return
+                    if (axios.isCancel(error)) return
+                    const status = error.response?.status ?? error.status
+                    if (status && status !== 429 && status < 500) return
                 }
             }
         },

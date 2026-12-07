@@ -64,6 +64,11 @@ class AnswerStreamTestCase(TestCase):
         target = answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=False)
         self.assertEqual(target[-1], "n1:next:1")
 
+    def test_history_unavailable_reason_uses_aidev_error_envelope(self):
+        response = mock.Mock(status_code=409)
+        response.json.return_value = {"error": {"data": {"reason": "not_ready"}}}
+        self.assertEqual(answer_stream._reason(response), "not_ready")
+
     def test_retries_a_trace_from_a_previous_attempt_and_closes_responses(self):
         stale = mock.MagicMock(status_code=409)
         stale.__enter__.return_value = stale

@@ -115,7 +115,13 @@ def _reason(response):
             payload = response.json()
         except ValueError:
             return "unsupported"
-        if isinstance(payload, dict) and payload.get("reason") in {"execution_mismatch", "not_ready"}:
+        if not isinstance(payload, dict):
+            return "unsupported"
+        reason = payload.get("reason")
+        error = payload.get("error")
+        if isinstance(error, dict) and isinstance(error.get("data"), dict):
+            reason = error["data"].get("reason", reason)
+        if reason in ("execution_mismatch", "not_ready"):
             return "not_ready"
     return "unsupported"
 

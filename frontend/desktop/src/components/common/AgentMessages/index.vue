@@ -35,7 +35,7 @@
         },
         mounted () {
             // 小鲸组件流式时频繁滚动，容易触发 bk-magic-vue 残留的 scroll 监听报错
-            installResizeTriggerFix()
+            this.removeResizeTriggerFix = installResizeTriggerFix(this.$el.parentElement)
             import(/* webpackChunkName: "agent-messages" */ './mount.js').then(({ default: mountAgentMessages }) => {
                 if (this._isDestroyed) return
                 this.view = mountAgentMessages(this.$refs.mount)
@@ -47,6 +47,7 @@
                 this.view.destroy()
                 this.view = null
             }
+            this.removeResizeTriggerFix()
         },
         methods: {
             sync () {

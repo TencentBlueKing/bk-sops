@@ -16,25 +16,34 @@
  * 监听器实际没被移除，只把元素的 __resizeTrigger__ 置为 false。之后该元素内任何滚动都会报
  * "Cannot read properties of undefined (reading 'firstElementChild')"（如 bk-resize-layout 销毁后、DOM 还在时）。
  *
- * 在 document 的捕获阶段（先于这些元素上的监听器）把这类元素恢复成 bk-magic-vue 自己创建的结构，残留监听器照常运行，
- * 此时元素已没有 resize 回调，不会产生其他效果。
+ * 在捕获阶段先修复滚动区域及其祖先上残留的监听器所需的结构。
+ * 预览销毁时解除监听，并回收仍未被 resize 组件接管的结构。
  */
-let installed = false
-
 function restoreTrigger (el) {
     const trigger = document.createElement('div')
     trigger.className = 'resize-triggers'
     trigger.innerHTML = '<div class="expand-trigger"><div></div></div><div class="contract-trigger"></div>'
     el.appendChild(trigger)
     el.__resizeTrigger__ = trigger
+    return trigger
 }
 
-export default function installResizeTriggerFix () {
-    if (installed) return
-    installed = true
-    document.addEventListener('scroll', (event) => {
+export default function installResizeTriggerFix (scrollContainer) {
+    const restored = new Map()
+    const onScroll = (event) => {
+        if (!scrollContainer.contains(event.target)) return
         event.composedPath().forEach(el => {
-            if (el.__resizeTrigger__ === false) restoreTrigger(el)
+            if (el.__resizeTrigger__ === false) restored.set(el, restoreTrigger(el))
         })
-    }, true)
+    }
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+        document.removeEventListener('scroll', onScroll, true)
+        restored.forEach((trigger, el) => {
+            if (el.__resizeTrigger__ === trigger && !el.__resizeListeners__?.length) {
+                trigger.remove()
+                el.__resizeTrigger__ = false
+            }
+        })
+    }
 }
