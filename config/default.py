@@ -246,7 +246,11 @@ LOGGING = get_logging_config_dict(locals())
 
 STATIC_VERSION = "3.35.8-rc.1"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-APIGW_DOCS_VERSION = STATIC_VERSION + "+" + str(DEPLOY_DATETIME)
+# apigw-manager 会按 PEP 440 转换预发布后缀，网关资源版本按 SemVer 校验。
+apigw_base_version, _, apigw_prerelease = STATIC_VERSION.partition("-")
+APIGW_DOCS_VERSION = f"{apigw_base_version}+{DEPLOY_DATETIME}"
+if apigw_prerelease:
+    APIGW_DOCS_VERSION += f".{apigw_prerelease}"
 
 STATICFILES_DIRS = [os.path.join(BASE_DIR, "static")]
 
