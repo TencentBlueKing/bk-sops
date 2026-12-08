@@ -110,8 +110,8 @@ class RemotePluginService(BasePluginService):
 
         capability = output_stream_capability(detail_result["data"])
         if (
-            plugin_service_env.ENABLE_NODE_ANSWER_STREAM
-            and capability.get("protocol") == plugin_service_env.ANSWER_STREAM_PROTOCOL
+            plugin_service_env.ENABLE_NODE_EXECUTION_PREVIEW
+            and capability.get("protocol") == plugin_service_env.OUTPUT_STREAM_PROTOCOL
             and "node_execution_id" in context_properties
             and getattr(self, "version", None)
             and getattr(self, "loop", None) is not None

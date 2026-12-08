@@ -73,7 +73,7 @@
     import NoData from '@/components/common/base/NoData.vue'
     import { TASK_STATE_DICT } from '@/constants/index.js'
     import bus from '@/utils/bus.js'
-    import answerStreamOutput from '@/mixins/answerStreamOutput.js'
+    import executionPreview from '@/mixins/executionPreview.js'
     import { mapState } from 'vuex'
 
     export default {
@@ -83,7 +83,7 @@
             OutputParams,
             NoData
         },
-        mixins: [answerStreamOutput],
+        mixins: [executionPreview],
         props: {
             adminView: {
                 type: Boolean,

@@ -23,7 +23,6 @@ from threading import BoundedSemaphore
 import requests
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import states as bamboo_engine_states
-from django.http import JsonResponse, StreamingHttpResponse
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -46,8 +45,8 @@ class ExecutionPreviewUnavailable(Exception):
     """The current attempt has no usable answer preview."""
 
 
-def is_enabled():
-    return env.ENABLE_NODE_ANSWER_STREAM
+def is_execution_preview_enabled():
+    return env.ENABLE_NODE_EXECUTION_PREVIEW
 
 
 def sse(event, data):
@@ -100,7 +99,7 @@ def _request_execution_preview(target, *, stream, tenant_id):
             raise ExecutionPreviewUnavailable(_reason(response))
         detail = response.json()
     data = detail.get("data") if isinstance(detail, dict) and detail.get("result") else None
-    if output_stream_capability(data).get("protocol") != env.ANSWER_STREAM_PROTOCOL:
+    if output_stream_capability(data).get("protocol") != env.OUTPUT_STREAM_PROTOCOL:
         raise ExecutionPreviewUnavailable("unsupported")
     if stream:
         return client.get_execution_output_stream(trace_id, execution_id)
@@ -128,7 +127,9 @@ def _reason(response):
     return "unsupported"
 
 
-def answer_events(task, node_id, subprocess_stack, loop, version, *, tenant_id, clock=time.monotonic, sleep=time.sleep):
+def iter_output_stream(
+    task, node_id, subprocess_stack, loop, version, *, tenant_id, clock=time.monotonic, sleep=time.sleep
+):
     started = clock()
     while True:
         try:
@@ -146,7 +147,7 @@ def answer_events(task, node_id, subprocess_stack, loop, version, *, tenant_id, 
                             yield sse("end", {"reason": "timeout"})
                             return
                 except requests.RequestException:
-                    logger.warning("Plugin answer stream was interrupted", exc_info=True)
+                    logger.warning("Plugin output stream was interrupted", exc_info=True)
                     yield sse("end", {"reason": "upstream_error"})
                 return
         except ExecutionPreviewUnavailable as exc:
@@ -156,7 +157,7 @@ def answer_events(task, node_id, subprocess_stack, loop, version, *, tenant_id, 
                 yield sse(event, {"reason": reason})
                 return
         except (PluginServiceException, requests.RequestException, ValueError):
-            logger.warning("Unable to connect to plugin answer stream", exc_info=True)
+            logger.warning("Unable to connect to plugin output stream", exc_info=True)
             yield sse("end", {"reason": "upstream_error"})
             return
         yield b": waiting\n\n"
@@ -179,33 +180,24 @@ def _resolve_request(project_id, query, tenant_id):
     )
 
 
-def _limited_answer_events(project_id, query, tenant_id):
-    if not is_enabled():
+def iter_node_output_stream(project_id, query, *, tenant_id):
+    if not is_execution_preview_enabled():
         yield sse("unsupported", {"reason": "disabled"})
         return
     if not _stream_slots.acquire(blocking=False):
         yield sse("end", {"reason": "busy"})
         return
     try:
-        yield from answer_events(*_resolve_request(project_id, query, tenant_id), tenant_id=tenant_id)
+        yield from iter_output_stream(*_resolve_request(project_id, query, tenant_id), tenant_id=tenant_id)
     except ExecutionPreviewUnavailable as exc:
         yield sse("unsupported", {"reason": str(exc)})
     finally:
         _stream_slots.release()
 
 
-def output_stream_response(project_id, query, *, tenant_id):
-    response = StreamingHttpResponse(
-        _limited_answer_events(project_id, query, tenant_id), content_type="text/event-stream; charset=utf-8"
-    )
-    response["Cache-Control"] = "no-store"
-    response["X-Accel-Buffering"] = "no"
-    return response
-
-
-def reasoning_response(project_id, query, *, tenant_id):
+def get_execution_reasoning(project_id, query, *, tenant_id):
     try:
-        if not is_enabled():
+        if not is_execution_preview_enabled():
             raise ExecutionPreviewUnavailable("disabled")
         target = locate_execution(*_resolve_request(project_id, query, tenant_id), stream=False)
         with _request_execution_preview(target, stream=False, tenant_id=tenant_id) as response:
@@ -215,11 +207,7 @@ def reasoning_response(project_id, query, *, tenant_id):
             messages = payload["data"]["messages"]
             if not payload["result"] or not isinstance(messages, list):
                 raise ExecutionPreviewUnavailable("unsupported")
-    except ExecutionPreviewUnavailable as exc:
-        return JsonResponse({"result": False, "reason": str(exc)})
-    except (PluginServiceException, requests.RequestException, ValueError, KeyError, TypeError):
+    except (PluginServiceException, requests.RequestException, ValueError, KeyError, TypeError) as exc:
         logger.warning("Unable to load plugin execution reasoning", exc_info=True)
-        return JsonResponse({"result": False, "reason": "upstream_error"})
-    response = JsonResponse({"result": True, "data": {"messages": messages}})
-    response["Cache-Control"] = "no-store"
-    return response
+        raise ExecutionPreviewUnavailable("upstream_error") from exc
+    return messages
