@@ -264,6 +264,69 @@ def upload_and_check_yaml_templates(request: Request):
     )
 
 
+def _validate_common_flow_subprocess_tenant_mode(yaml_docs, override_mappings, refer_mappings, tenant_modes):
+    """校验公共流程导入时，全租户流程引用的子流程必须也是全租户。
+
+    规则：任一最终租户模式为 global 的流程，其 SubProcess 引用的子流程最终租户模式也必须为 global；
+    single 流程不限制子流程。
+
+    :return: (是否合法, 错误信息)
+    """
+    # 1. 批量查询覆盖目标与复用目标的现有 tenant_mode，避免逐条查询
+    target_ids = []
+    for value in override_mappings.values():
+        if value:
+            target_ids.append(int(value))
+    for value in refer_mappings.values():
+        if isinstance(value, dict) and value.get("template_id"):
+            target_ids.append(int(value["template_id"]))
+
+    target_mode_map = {}
+    if target_ids:
+        for template_obj in CommonTemplate.objects.filter(id__in=target_ids, is_deleted=False):
+            target_mode_map[template_obj.id] = template_obj.tenant_mode
+
+    # 2. 确定每个 YAML 流程的最终租户模式，并收集父子引用关系
+    final_modes = {}
+    parent_children = {}
+    template_names = {}
+    for doc in yaml_docs:
+        template_id = str(doc["meta"]["id"])
+        template_names[template_id] = doc["meta"].get("name", "")
+
+        if override_mappings.get(template_id):
+            final_modes[template_id] = target_mode_map.get(int(override_mappings[template_id]), TENANT_MODE_SINGLE)
+        elif isinstance(refer_mappings.get(template_id), dict) and refer_mappings[template_id].get("template_id"):
+            final_modes[template_id] = target_mode_map.get(
+                int(refer_mappings[template_id]["template_id"]), TENANT_MODE_SINGLE
+            )
+        else:
+            final_modes[template_id] = tenant_modes.get(template_id, TENANT_MODE_SINGLE)
+
+        for node in doc.get("spec", {}).get("nodes", []):
+            if node.get("type") == "SubProcess" and node.get("template_id"):
+                parent_children.setdefault(template_id, []).append(str(node["template_id"]))
+
+    # 3. 校验：global 父流程引用的子流程必须也是 global
+    for parent_id, child_ids in parent_children.items():
+        if final_modes.get(parent_id) != TENANT_MODE_GLOBAL:
+            continue
+        for child_id in child_ids:
+            child_mode = final_modes.get(child_id)
+            if child_mode is None:
+                # 引用了 YAML 之外的流程，交由 import 阶段的子流程替换逻辑处理
+                continue
+            if child_mode != TENANT_MODE_GLOBAL:
+                return False, _(
+                    "全租户流程「{parent_name}」引用的子流程「{child_name}」不是全租户流程，"
+                    "全租户流程的子流程必须也是全租户流程，请调整后重新导入。".format(
+                        parent_name=template_names.get(parent_id, parent_id),
+                        child_name=template_names.get(child_id, child_id),
+                    )
+                )
+    return True, ""
+
+
 @swagger_auto_schema(methods=["post"], auto_schema=AnnotationAutoSchema)
 @api_view(["POST"])
 @request_validate(YamlTemplateImportValidator)
@@ -347,6 +410,16 @@ def import_yaml_templates(request: Request):
 
     if not convert_result["result"]:
         return JsonResponse({"result": False, "data": None, "message": convert_result["message"]})
+
+    # 公共流程：校验 global 父流程引用的子流程必须也是 global
+    if template_type == "common":
+        is_valid, error_message = _validate_common_flow_subprocess_tenant_mode(
+            yaml_docs, override_mappings, refer_mappings, tenant_modes
+        )
+        if not is_valid:
+            return JsonResponse(
+                {"result": False, "data": None, "message": error_message, "code": err_code.UNKNOWN_ERROR.code}
+            )
 
     template_order = convert_result["data"]["template_order"]
     templates = convert_result["data"]["templates"]
