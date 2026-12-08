@@ -103,21 +103,6 @@
                             </div>
                         </template>
                     </bk-table-column>
-                    <bk-table-column
-                        v-if="common && isMultiTenantMode && isSystemTenant"
-                        :label="$t('租户模式')"
-                        :width="200"
-                        :render-header="renderTableHeader">
-                        <template slot-scope="{ row }">
-                            <bk-radio-group
-                                class="tenant-mode-radio"
-                                :value="getTenantModeValue(row)"
-                                @change="handleTenantModeChange($event, row)">
-                                <bk-radio-button value="single" :disabled="row.refer !== 'noOverrider'">{{ $t('单租户') }}</bk-radio-button>
-                                <bk-radio-button value="global" :disabled="row.refer !== 'noOverrider'">{{ $t('全租户') }}</bk-radio-button>
-                            </bk-radio-group>
-                        </template>
-                    </bk-table-column>
                     <div class="empty-data" slot="empty">
                         <NoData></NoData>
                     </div>
@@ -189,19 +174,6 @@
                                         </bk-option>
                                     </bk-select>
                                 </div>
-                            </template>
-                        </bk-table-column>
-                        <bk-table-column
-                            v-if="common && isMultiTenantMode && isSystemTenant"
-                            :label="$t('是否全租户')"
-                            :width="120"
-                            :render-header="renderTableHeader">
-                            <template slot-scope="{ row }">
-                                <bk-switcher
-                                    :value="getTenantModeValue(row)"
-                                    :disabled="row.refer !== 'noOverrider'"
-                                    @change="handleTenantModeChange($event, row)">
-                                </bk-switcher>
                             </template>
                         </bk-table-column>
                         <div class="empty-data" slot="empty">
@@ -319,7 +291,6 @@
                     limit: 15
                 },
                 commonOverrideTotalPage: 1,
-                tenantModes: {}, // 可读 id -> 'global' | 'single'
                 batchTenantMode: 'single' // 总开关：本批新建流程租户模式
             }
         },
@@ -351,16 +322,6 @@
                 }
             }
         },
-        watch: {
-            // 总开关变化时批量设置新建流程的租户模式（覆盖/复用流程不参与）
-            batchTenantMode (val) {
-                this.topFlowList.concat(this.subFlowList).forEach(item => {
-                    if (item.refer === 'noOverrider') {
-                        this.$set(this.tenantModes, item.meta.id, val)
-                    }
-                })
-            }
-        },
         created () {
             this.onTplSearch = tools.debounce(this.handleTplSearch, 500)
             this.onCommonTplSearch = tools.debounce(this.handleCommonTplSearch, 500)
@@ -386,8 +347,6 @@
                             item.refer = 'noOverrider'
                         })
                         this.overriders = {}
-                        // 重新上传文件时重置租户模式状态，避免沿用上一次的选择
-                        this.tenantModes = {}
                         this.batchTenantMode = 'single'
                         this.topFlowPagination = {
                             current: 1,
@@ -604,26 +563,6 @@
                 }
                 return null
             },
-            // 计算「是否全租户」开关的显示值：
-            // - 覆盖流程：读被覆盖目标流程的真实 tenant_mode（方案 A：覆盖不改租户模式）
-            // - 新建流程：读用户选择的 tenantModes
-            // - 复用流程：不新建，恒为 false（开关已禁用）
-            getTenantModeValue (row) {
-                if (row.refer === 'overrider') {
-                    const targetId = this.overriders[row.meta.id]
-                    const list = this.common ? this.commonTemplateList : this.templateList
-                    const target = list.find(item => item.id === targetId)
-                    return (target && target.tenant_mode === 'global') ? 'global' : 'single'
-                }
-                if (row.refer === 'noOverrider') {
-                    return this.tenantModes[row.meta.id] === 'global' ? 'global' : 'single'
-                }
-                return 'single'
-            },
-            // 切换单个流程的租户模式
-            handleTenantModeChange (val, row) {
-                this.$set(this.tenantModes, row.meta.id, val)
-            },
             onFileChange (e) {
                 const file = e.target.files[0]
                 if (file) {
@@ -797,7 +736,14 @@
                     data.append('data_file', this.file)
                     data.append('override_mappings', JSON.stringify(this.overriders))
                     data.append('refer_mappings', JSON.stringify(this.reference))
-                    data.append('tenant_modes', JSON.stringify(this.tenantModes))
+                    // 本批新建流程统一使用总开关的租户模式；覆盖/复用流程不传，保持原租户模式不变
+                    const tenantModes = {}
+                    this.topFlowList.concat(this.subFlowList).forEach(item => {
+                        if (item.refer === 'noOverrider') {
+                            tenantModes[item.meta.id] = this.batchTenantMode
+                        }
+                    })
+                    data.append('tenant_modes', JSON.stringify(tenantModes))
                     if (this.common) {
                         data.append('template_type', 'common')
                     } else {
@@ -825,7 +771,6 @@
                 this.checkResult = false
                 this.overriders = {}
                 this.reference = {}
-                this.tenantModes = {}
                 this.batchTenantMode = 'single'
                 if (this.$refs.tplFile) {
                     this.$refs.tplFile.value = null
@@ -907,16 +852,6 @@
         font-size: 12px;
         color: #696a72;
     }
-    // 表格内租户模式列的单选按钮：缩小尺寸，保证「单租户/全租户」一行放下
-    .tenant-mode-radio {
-        ::v-deep .bk-radio-button-text {
-            height: 24px;
-            line-height: 22px;
-            min-width: 52px;
-            padding: 0 8px;
-            font-size: 12px;
-        }
-    }
     // 顶部总开关：尺寸对齐表单输入框（比表格列稍大），并覆盖 bk-form-control 的 width:100% 避免换行
     .batch-tenant-mode-radio {
         flex: 0 0 auto;
@@ -928,23 +863,6 @@
             padding: 0 12px;
             font-size: 12px;
         }
-    }
-    // 禁用态下选中的租户模式按钮保留高亮（覆盖场景下按钮被禁用但仍需显示目标租户模式）
-    ::v-deep .bk-form-radio-button .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
-        background: #e1ecff;
-        color: #3a84ff;
-        border-color: #3a84ff;
-    }
-    // 第二个及以后按钮选中时补左边框（disabled 移除 border-left / 相邻按钮遮挡），避免影响第一个按钮
-    ::v-deep .bk-form-radio-button:not(:first-child) .bk-radio-button-input:checked + .bk-radio-button-text {
-        box-shadow: -1px 0 0 #3a84ff;
-    }
-    // disabled 态恢复第一个按钮的左边框（外边界，未选中灰 / 选中蓝）
-    ::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:disabled + .bk-radio-button-text {
-        border-left: 1px solid #c4c6cc;
-    }
-    ::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
-        border-left: 1px solid #3a84ff;
     }
 </style>
 <style lang="scss">
