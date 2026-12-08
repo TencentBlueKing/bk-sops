@@ -65,6 +65,9 @@
                         :subprocess-pipeline="subprocessPipeline"
                         :real-time-state="realTimeState"
                         :auto-retry-info="autoRetryInfo"
+                        :follow-latest-loop="followLatestLoop"
+                        :answer-stream-enabled="!adminView"
+                        @updateAnswerStreamCapability="answerStreamCapability = $event"
                         @updateExecuteInfoLoading="executeInfoLoading = $event"
                         @onSelectExecuteTime="onSelectExecuteTime">
                     </NodeExecuteInfo>
@@ -166,6 +169,9 @@
                 loading: true,
                 executeInfo: {},
                 theExecuteTime: undefined,
+                followLatestLoop: true,
+                answerStreamCapability: undefined,
+                nodeDetailRequest: 0,
                 timer: null,
                 subprocessLoading: true,
                 executeInfoLoading: true,
@@ -318,10 +324,13 @@
                 handler (val) {
                     if (val.node_id !== undefined) {
                         this.theExecuteTime = undefined
+                        this.followLatestLoop = true
+                        this.answerStreamCapability = undefined
                         // 节点切换时重新加载执行详情
                         this.executeInfoRandomKey = new Date().getTime()
                         // 未执行的独立子流程节点
                         if (this.notPerformedSubNode) {
+                            this.nodeDetailRequest += 1
                             this.loading = false
                             this.subprocessLoading = false
                             this.executeInfoLoading = false
@@ -336,14 +345,18 @@
             realTimeState: {
                 handler (val, oldVal) {
                     // 节点状态没变，重试次数变了，需要重新获取节点状态
-                    const { state, retry } = val
-                    const { state: oldState, retry: oldRetry } = oldVal
-                    if (state === 'FAILED' && state === oldState && retry !== oldRetry) {
-                        this.loadNodeInfo()
-                    }
-
-                    // 节点由READY态到执行态时需重新获取节点详情
-                    if (oldState === 'READY' && state !== oldState) {
+                    const { state, retry, loop } = val
+                    const { state: oldState, retry: oldRetry, loop: oldLoop } = oldVal
+                    const capability = this.answerStreamCapability
+                    const stateChanged = state !== oldState
+                    const retryChanged = retry !== oldRetry
+                    const followPreview = this.followLatestLoop && !this.adminView && this.executeInfo.output_stream_enabled
+                        && (capability === undefined || capability?.protocol === 'agui-sse-v1')
+                        && [state, oldState].includes('RUNNING')
+                        && (stateChanged || retryChanged || loop !== oldLoop)
+                    if (followPreview) {
+                        this.loadNodeInfo(true)
+                    } else if ((state === 'FAILED' && !stateChanged && retryChanged) || (oldState === 'READY' && stateChanged)) {
                         this.loadNodeInfo()
                     }
                 },
@@ -354,6 +367,7 @@
             this.loadNodeInfo()
         },
         beforeDestroy () {
+            this.nodeDetailRequest += 1
             if (source) {
                 source.cancel('cancelled')
             }
@@ -372,26 +386,35 @@
             ...mapActions('admin/', [
                 'taskflowNodeDetail'
             ]),
-            async loadNodeInfo () {
+            async loadNodeInfo (followLatest = false) {
+                const request = ++this.nodeDetailRequest
                 this.loading = true
                 try {
-                    const respData = await this.getTaskNodeDetail()
-                    if (!respData) return
+                    const loop = followLatest ? undefined : this.theExecuteTime
+                    const respData = await this.getTaskNodeDetail(this.nodeDetailConfig, loop)
+                    if (request !== this.nodeDetailRequest) return
+                    if (!respData) {
+                        this.executeInfo = {}
+                        return
+                    }
+                    if (followLatest) this.theExecuteTime = respData.loop
 
                     this.executeInfo = this.adminView && this.engineVer === 1
                         ? { ...respData, ...respData.execution_info }
                         : respData
                 } catch (e) {
-                    this.executeInfo = {}
+                    if (request === this.nodeDetailRequest) this.executeInfo = {}
                     console.warn(e)
                 } finally {
-                    this.loading = false
-                    this.subprocessLoading = false
+                    if (request === this.nodeDetailRequest) {
+                        this.loading = false
+                        this.subprocessLoading = false
+                    }
                 }
             },
-            async getTaskNodeDetail (nodeConfig = this.nodeDetailConfig) {
+            async getTaskNodeDetail (nodeConfig, loop) {
                 try {
-                    let query = Object.assign({}, nodeConfig, { loop: this.theExecuteTime })
+                    let query = Object.assign({}, nodeConfig, { loop })
                     let res
 
                     // 非任务节点请求参数不传 component_code
@@ -409,9 +432,6 @@
                     }
                     if (res.result) {
                         return res.data
-                    } else {
-                        this.executeInfo = {}
-                        this.subprocessLoading = false
                     }
                 } catch (e) {
                     console.log(e)
@@ -623,6 +643,7 @@
             },
             onSelectExecuteTime (time) {
                 this.theExecuteTime = time
+                this.followLatestLoop = Number(time) === Number(this.realTimeState.loop || this.executeInfo.loop)
                 this.loadNodeInfo()
             },
             onRetryClick (nodeId, info) {

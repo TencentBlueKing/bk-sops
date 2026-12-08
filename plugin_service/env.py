@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import os
+
 from django.conf import settings
 
 USE_PLUGIN_SERVICE = os.getenv("BKAPP_USE_PLUGIN_SERVICE", False)
@@ -28,6 +29,11 @@ PLUGIN_APIGW_API_HOST_FORMAT = os.getenv(
     "BKAPP_PLUGIN_APIGW_API_HOST_FORMAT", f"{APIGW_NETWORK_PROTOCAL}://{{}}.{APIGW_URL_SUFFIX}"
 )
 
+# 节点详情中第三方插件的只读回答流（SSE），默认关闭
+ENABLE_NODE_ANSWER_STREAM = os.getenv("BKAPP_ENABLE_NODE_ANSWER_STREAM", "0") == "1"
+
 BKAPP_INVOKE_PAAS_RETRY_NUM = int(os.getenv("BKAPP_REQUEST_PAAS_RETRY_NUM", 3))
 
 APIGW_USER_AUTH_KEY_NAME = os.getenv("BKAPP_APIGW_USER_AUTH_KEY_NAME", "bk_token")
+
+ANSWER_STREAM_PROTOCOL = "agui-sse-v1"

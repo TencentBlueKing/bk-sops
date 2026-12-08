@@ -73,6 +73,7 @@ from gcloud.taskflow3.apis.django.validators import (
     TaskCloneValidator,
     TaskFuncClaimValidator,
 )
+from gcloud.taskflow3.domains.answer_stream import is_enabled, output_stream_response, reasoning_response
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
@@ -266,7 +267,24 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
+    if is_enabled() and task.engine_ver == 2 and component_code == "remote_plugin" and ctx["result"]:
+        ctx["data"]["output_stream_enabled"] = True
+
     return JsonResponse(ctx)
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def output_stream(request, project_id):
+    return output_stream_response(project_id, request.GET, tenant_id=request.user.tenant_id)
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def reasoning(request, project_id):
+    return reasoning_response(project_id, request.GET, tenant_id=request.user.tenant_id)
 
 
 @require_GET

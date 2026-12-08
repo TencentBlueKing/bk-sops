@@ -61,6 +61,7 @@
                     v-if="curActiveTab === 'record'"
                     :admin-view="adminView"
                     :execute-info="executeRecord"
+                    :preview-enabled="followLatestLoop && !loading && !isRecordLoading"
                     :node-detail-config="nodeDetailConfig"
                     :not-performed-sub-node="notPerformedSubNode"
                     :is-sub-process-node="isSubProcessNode"
@@ -162,6 +163,14 @@
                 type: Object,
                 default: () => ({})
             },
+            answerStreamEnabled: {
+                type: Boolean,
+                default: true
+            },
+            followLatestLoop: {
+                type: Boolean,
+                default: true
+            },
             autoRetryInfo: {
                 type: Object,
                 default: () => ({})
@@ -177,6 +186,9 @@
                 theExecuteRecord: 0,
                 historyInfo: [],
                 executeRecord: {},
+                recordRequest: 0,
+                answerStreamPluginDetail: null,
+                pluginOutputs: [],
                 renderConfig: [],
                 outputRenderConfig: [],
                 isRenderOutputForm: false
@@ -216,7 +228,10 @@
         watch: {
             loading: {
                 handler (val) {
-                    if (val) return
+                    if (val) {
+                        this.recordRequest += 1
+                        return
+                    }
                     // 当节点详情加载完毕后，这时则需加载节点记录详情
                     if (Object.keys(this.executeInfo).length) {
                         this.initLoad()
@@ -224,6 +239,7 @@
                         this.executeRecord = {}
                         this.theExecuteTime = undefined
                         this.historyInfo = []
+                        this.isRecordLoading = false
                     }
                 },
                 deep: true
@@ -232,17 +248,28 @@
                 this.$emit('updateExecuteInfoLoading', val)
             }
         },
+        beforeDestroy () {
+            this.recordRequest += 1
+        },
         methods: {
             ...mapActions('atomForm/', [
                 'loadAtomConfig',
                 'loadPluginServiceDetail'
             ]),
             async initLoad () {
+                const request = ++this.recordRequest
                 try {
                     this.isRecordLoading = true
-                    const record = await this.getExecuteRecord(this.executeInfo)
+                    const record = await this.getExecuteRecord(this.executeInfo, request)
+                    if (request !== this.recordRequest) return
+                    const followStream = record.answerStreamCapability?.protocol === 'agui-sse-v1' && this.followLatestLoop
+                    const selectedHistory = followStream && this.theExecuteRecord < this.historyInfo.length
+                        && Number(this.theExecuteTime) === Number(record.loop)
+                        ? this.executeRecord.history_id
+                        : null
+                    this.$emit('updateAnswerStreamCapability', record.answerStreamCapability)
                     // 设置执行次数和循环次数
-                    if (this.theExecuteTime === undefined) {
+                    if (this.theExecuteTime === undefined || followStream) {
                         this.loop = record.loop
                         this.theExecuteTime = record.loop
                     }
@@ -251,18 +278,25 @@
                     if (record.histories) {
                         this.historyInfo.unshift(...record.histories)
                     }
-                    // 记录当前循环下，总共执行的次数
+                    if (selectedHistory) {
+                        const selectedIndex = this.historyInfo.findIndex(item => item.history_id === selectedHistory)
+                        if (selectedIndex >= 0) {
+                            this.theExecuteRecord = selectedIndex + 1
+                            return
+                        }
+                    }
+                    // 默认显示当前循环的最新执行记录
                     this.theExecuteRecord = this.historyInfo.length
                     // 记录详情
                     this.executeRecord = record
                 } catch (error) {
                     console.warn(error)
                 } finally {
-                    this.isRecordLoading = false
+                    if (request === this.recordRequest) this.isRecordLoading = false
                 }
             },
             // 获取执行记录数据
-            async getExecuteRecord (record) {
+            async getExecuteRecord (record, request) {
                 const { version, component_code: componentCode, componentData = {} } = this.nodeDetailConfig
                 const { inputs, state } = record
                 let outputs = record.outputs
@@ -289,6 +323,7 @@
                 const constants = {}
                 let inputsInfo = inputs
                 let failInfo = ''
+                let answerStreamCapability
                 // 添加插件输出表单所需上下文
                 $.context.input_form.inputs = inputs
                 $.context.output_form.outputs = outputs
@@ -297,11 +332,14 @@
                 if (componentCode === 'subprocess_plugin' || this.isLegacySubProcess) {
                     const { constants } = this.subprocessPipeline
                     const renderConfig = await this.getSubflowInputsConfig(constants)
+                    if (request !== this.recordRequest) return
                     const keys = Object.keys(inputs)
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    await this.getNodeConfig(componentCode, version, pluginVersion)
+                    const includeAnswerStream = this.answerStreamEnabled && this.isThirdPartyNode && !this.adminView && record.output_stream_enabled
+                    answerStreamCapability = await this.getNodeConfig(componentCode, version, pluginVersion, includeAnswerStream, request)
+                    if (request !== this.recordRequest) return
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
                     const scheme = Array.isArray(this.renderConfig) ? this.renderConfig.find(item => item.tag_code === cur) : null
@@ -384,8 +422,16 @@
                 } else {
                     failInfo = this.transformFailInfo(record.ex_data)
                 }
+                const outputMediaTypes = {}
+                if (answerStreamCapability?.protocol === 'agui-sse-v1') {
+                    for (const { key, mediaType } of this.pluginOutputs) {
+                        if (mediaType) outputMediaTypes[key] = mediaType
+                    }
+                }
                 return {
                     ...record,
+                    answerStreamCapability,
+                    outputMediaTypes,
                     renderData,
                     renderConfig: this.renderConfig,
                     constants,
@@ -397,63 +443,74 @@
                     isExpand: true
                 }
             },
-            async getNodeConfig (type, version, pluginVersion) {
-                if (
-                    atomFilter.isConfigExists(type, version, this.atomFormConfig)
+            async getNodeConfig (type, version, pluginVersion, includeAnswerStream, request) {
+                const cached = atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
-                ) {
+                if (cached) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
                     this.isRenderOutputForm = true
-                } else {
-                    try {
-                        const res = await this.loadAtomConfig({ atom: type, version, scope: 'task' })
-                        // 第三方插件节点拼接输出参数
-                        if (this.isThirdPartyNode) {
+                    if (!includeAnswerStream) return
+                }
+                try {
+                    const res = cached ? null : await this.loadAtomConfig({ atom: type, version, scope: 'task' })
+                    if (request !== this.recordRequest) return
+                    if (this.isThirdPartyNode) {
+                        const key = JSON.stringify([this.thirdPartyNodeCode, pluginVersion])
+                        let detail = includeAnswerStream && this.answerStreamPluginDetail?.key === key
+                            ? this.answerStreamPluginDetail.data
+                            : null
+                        if (!detail) {
                             const resp = await this.loadPluginServiceDetail({
                                 plugin_code: this.thirdPartyNodeCode,
                                 plugin_version: pluginVersion,
                                 with_app_detail: true
                             })
-                            if (!resp.result) return
-                            const { outputs: respsOutputs, forms, inputs } = resp.data
-                            // 输出参数
-                            const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
-                            const outputs = []
-                            for (const [key, val] of Object.entries(respsOutputs.properties)) {
-                                outputs.push({
-                                    name: val.title,
-                                    key,
-                                    type: val.type,
-                                    schema: { description: val.description || '--' }
-                                })
-                            }
-                            this.pluginOutputs = outputs
-                            this.outputRenderConfig = [...storeOutputs, ...outputs]
-                            // 设置host
-                            const { origin } = window.location
-                            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
-                            $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
-                            if (forms.renderform) {
-                                // 输入参数
-                                const renderFrom = forms.renderform
-                                /* eslint-disable-next-line */
-                                eval(renderFrom)
-                                const config = $.atoms[this.thirdPartyNodeCode]
-                                this.renderConfig = config || []
-                            } else {
-                                $.atoms[this.thirdPartyNodeCode] = inputs
-                                this.renderConfig = inputs || {}
-                                this.outputs = [] // jsonschema form输出参数
-                            }
-                            return
+                            if (request !== this.recordRequest || !resp.result) return
+                            detail = resp.data
+                            if (includeAnswerStream) this.answerStreamPluginDetail = { key, data: detail }
                         }
-                        this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
-                        if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
-                            this.outputRenderConfig = this.atomOutputConfig[type][version]
+                        const { outputs: respsOutputs, forms, inputs, output_stream: outputStream } = detail
+                        if (cached && outputStream?.protocol !== 'agui-sse-v1') return outputStream || null
+                        // 第三方插件节点拼接输出参数
+                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
+                        const outputs = []
+                        for (const [key, val] of Object.entries(respsOutputs.properties)) {
+                            outputs.push({
+                                name: val.title,
+                                key,
+                                type: val.type,
+                                mediaType: val.contentMediaType,
+                                schema: { description: val.description || '--' }
+                            })
                         }
-                        this.isRenderOutputForm = res.isRenderOutputForm
-                    } catch (e) {
+                        this.pluginOutputs = outputs
+                        this.outputRenderConfig = [...storeOutputs, ...outputs]
+                        // 设置host
+                        const { origin } = window.location
+                        const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
+                        $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
+                        if (forms.renderform) {
+                            // 输入参数
+                            const renderFrom = forms.renderform
+                            /* eslint-disable-next-line */
+                            eval(renderFrom)
+                            const config = $.atoms[this.thirdPartyNodeCode]
+                            this.renderConfig = config || []
+                        } else {
+                            $.atoms[this.thirdPartyNodeCode] = inputs
+                            this.renderConfig = inputs || {}
+                            this.outputs = [] // jsonschema form输出参数
+                        }
+                        return includeAnswerStream ? outputStream || null : undefined
+                    }
+                    this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
+                    if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
+                        this.outputRenderConfig = this.atomOutputConfig[type][version]
+                    }
+                    this.isRenderOutputForm = res.isRenderOutputForm
+                } catch (e) {
+                    if (request === this.recordRequest && !cached) {
                         this.$bkMessage({
                             message: e,
                             theme: 'error',
@@ -592,16 +649,15 @@
                 this.randomKey = new Date().getTime()
             },
             async onSelectExecuteRecord (time) {
+                if (this.loading || this.isRecordLoading) return
+                const request = ++this.recordRequest
                 this.theExecuteRecord = time
                 let record = this.historyInfo[time - 1]
-                if (record) {
-                    if (!('isExpand' in record)) {
-                        record = await this.getExecuteRecord(record)
-                    }
-                    this.executeRecord = record
-                } else {
-                    this.executeRecord = {}
+                if (record && !('isExpand' in record)) {
+                    record = await this.getExecuteRecord(record, request)
                 }
+                if (request !== this.recordRequest) return
+                this.executeRecord = record || {}
                 this.randomKey = new Date().getTime()
             }
         }
