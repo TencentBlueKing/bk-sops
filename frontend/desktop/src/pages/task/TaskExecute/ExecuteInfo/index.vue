@@ -66,8 +66,8 @@
                         :real-time-state="realTimeState"
                         :auto-retry-info="autoRetryInfo"
                         :follow-latest-loop="followLatestLoop"
-                        :answer-stream-enabled="!adminView"
-                        @updateAnswerStreamCapability="answerStreamCapability = $event"
+                        :execution-preview-enabled="!adminView"
+                        @updateOutputStreamCapability="outputStreamCapability = $event"
                         @updateExecuteInfoLoading="executeInfoLoading = $event"
                         @onSelectExecuteTime="onSelectExecuteTime">
                     </NodeExecuteInfo>
@@ -99,6 +99,7 @@
     </div>
 </template>
 <script>
+    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapActions } from 'vuex'
     import axios from 'axios'
@@ -170,7 +171,7 @@
                 executeInfo: {},
                 theExecuteTime: undefined,
                 followLatestLoop: true,
-                answerStreamCapability: undefined,
+                outputStreamCapability: undefined,
                 nodeDetailRequest: 0,
                 timer: null,
                 subprocessLoading: true,
@@ -325,7 +326,7 @@
                     if (val.node_id !== undefined) {
                         this.theExecuteTime = undefined
                         this.followLatestLoop = true
-                        this.answerStreamCapability = undefined
+                        this.outputStreamCapability = undefined
                         // 节点切换时重新加载执行详情
                         this.executeInfoRandomKey = new Date().getTime()
                         // 未执行的独立子流程节点
@@ -347,11 +348,11 @@
                     // 节点状态没变，重试次数变了，需要重新获取节点状态
                     const { state, retry, loop } = val
                     const { state: oldState, retry: oldRetry, loop: oldLoop } = oldVal
-                    const capability = this.answerStreamCapability
+                    const capability = this.outputStreamCapability
                     const stateChanged = state !== oldState
                     const retryChanged = retry !== oldRetry
                     const followPreview = this.followLatestLoop && !this.adminView && this.executeInfo.output_stream_enabled
-                        && (capability === undefined || capability?.protocol === 'agui-sse-v1')
+                        && (capability === undefined || capability?.protocol === OUTPUT_STREAM_PROTOCOL)
                         && [state, oldState].includes('RUNNING')
                         && (stateChanged || retryChanged || loop !== oldLoop)
                     if (followPreview) {

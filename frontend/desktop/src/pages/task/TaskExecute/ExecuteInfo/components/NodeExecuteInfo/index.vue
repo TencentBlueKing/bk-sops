@@ -99,6 +99,7 @@
 </template>
 
 <script>
+    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
@@ -163,7 +164,7 @@
                 type: Object,
                 default: () => ({})
             },
-            answerStreamEnabled: {
+            executionPreviewEnabled: {
                 type: Boolean,
                 default: true
             },
@@ -187,7 +188,7 @@
                 historyInfo: [],
                 executeRecord: {},
                 recordRequest: 0,
-                answerStreamPluginDetail: null,
+                previewPluginDetail: null,
                 pluginOutputs: [],
                 renderConfig: [],
                 outputRenderConfig: [],
@@ -262,12 +263,12 @@
                     this.isRecordLoading = true
                     const record = await this.getExecuteRecord(this.executeInfo, request)
                     if (request !== this.recordRequest) return
-                    const followStream = record.answerStreamCapability?.protocol === 'agui-sse-v1' && this.followLatestLoop
+                    const followStream = record.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL && this.followLatestLoop
                     const selectedHistory = followStream && this.theExecuteRecord < this.historyInfo.length
                         && Number(this.theExecuteTime) === Number(record.loop)
                         ? this.executeRecord.history_id
                         : null
-                    this.$emit('updateAnswerStreamCapability', record.answerStreamCapability)
+                    this.$emit('updateOutputStreamCapability', record.outputStreamCapability)
                     // 设置执行次数和循环次数
                     if (this.theExecuteTime === undefined || followStream) {
                         this.loop = record.loop
@@ -323,7 +324,7 @@
                 const constants = {}
                 let inputsInfo = inputs
                 let failInfo = ''
-                let answerStreamCapability
+                let outputStreamCapability
                 // 添加插件输出表单所需上下文
                 $.context.input_form.inputs = inputs
                 $.context.output_form.outputs = outputs
@@ -337,8 +338,8 @@
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    const includeAnswerStream = this.answerStreamEnabled && this.isThirdPartyNode && !this.adminView && record.output_stream_enabled
-                    answerStreamCapability = await this.getNodeConfig(componentCode, version, pluginVersion, includeAnswerStream, request)
+                    const includeExecutionPreview = this.executionPreviewEnabled && this.isThirdPartyNode && !this.adminView && record.output_stream_enabled
+                    outputStreamCapability = await this.getNodeConfig(componentCode, version, pluginVersion, includeExecutionPreview, request)
                     if (request !== this.recordRequest) return
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
@@ -423,14 +424,14 @@
                     failInfo = this.transformFailInfo(record.ex_data)
                 }
                 const outputMediaTypes = {}
-                if (answerStreamCapability?.protocol === 'agui-sse-v1') {
+                if (outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) {
                     for (const { key, mediaType } of this.pluginOutputs) {
                         if (mediaType) outputMediaTypes[key] = mediaType
                     }
                 }
                 return {
                     ...record,
-                    answerStreamCapability,
+                    outputStreamCapability,
                     outputMediaTypes,
                     renderData,
                     renderConfig: this.renderConfig,
@@ -443,37 +444,36 @@
                     isExpand: true
                 }
             },
-            async getNodeConfig (type, version, pluginVersion, includeAnswerStream, request) {
+            async getNodeConfig (type, version, pluginVersion, includeExecutionPreview, request) {
                 const cached = atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
                 if (cached) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
                     this.isRenderOutputForm = true
-                    if (!includeAnswerStream) return
+                    if (!includeExecutionPreview) return
                 }
                 try {
                     const res = cached ? null : await this.loadAtomConfig({ atom: type, version, scope: 'task' })
                     if (request !== this.recordRequest) return
                     if (this.isThirdPartyNode) {
                         const key = JSON.stringify([this.thirdPartyNodeCode, pluginVersion])
-                        let detail = includeAnswerStream && this.answerStreamPluginDetail?.key === key
-                            ? this.answerStreamPluginDetail.data
+                        let detail = includeExecutionPreview && this.previewPluginDetail?.key === key
+                            ? this.previewPluginDetail.data
                             : null
                         if (!detail) {
                             const resp = await this.loadPluginServiceDetail({
                                 plugin_code: this.thirdPartyNodeCode,
                                 plugin_version: pluginVersion,
-                                with_app_detail: true
+                                with_app_detail: !cached
                             })
                             if (request !== this.recordRequest || !resp.result) return
                             detail = resp.data
-                            if (includeAnswerStream) this.answerStreamPluginDetail = { key, data: detail }
+                            if (includeExecutionPreview) this.previewPluginDetail = { key, data: detail }
                         }
                         const { outputs: respsOutputs, forms, inputs, output_stream: outputStream } = detail
-                        if (cached && outputStream?.protocol !== 'agui-sse-v1') return outputStream || null
+                        if (cached && outputStream?.protocol !== OUTPUT_STREAM_PROTOCOL) return outputStream || null
                         // 第三方插件节点拼接输出参数
-                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                         const outputs = []
                         for (const [key, val] of Object.entries(respsOutputs.properties)) {
                             outputs.push({
@@ -485,6 +485,9 @@
                             })
                         }
                         this.pluginOutputs = outputs
+                        if (cached) return outputStream
+
+                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                         this.outputRenderConfig = [...storeOutputs, ...outputs]
                         // 设置host
                         const { origin } = window.location
@@ -502,7 +505,7 @@
                             this.renderConfig = inputs || {}
                             this.outputs = [] // jsonschema form输出参数
                         }
-                        return includeAnswerStream ? outputStream || null : undefined
+                        return includeExecutionPreview ? outputStream || null : undefined
                     }
                     this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
                     if (res.isRenderOutputForm && this.atomOutputConfig[type]) {

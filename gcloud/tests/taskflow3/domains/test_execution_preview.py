@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+from inspect import unwrap
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -19,10 +20,11 @@ from unittest import TestCase, mock
 from bamboo_engine import states
 from django.urls import resolve
 
-from gcloud.taskflow3.domains import answer_stream
+from gcloud.taskflow3.apis.django import api
+from gcloud.taskflow3.domains import execution_preview
 
 
-class AnswerStreamTestCase(TestCase):
+class ExecutionPreviewTestCase(TestCase):
     def setUp(self):
         activities = {"n1": {"type": "ServiceActivity", "component": {"code": "remote_plugin"}}}
         self.task = SimpleNamespace(
@@ -33,14 +35,14 @@ class AnswerStreamTestCase(TestCase):
         self.state = {"n1": {"state": states.RUNNING, "loop": 1, "version": "next"}}
         self.data = {"inputs": {"plugin_code": "ai", "plugin_version": "2.0"}, "outputs": {"trace_id": "trace"}}
         for patch in (
-            mock.patch.object(answer_stream, "BambooDjangoRuntime"),
+            mock.patch.object(execution_preview, "BambooDjangoRuntime"),
             mock.patch.object(
-                answer_stream.bamboo_engine_api,
+                execution_preview.bamboo_engine_api,
                 "get_children_states",
                 return_value=SimpleNamespace(result=True, data=self.state),
             ),
             mock.patch.object(
-                answer_stream.bamboo_engine_api,
+                execution_preview.bamboo_engine_api,
                 "get_execution_data",
                 return_value=SimpleNamespace(result=True, data=self.data),
             ),
@@ -48,26 +50,30 @@ class AnswerStreamTestCase(TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    @staticmethod
+    def _request(query, tenant_id="tenant-a"):
+        return SimpleNamespace(GET=query, user=SimpleNamespace(tenant_id=tenant_id))
+
     def test_locates_current_attempt(self):
-        target = answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=True)
+        target = execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=True)
         self.assertEqual(target, ("ai", "2.0", "trace", "n1:next:1"))
 
     def test_stale_or_missing_version_does_not_resolve(self):
         for version in ("old", None):
-            with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "execution_changed"):
-                answer_stream.locate_execution(self.task, "n1", [], "1", version, stream=True)
+            with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "execution_changed"):
+                execution_preview.locate_execution(self.task, "n1", [], "1", version, stream=True)
 
     def test_reasoning_requires_terminal_attempt(self):
-        with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "not_ready"):
-            answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=False)
+        with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "not_ready"):
+            execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=False)
         self.state["n1"]["state"] = states.FINISHED
-        target = answer_stream.locate_execution(self.task, "n1", [], "1", "next", stream=False)
+        target = execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=False)
         self.assertEqual(target[-1], "n1:next:1")
 
     def test_reasoning_unavailable_reason_uses_aidev_error_envelope(self):
         response = mock.Mock(status_code=409)
         response.json.return_value = {"error": {"data": {"reason": "not_ready"}}}
-        self.assertEqual(answer_stream._reason(response), "not_ready")
+        self.assertEqual(execution_preview._reason(response), "not_ready")
 
     def test_retries_a_trace_from_a_previous_attempt_and_closes_responses(self):
         stale = mock.MagicMock(status_code=409)
@@ -76,8 +82,8 @@ class AnswerStreamTestCase(TestCase):
         ready = mock.MagicMock(status_code=200, headers={"Content-Type": "text/event-stream; charset=utf-8"})
         ready.__enter__.return_value = ready
         ready.iter_content.return_value = iter([b"event: ready\ndata: {}\n\n"])
-        with mock.patch.object(answer_stream, "_request_execution_preview", side_effect=[stale, ready]) as upstream:
-            events = answer_stream.answer_events(
+        with mock.patch.object(execution_preview, "_request_execution_preview", side_effect=[stale, ready]) as upstream:
+            events = execution_preview.iter_output_stream(
                 self.task, "n1", [], "1", "next", tenant_id="tenant-a", sleep=mock.Mock()
             )
             self.assertEqual(list(events), [b": waiting\n\n", b"event: ready\ndata: {}\n\n"])
@@ -88,13 +94,13 @@ class AnswerStreamTestCase(TestCase):
         ready.__exit__.assert_called_once_with(None, None, None)
 
     def test_legacy_plugin_without_capability_is_not_called(self):
-        with mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
             response = client.return_value.get_detail_response.return_value.__enter__.return_value
             response.status_code = 200
             response.json.return_value = {"result": True, "data": {}}
             for stream in (True, False):
-                with self.assertRaisesRegex(answer_stream.ExecutionPreviewUnavailable, "unsupported"):
-                    answer_stream._request_execution_preview(
+                with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "unsupported"):
+                    execution_preview._request_execution_preview(
                         ("ai", "2.0", "trace", "n1:next:1"), stream=stream, tenant_id="tenant-a"
                     )
         client.return_value.get_execution_output_stream.assert_not_called()
@@ -103,9 +109,9 @@ class AnswerStreamTestCase(TestCase):
     def test_reasoning_reads_messages_through_the_execution_reasoning_api(self):
         self.state["n1"]["state"] = states.FINISHED
         target = (self.task, "n1", [], "1", "next")
-        with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
-            answer_stream, "_resolve_request", return_value=target
-        ), mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+            execution_preview, "_resolve_request", return_value=target
+        ), mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
             detail = client.return_value.get_detail_response.return_value.__enter__.return_value
             detail.status_code = 200
             detail.json.return_value = {
@@ -116,34 +122,43 @@ class AnswerStreamTestCase(TestCase):
             reasoning = client.return_value.get_execution_reasoning.return_value.__enter__.return_value
             reasoning.status_code = 200
             reasoning.json.return_value = {"result": True, "data": {"messages": messages}}
-            response = answer_stream.reasoning_response(3, {}, tenant_id="tenant-a")
+            response = unwrap(api.reasoning)(self._request({}), 3)
         self.assertEqual(json.loads(response.content), {"result": True, "data": {"messages": messages}})
+        self.assertEqual(response["Cache-Control"], "no-store")
         client.return_value.get_execution_reasoning.assert_called_once_with("trace", "n1:next:1")
         client.return_value.get_execution_output_stream.assert_not_called()
 
+    def test_disabled_reasoning_keeps_the_error_response(self):
+        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=False):
+            response = unwrap(api.reasoning)(self._request({}), 3)
+        self.assertEqual(json.loads(response.content), {"result": False, "reason": "disabled"})
+
     def test_preview_connection_limit_releases_slot_on_disconnect(self):
-        with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
-            answer_stream, "_stream_slots", BoundedSemaphore(1)
-        ), mock.patch.object(answer_stream, "_resolve_request", return_value=()), mock.patch.object(
-            answer_stream, "answer_events", side_effect=lambda *args, **kwargs: iter([b"event: ready\n\n"])
+        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+            execution_preview, "_stream_slots", BoundedSemaphore(1)
+        ), mock.patch.object(execution_preview, "_resolve_request", return_value=()), mock.patch.object(
+            execution_preview, "iter_output_stream", side_effect=lambda *args, **kwargs: iter([b"event: ready\n\n"])
         ):
-            first = answer_stream.output_stream_response(3, {}, tenant_id="tenant-a")
+            first = unwrap(api.output_stream)(self._request({}), 3)
+            self.assertEqual(first["Content-Type"], "text/event-stream; charset=utf-8")
+            self.assertEqual(first["Cache-Control"], "no-store")
+            self.assertEqual(first["X-Accel-Buffering"], "no")
             self.assertEqual(next(iter(first.streaming_content)), b"event: ready\n\n")
-            overflow = answer_stream.output_stream_response(3, {}, tenant_id="tenant-a")
+            overflow = unwrap(api.output_stream)(self._request({}), 3)
             self.assertIn(b'"reason": "busy"', b"".join(overflow.streaming_content))
             first.close()
-            next_response = answer_stream.output_stream_response(3, {}, tenant_id="tenant-a")
+            next_response = unwrap(api.output_stream)(self._request({}), 3)
             self.assertEqual(b"".join(next_response.streaming_content), b"event: ready\n\n")
 
     def test_preview_metadata_requests_use_a_short_timeout_and_no_retries(self):
-        with mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
             response = client.return_value.get_detail_response.return_value.__enter__.return_value
             response.status_code = 200
             response.json.return_value = {
                 "result": True,
                 "data": {"output_stream": {"protocol": "agui-sse-v1"}},
             }
-            answer_stream._request_execution_preview(
+            execution_preview._request_execution_preview(
                 ("ai", "2.0", "trace", "n1:next:1"), stream=True, tenant_id="tenant-a"
             )
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
@@ -153,12 +168,12 @@ class AnswerStreamTestCase(TestCase):
 
     def test_transient_plugin_detail_http_errors_are_retryable(self):
         for status, reason in ((429, "busy"), (503, "upstream_error")):
-            with self.subTest(status=status), mock.patch.object(answer_stream, "PluginServiceApiClient") as client:
+            with self.subTest(status=status), mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
                 response = client.return_value.get_detail_response.return_value.__enter__.return_value
                 response.status_code = status
-                expected = answer_stream.sse("end", {"reason": reason})
+                expected = execution_preview.sse("end", {"reason": reason})
                 self.assertEqual(
-                    list(answer_stream.answer_events(self.task, "n1", [], "1", "next", tenant_id="tenant-a")),
+                    list(execution_preview.iter_output_stream(self.task, "n1", [], "1", "next", tenant_id="tenant-a")),
                     [expected],
                 )
                 client.return_value.get_execution_output_stream.assert_not_called()
@@ -166,7 +181,7 @@ class AnswerStreamTestCase(TestCase):
     def test_bounded_paas_lookup_passes_options_to_requests(self):
         url = "https://paas.test/system/bk_plugins/ai"
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
-        client = answer_stream.PluginServiceApiClient
+        client = execution_preview.PluginServiceApiClient
         with mock.patch.object(client, "_prepare_paas_api_request", return_value=(url, {})), mock.patch(
             "plugin_service.plugin_client.requests.get", return_value=mock.Mock(status_code=200)
         ) as request:
@@ -175,10 +190,12 @@ class AnswerStreamTestCase(TestCase):
 
     def test_stream_resolves_task_in_the_authenticated_tenant(self):
         query = {"instance_id": "7", "node_id": "n1"}
-        with mock.patch.object(answer_stream, "is_enabled", return_value=True), mock.patch.object(
-            answer_stream.TaskFlowInstance.objects, "get", side_effect=answer_stream.TaskFlowInstance.DoesNotExist
-        ) as get_task, mock.patch.object(answer_stream, "_request_execution_preview") as upstream:
-            response = answer_stream.output_stream_response(3, query, tenant_id="tenant-b")
+        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+            execution_preview.TaskFlowInstance.objects,
+            "get",
+            side_effect=execution_preview.TaskFlowInstance.DoesNotExist,
+        ) as get_task, mock.patch.object(execution_preview, "_request_execution_preview") as upstream:
+            response = unwrap(api.output_stream)(self._request(query, tenant_id="tenant-b"), 3)
             self.assertIn(b'"reason": "node_not_found"', b"".join(response.streaming_content))
         get_task.assert_called_once_with(pk="7", project_id=3, project__tenant_id="tenant-b")
         upstream.assert_not_called()
@@ -190,7 +207,7 @@ class AnswerStreamTestCase(TestCase):
             self.assertEqual(match.kwargs, {"project_id": "3"})
 
     def test_plugin_client_uses_the_gateway_and_disallows_redirects(self):
-        client = object.__new__(answer_stream.PluginServiceApiClient)
+        client = object.__new__(execution_preview.PluginServiceApiClient)
         client.plugin_apigw_name = "ai"
         client.tenant_id = "tenant-a"
         for method, stream, path, accept, read_timeout in (
