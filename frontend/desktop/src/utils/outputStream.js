@@ -9,17 +9,11 @@
 * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 * specific language governing permissions and limitations under the License.
 */
+export const OUTPUT_STREAM_PROTOCOL = 'agui-sse-v1'
 export const RETRY_DELAYS = [1000, 2000, 4000]
 export const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 
-export function executionPreviewUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
-    const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
-    if (subprocessStack) params.set('subprocess_stack', subprocessStack)
-    const endpoint = kind === 'stream' ? 'output_stream' : 'reasoning'
-    return `taskflow/api/nodes/${endpoint}/${projectId}/?${params}`
-}
-
-export default class AnswerStream {
+export default class OutputStream {
     constructor ({ url, onChange }) {
         this.url = url
         this.onChange = onChange

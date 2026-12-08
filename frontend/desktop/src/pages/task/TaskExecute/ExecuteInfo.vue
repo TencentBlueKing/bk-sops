@@ -226,6 +226,7 @@
     </div>
 </template>
 <script>
+    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import TemplateCanvas from '@/components/common/TemplateCanvas/index.vue'
     import { mapState, mapActions } from 'vuex'
@@ -319,8 +320,8 @@
                 loading: true,
                 isRenderOutputForm: false,
                 executeInfo: {},
-                answerStreamCapability: undefined,
-                answerStreamPluginDetail: null,
+                outputStreamCapability: undefined,
+                previewPluginDetail: null,
                 nodeDetailRequest: 0,
                 pluginOutputs: [],
                 historyInfo: [],
@@ -575,9 +576,9 @@
                 deep: true
             },
             realTimeState (current, previous) {
-                const { output_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
+                const { output_stream_enabled: enabled, outputStreamCapability } = this.executeInfo
                 if (!this.isThirdPartyNode || this.adminView || !enabled) return
-                if (answerStreamCapability !== undefined && answerStreamCapability?.protocol !== 'agui-sse-v1') return
+                if (outputStreamCapability !== undefined && outputStreamCapability?.protocol !== OUTPUT_STREAM_PROTOCOL) return
                 if (current.loop) this.loop = current.loop
                 const changed = current.state !== previous.state || current.retry !== previous.retry
                     || current.loop !== previous.loop
@@ -628,7 +629,7 @@
                 this.loading = true
                 try {
                     this.renderConfig = []
-                    this.answerStreamCapability = undefined
+                    this.outputStreamCapability = undefined
                     let respData = await this.getTaskNodeDetail(this.nodeDetailConfig, followLatest)
                     if (request !== this.nodeDetailRequest) return
                     if (!respData) {
@@ -838,9 +839,9 @@
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
                 if (this.isThirdPartyNode && !this.adminView && record.output_stream_enabled) {
-                    this.$set(record, 'answerStreamCapability', this.answerStreamCapability)
+                    this.$set(record, 'outputStreamCapability', this.outputStreamCapability)
                 }
-                if (record.answerStreamCapability?.protocol === 'agui-sse-v1') {
+                if (record.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) {
                     this.$set(record, 'outputMediaTypes', this.pluginOutputs.reduce((types, output) => {
                         if (output.mediaType) types[output.key] = output.mediaType
                         return types
@@ -879,7 +880,7 @@
                     console.log(e)
                 }
             },
-            async getNodeConfig (type, version, pluginVersion, includeAnswerStream = false) {
+            async getNodeConfig (type, version, pluginVersion, includeExecutionPreview = false) {
                 const request = this.nodeDetailRequest
                 const cached = atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
@@ -887,7 +888,7 @@
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
                     this.isRenderOutputForm = true
-                    if (!this.isThirdPartyNode || !includeAnswerStream) return
+                    if (!this.isThirdPartyNode || !includeExecutionPreview) return
                 }
                 try {
                     const res = cached ? null : await this.loadAtomConfig({ atom: type, version, scope: 'task' })
@@ -896,23 +897,22 @@
                     if (this.isThirdPartyNode) {
                         const pluginCode = this.thirdPartyNodeCode
                         const key = JSON.stringify([pluginCode, pluginVersion])
-                        let detail = includeAnswerStream && this.answerStreamPluginDetail?.key === key
-                            ? this.answerStreamPluginDetail.data : null
+                        let detail = includeExecutionPreview && this.previewPluginDetail?.key === key
+                            ? this.previewPluginDetail.data : null
                         if (!detail) {
                             const resp = await this.loadPluginServiceDetail({
                                 plugin_code: pluginCode,
                                 plugin_version: pluginVersion,
-                                with_app_detail: true
+                                with_app_detail: !cached
                             })
                             if (request !== this.nodeDetailRequest || !resp.result) return
                             detail = resp.data
-                            if (includeAnswerStream) this.answerStreamPluginDetail = { key, data: detail }
+                            if (includeExecutionPreview) this.previewPluginDetail = { key, data: detail }
                         }
                         const { outputs: respsOutputs, forms, inputs, output_stream: outputStream } = detail
-                        this.answerStreamCapability = outputStream || null
-                        if (cached && outputStream?.protocol !== 'agui-sse-v1') return
+                        this.outputStreamCapability = includeExecutionPreview ? outputStream || null : undefined
+                        if (cached && outputStream?.protocol !== OUTPUT_STREAM_PROTOCOL) return
                         // 输出参数
-                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                         const outputs = []
                         for (const [key, val] of Object.entries(respsOutputs.properties)) {
                             outputs.push({
@@ -924,6 +924,9 @@
                             })
                         }
                         this.pluginOutputs = outputs
+                        if (cached) return
+
+                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
                         this.outputRenderConfig = [...storeOutputs, ...outputs]
                         // 设置host
                         const { origin } = window.location

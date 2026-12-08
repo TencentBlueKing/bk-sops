@@ -104,19 +104,14 @@ class RemotePluginService(BasePluginService):
             data.set_outputs("ex_data", message)
             return False
 
-        plugin_context = dict(
-            [
-                (key, parent_data.inputs[key])
-                for key in detail_result["data"]["context_inputs"]["properties"].keys()
-                if key in parent_data.inputs
-            ]
-        )
+        context_properties = detail_result["data"]["context_inputs"]["properties"]
+        plugin_context = {key: parent_data.inputs[key] for key in context_properties if key in parent_data.inputs}
 
         capability = output_stream_capability(detail_result["data"])
         if (
-            plugin_service_env.ENABLE_NODE_ANSWER_STREAM
-            and capability.get("protocol") == plugin_service_env.ANSWER_STREAM_PROTOCOL
-            and "node_execution_id" in detail_result["data"]["context_inputs"]["properties"]
+            plugin_service_env.ENABLE_NODE_EXECUTION_PREVIEW
+            and capability.get("protocol") == plugin_service_env.OUTPUT_STREAM_PROTOCOL
+            and "node_execution_id" in context_properties
             and getattr(self, "version", None)
             and getattr(self, "loop", None) is not None
         ):

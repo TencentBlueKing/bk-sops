@@ -11,12 +11,19 @@
 */
 import axios from 'axios'
 import { mapState } from 'vuex'
-import AnswerStream, { executionPreviewUrl, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/answerStream.js'
+import OutputStream, { OUTPUT_STREAM_PROTOCOL, RETRY_DELAYS, RETRYABLE_END_REASONS } from '@/utils/outputStream.js'
+
+function executionPreviewUrl (kind, projectId, { instanceId, nodeId, subprocessStack, loop, version }) {
+    const params = new URLSearchParams({ instance_id: instanceId, node_id: nodeId, loop, version })
+    if (subprocessStack) params.set('subprocess_stack', subprocessStack)
+    const endpoint = kind === 'stream' ? 'output_stream' : 'reasoning'
+    return `taskflow/api/nodes/${endpoint}/${projectId}/?${params}`
+}
 
 export default {
     data () {
         return {
-            answerStream: null,
+            outputStream: null,
             reasoningRequest: null,
             streamingOutput: null,
             executionReasoning: null
@@ -27,10 +34,10 @@ export default {
             executionPreviewProjectId: state => state.project_id
         }),
         executionPreviewTarget () {
-            const { state, loop, version, output_stream_enabled: enabled, answerStreamCapability } = this.executeInfo
+            const { state, loop, version, output_stream_enabled: enabled, outputStreamCapability } = this.executeInfo
             const { component_code, instance_id, node_id, subprocess_stack } = this.nodeDetailConfig
             if (!enabled || !version || this.adminView || component_code !== 'remote_plugin'
-                || answerStreamCapability?.protocol !== 'agui-sse-v1') return null
+                || outputStreamCapability?.protocol !== OUTPUT_STREAM_PROTOCOL) return null
 
             const kind = state === 'RUNNING' ? 'stream' : 'reasoning'
             if (!['RUNNING', 'FINISHED', 'FAILED'].includes(state)) return null
@@ -50,13 +57,13 @@ export default {
                 this.closeExecutionPreview()
                 if (!url) return
                 if (this.executeInfo.state === 'RUNNING') {
-                    this.answerStream = new AnswerStream({
+                    this.outputStream = new OutputStream({
                         url,
                         onChange: state => {
                             this.streamingOutput = state.key && state.status !== 'unsupported' ? state : null
                         }
                     })
-                    this.answerStream.open()
+                    this.outputStream.open()
                     return
                 }
                 this.loadExecutionReasoning(url)
@@ -80,7 +87,7 @@ export default {
                     if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
                     if (result && Array.isArray(data?.messages) && data.messages.length) {
                         this.executionReasoning = {
-                            key: this.executeInfo.answerStreamCapability.output_key,
+                            key: this.executeInfo.outputStreamCapability.output_key,
                             messages: data.messages
                         }
                     }
@@ -93,9 +100,9 @@ export default {
             }
         },
         closeExecutionPreview () {
-            if (this.answerStream) this.answerStream.close()
+            if (this.outputStream) this.outputStream.close()
             if (this.reasoningRequest) this.reasoningRequest.abort()
-            this.answerStream = null
+            this.outputStream = null
             this.reasoningRequest = null
             this.streamingOutput = null
             this.executionReasoning = null
