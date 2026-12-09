@@ -78,7 +78,7 @@ class EndpointAndAuthenticationContractTest(SimpleTestCase):
             ),
             CreateSystemResource: ("POST", "/api/v1/open/rbac/model/systems/"),
             RetrieveSystemResource: ("GET", "/api/v1/open/rbac/model/systems/{system_id}/"),
-            UpdateSystemResource: ("PATCH", "/api/v1/open/rbac/model/systems/{system_id}/"),
+            UpdateSystemResource: ("PUT", "/api/v1/open/rbac/model/systems/{system_id}/"),
             BatchCreateResourceTypeResource: ("POST", "/api/v1/open/rbac/model/systems/{system_id}/resource-types/"),
             BatchCreateActionResource: ("POST", "/api/v1/open/rbac/model/systems/{system_id}/actions/"),
             ListResourceTypeResource: ("GET", "/api/v1/open/rbac/model/systems/{system_id}/resource-types/"),

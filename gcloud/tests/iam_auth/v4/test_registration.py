@@ -147,6 +147,41 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
         self.assertEqual(_sync_system("tenant-a", desired), "unchanged")
         api_request.assert_called_once()
 
+    @override_settings(
+        BK_IAM_V4_API_URL="https://iam-v4.example.test",
+        BK_APP_CODE="sops-app",
+        BK_APP_SECRET="test-secret",
+        IAM_V4_TENANT_HEADER="X-Bk-Tenant-Id",
+    )
+    @mock.patch("requests.sessions.Session.request")
+    def test_system_update_sends_put_with_metadata_and_optional_managers(self, request):
+        for managers in (None, ["new-admin"]):
+            with self.subTest(managers=managers):
+                desired = dict(self.model["system"])
+                desired.pop("managers", None)
+                expected_body = {key: desired[key] for key in ("name", "description", "clients", "callback_url")}
+                if managers:
+                    desired["managers"] = expected_body["managers"] = managers
+                current = dict(desired, callback_url="https://old.example.test/", managers=["remote-admin"])
+                after_update = dict(current, **expected_body)
+                request.reset_mock()
+                request.side_effect = [
+                    mock.Mock(status_code=200, headers={}, **{"json.return_value": {"data": current}}),
+                    mock.Mock(status_code=204, headers={}),
+                    mock.Mock(status_code=200, headers={}, **{"json.return_value": {"data": after_update}}),
+                ]
+
+                self.assertEqual(_sync_system("tenant-a", desired), "updated")
+                self.assertEqual(_sync_system("tenant-a", desired), "unchanged")
+                self.assertEqual(request.call_count, 3)
+                update = request.call_args_list[1].kwargs
+                self.assertEqual(update["method"], "PUT")
+                self.assertEqual(
+                    update["url"], f"https://iam-v4.example.test/api/v1/open/rbac/model/systems/{desired['id']}/"
+                )
+                self.assertEqual(update["headers"]["X-Bk-Tenant-Id"], "tenant-a")
+                self.assertEqual(update["json"], expected_body)
+
     @mock.patch("gcloud.iam_auth.model_registration._api_request", return_value=None)
     def test_system_creation_requires_non_empty_managers(self, api_request):
         desired = dict(self.model["system"])
