@@ -86,6 +86,9 @@ export default {
         }
     },
     methods: {
+        getOutputText (output) {
+            return output.streaming ? this.streamingOutput.text : String(output.value ?? '')
+        },
         // 交给 LongTextViewer 的 AG-UI 事件：流式中用实时事件，结束后用保留的思考过程；返回同一数组，避免重画
         getOutputEvents (output) {
             if (output.streaming) return this.streamingOutput.events

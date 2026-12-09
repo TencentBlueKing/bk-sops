@@ -13,7 +13,7 @@
     <div :class="['long-text-viewer', { 'full-status': isFullScreen }]">
         <div class="text-toolbar">
             <!-- 与 SOPS 其他切换一致：bk-button-group + is-selected；图标操作与 FullCodeEditor 一致：bk-icon + tooltip -->
-            <div v-if="isMarkdown" class="bk-button-group">
+            <div v-if="isMarkdown && !previewUnavailable" class="bk-button-group">
                 <bk-button size="small" :class="{ 'is-selected': !showRaw }" @click="showRaw = false">{{ $t('预览') }}</bk-button>
                 <bk-button size="small" :class="{ 'is-selected': showRaw }" @click="showRaw = true">{{ $t('原文') }}</bk-button>
             </div>
@@ -28,8 +28,15 @@
                 @click="toggleFullScreen">
             </i>
         </div>
-        <div v-if="isMarkdown && !showRaw" ref="box" class="text-box agent-text" @scroll="onScroll">
-            <AgentMessages :events="previewEvents" @update="scrollToEnd"></AgentMessages>
+        <div v-if="showPreview" ref="box" class="text-box agent-text" @scroll="onScroll">
+            <AgentMessages
+                :key="format"
+                :events="previewEvents"
+                :reasoning-only="!isMarkdown"
+                @unavailable="previewUnavailable = true"
+                @update="scrollToEnd">
+            </AgentMessages>
+            <pre v-if="!isMarkdown" class="plain-text">{{ text }}</pre>
         </div>
         <pre v-else ref="box" class="text-box" @scroll="onScroll">{{ text }}</pre>
         <slot></slot>
@@ -70,6 +77,7 @@
         data () {
             return {
                 showRaw: false,
+                previewUnavailable: false,
                 followBottom: true,
                 isFullScreen: false
             }
@@ -77,6 +85,9 @@
         computed: {
             isMarkdown () {
                 return this.format === 'markdown'
+            },
+            showPreview () {
+                return !this.showRaw && !this.previewUnavailable && (this.isMarkdown || this.events?.length > 0)
             },
             previewEvents () {
                 if (this.events) return this.events
@@ -90,6 +101,7 @@
         watch: {
             text: 'scrollToEnd',
             showRaw: 'scrollToEnd',
+            previewUnavailable: 'scrollToEnd',
             isFullScreen: 'scrollToEnd'
         },
         beforeDestroy () {
@@ -165,6 +177,12 @@
             font-family: inherit;
             background: #f5f7fa;
             border-radius: 2px;
+        }
+        .plain-text {
+            margin: 0;
+            font: inherit;
+            white-space: inherit;
+            overflow-wrap: inherit;
         }
         &.full-status {
             position: fixed;

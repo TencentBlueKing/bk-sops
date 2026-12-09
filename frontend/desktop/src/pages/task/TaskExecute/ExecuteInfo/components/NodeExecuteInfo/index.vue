@@ -1,5 +1,5 @@
 <template>
-    <div :class="['node-execute-info', { 'loading': loading || isRecordLoading }]" :key="randomKey">
+    <div :class="['node-execute-info', { 'loading': (loading || isRecordLoading) && !refreshingPreview }]" :key="randomKey">
         <bk-tab
             :active.sync="curActiveTab"
             type="unborder-card"
@@ -61,7 +61,7 @@
                     v-if="curActiveTab === 'record'"
                     :admin-view="adminView"
                     :execute-info="executeRecord"
-                    :preview-enabled="followLatestLoop && !loading && !isRecordLoading"
+                    :preview-enabled="followLatestLoop && executionPreviewEnabled"
                     :node-detail-config="nodeDetailConfig"
                     :not-performed-sub-node="notPerformedSubNode"
                     :is-sub-process-node="isSubProcessNode"
@@ -124,6 +124,10 @@
                 default: false
             },
             loading: {
+                type: Boolean,
+                default: false
+            },
+            refreshingPreview: {
                 type: Boolean,
                 default: false
             },
