@@ -28,6 +28,10 @@
             events: {
                 type: Array,
                 default: () => []
+            },
+            reasoningOnly: {
+                type: Boolean,
+                default: false
             }
         },
         watch: {
@@ -40,6 +44,10 @@
                 if (this._isDestroyed) return
                 this.view = mountAgentMessages(this.$refs.mount)
                 this.sync()
+            }).catch(error => {
+                if (this._isDestroyed) return
+                console.warn('Unable to load agent messages', error)
+                this.$emit('unavailable')
             })
         },
         beforeDestroy () {
@@ -58,7 +66,12 @@
                     this.renderedEvents = events
                     this.renderedCount = 0
                 }
-                events.slice(this.renderedCount).forEach(event => view.push(event))
+                events.slice(this.renderedCount).forEach(event => {
+                    if (!this.reasoningOnly || event.type?.startsWith('THINKING_')
+                        || event.type === 'MESSAGES_SNAPSHOT' || event.type === 'RUN_FINISHED') {
+                        view.push(event)
+                    }
+                })
                 this.renderedCount = events.length
                 view.rendered().then(() => this.$emit('update'))
             }

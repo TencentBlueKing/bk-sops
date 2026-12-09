@@ -46,7 +46,7 @@ export default {
                 || outputStreamCapability?.protocol !== OUTPUT_STREAM_PROTOCOL) return null
 
             const kind = state === 'RUNNING' ? 'stream' : 'reasoning'
-            if (!['RUNNING', 'FINISHED', 'FAILED'].includes(state)) return null
+            if (!['RUNNING', 'FINISHED', 'FAILED', 'SKIP'].includes(state)) return null
             return executionPreviewUrl(kind, this.executionPreviewProjectId, {
                 instanceId: instance_id,
                 nodeId: node_id,
@@ -93,7 +93,7 @@ export default {
                     if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
                     if (result && Array.isArray(data?.messages) && data.messages.length) {
                         this.executionReasoning = {
-                            key: this.executeInfo.outputStreamCapability.output_key,
+                            key: this.executeInfo.outputStreamCapability?.output_key || 'output',
                             messages: data.messages
                         }
                     }
