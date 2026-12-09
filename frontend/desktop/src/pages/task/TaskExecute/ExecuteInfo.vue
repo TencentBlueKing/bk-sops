@@ -67,8 +67,8 @@
                     <div
                         v-if="location"
                         :key="randomKey"
-                        :class="['execute-info', { 'loading': loading }]"
-                        v-bkloading="{ isLoading: loading, opacity: 1, zIndex: 100 }">
+                        :class="['execute-info', { 'loading': loading && !refreshingPreview }]"
+                        v-bkloading="{ isLoading: loading && !refreshingPreview, opacity: 1, zIndex: 100 }">
                         <bk-tab
                             :active.sync="curActiveTab"
                             type="unborder-card"
@@ -318,6 +318,7 @@
                 randomKey: '',
                 canvasRandomKey: null,
                 loading: true,
+                refreshingPreview: false,
                 isRenderOutputForm: false,
                 executeInfo: {},
                 outputStreamCapability: undefined,
@@ -381,7 +382,7 @@
                         }
                     })
                 }
-                return nodes[node_id] || { state: 'READY' }
+                return nodes[node_id] || { id: node_id, state: 'READY' }
             },
             displayStatus () {
                 let state = ''
@@ -547,6 +548,9 @@
             nodeDetailConfig: {
                 handler (val) {
                     if (val.node_id !== undefined) {
+                        this.executeRecord = {}
+                        this.outputStreamCapability = undefined
+                        this.executeInfo = {}
                         this.loop = 1
                         this.theExecuteTime = undefined
                         this.followLatestLoop = true
@@ -560,7 +564,6 @@
                             const nodeInfo = this.getNodeInfo(this.nodeData, val.root_node, val.node_id)
                             nodeInfo.dynamicLoad = false
                         } else {
-                            this.executeInfo.state = ''
                             this.loadNodeInfo()
                         }
                     }
@@ -576,13 +579,15 @@
                 deep: true
             },
             realTimeState (current, previous) {
+                if (current.id !== previous.id || current.id !== this.executeInfo.id) return
                 const { output_stream_enabled: enabled, outputStreamCapability } = this.executeInfo
                 if (!this.isThirdPartyNode || this.adminView || !enabled) return
                 if (outputStreamCapability !== undefined && outputStreamCapability?.protocol !== OUTPUT_STREAM_PROTOCOL) return
                 if (current.loop) this.loop = current.loop
                 const changed = current.state !== previous.state || current.retry !== previous.retry
                     || current.loop !== previous.loop
-                if (this.followLatestLoop && changed && [current.state, previous.state].includes('RUNNING')) {
+                const skipped = current.skip !== previous.skip || current.error_ignored !== previous.error_ignored
+                if (this.followLatestLoop && (skipped || (changed && [current.state, previous.state].includes('RUNNING')))) {
                     this.loadNodeInfo(true)
                 }
             },
@@ -627,12 +632,14 @@
             async loadNodeInfo (followLatest = false) {
                 const request = ++this.nodeDetailRequest
                 this.loading = true
+                this.refreshingPreview = followLatest
                 try {
                     this.renderConfig = []
                     this.outputStreamCapability = undefined
                     let respData = await this.getTaskNodeDetail(this.nodeDetailConfig, followLatest)
                     if (request !== this.nodeDetailRequest) return
                     if (!respData) {
+                        if (followLatest) return
                         this.isReadyStatus = false
                         this.executeInfo = {}
                         this.theExecuteTime = undefined
@@ -675,14 +682,19 @@
                     } else if (this.subProcessPipeline) {
                         this.subprocessLoading = false
                     }
+                    const selectedHistory = followLatest && this.theExecuteRecord < this.historyInfo.length
+                        && Number(this.executeRecord.loop) === Number(respData.loop) ? this.executeRecord.history_id : null
                     this.historyInfo = [respData]
                     if (respData.histories) {
                         this.historyInfo.unshift(...respData.histories)
                     }
                     // 记录当前循环下，总共执行的次数
-                    this.theExecuteRecord = this.historyInfo.length
-                    // 获取记录详情
-                    await this.onSelectExecuteRecord(this.theExecuteRecord)
+                    const selectedIndex = selectedHistory ? this.historyInfo.findIndex(item => item.history_id === selectedHistory) : -1
+                    if (selectedIndex >= 0) {
+                        this.theExecuteRecord = selectedIndex + 1
+                    } else {
+                        await this.onSelectExecuteRecord(this.historyInfo.length, !followLatest)
+                    }
                     if (request !== this.nodeDetailRequest) return
                     this.executeInfo.name = this.location.name || NODE_DICT[this.location.type]
                     const { component_code: componentCode, version } = this.nodeDetailConfig
@@ -697,13 +709,16 @@
                     }
                 } catch (e) {
                     if (request !== this.nodeDetailRequest) return
-                    this.theExecuteTime = undefined
-                    this.executeInfo = {}
-                    this.historyInfo = []
+                    if (!followLatest) {
+                        this.theExecuteTime = undefined
+                        this.executeInfo = {}
+                        this.historyInfo = []
+                    }
                     console.log(e)
                 } finally {
                     if (request === this.nodeDetailRequest) {
-                        this.randomKey = new Date().getTime()
+                        if (!followLatest) this.randomKey = new Date().getTime()
+                        this.refreshingPreview = false
                         this.loading = false
                     }
                 }
@@ -1082,7 +1097,7 @@
                 this.loadNodeInfo()
                 this.randomKey = new Date().getTime()
             },
-            async onSelectExecuteRecord (time) {
+            async onSelectExecuteRecord (time, refreshView = true) {
                 const request = this.nodeDetailRequest
                 this.theExecuteRecord = time
                 const record = this.historyInfo[time - 1]
@@ -1095,7 +1110,7 @@
                 } else {
                     this.executeRecord = {}
                 }
-                this.randomKey = new Date().getTime()
+                if (refreshView) this.randomKey = new Date().getTime()
             },
             onNodeClick (node) {
                 let parentId = ''
@@ -1269,7 +1284,9 @@
                         this.handleDynamicLoad(node, true)
                     }
                     // 实时更新执行详情中的状态
-                    if (this.executeRecord.id === node.id) {
+                    // 预览以已加载的执行记录为准，避免正式输出就绪前关闭 SSE。
+                    const preview = this.executeRecord.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL
+                    if (this.executeRecord.id === node.id && !preview) {
                         this.executeRecord.state = nodeState
                     }
                     if (this.nodeDetailConfig.node_id === id && !this.executeRecord.finish_time) {

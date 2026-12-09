@@ -55,9 +55,6 @@ export default class OutputStream {
                 this.reconnect()
                 return
             }
-            // 回放没有新内容时保留已收到的内容；结束正在生成的消息（如思考中、正文中断开）
-            this.pendingClear = false
-            if (this.state.events.length) this.append({ type: 'RUN_FINISHED' })
             this.finish(['completed', 'finished'].includes(reason) ? 'done' : 'broken')
         })
         on('unsupported', () => this.finish('unsupported'))
@@ -70,7 +67,7 @@ export default class OutputStream {
     reconnect () {
         this.closeSource()
         if (this.retries >= RETRY_DELAYS.length) {
-            this.update({ status: 'broken' })
+            this.finish('broken')
             return
         }
         this.update({ status: 'reconnecting' })
@@ -97,6 +94,9 @@ export default class OutputStream {
 
     finish (status) {
         this.closeSource()
+        // 重连尚未收到新内容时，保留上一条连接已经展示的内容。
+        this.pendingClear = false
+        if (status !== 'unsupported' && this.state.events.length) this.append({ type: 'RUN_FINISHED' })
         this.update({ status })
     }
 

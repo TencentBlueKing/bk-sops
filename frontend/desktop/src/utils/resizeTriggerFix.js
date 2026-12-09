@@ -31,7 +31,7 @@ function restoreTrigger (el) {
 export default function installResizeTriggerFix (scrollContainer) {
     const restored = new Map()
     const onScroll = (event) => {
-        if (!scrollContainer.contains(event.target)) return
+        if (!scrollContainer || !(event.target instanceof Node) || !scrollContainer.contains(event.target)) return
         event.composedPath().forEach(el => {
             if (el.__resizeTrigger__ === false) restored.set(el, restoreTrigger(el))
         })
