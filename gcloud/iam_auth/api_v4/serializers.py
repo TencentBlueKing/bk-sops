@@ -101,11 +101,11 @@ class RetrieveSystemRequestSerializer(StrictSerializer):
 class UpdateSystemRequestSerializer(StrictSerializer):
     tenant_id = serializers.CharField(allow_blank=False)
     system_id = serializers.CharField(allow_blank=False)
-    name = serializers.CharField(required=False, allow_blank=False)
-    description = serializers.CharField(required=False, allow_blank=True)
+    name = serializers.CharField(allow_blank=False)
+    description = serializers.CharField(allow_blank=True)
     managers = serializers.ListField(child=serializers.CharField(allow_blank=False), required=False)
-    clients = serializers.ListField(child=serializers.CharField(allow_blank=False), required=False, allow_empty=False)
-    callback_url = serializers.CharField(required=False, allow_blank=True)
+    clients = serializers.ListField(child=serializers.CharField(allow_blank=False), allow_empty=False)
+    callback_url = serializers.CharField(allow_blank=True)
 
 
 class ResourceTypeSerializer(StrictSerializer):
