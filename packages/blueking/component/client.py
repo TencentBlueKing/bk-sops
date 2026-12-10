@@ -22,7 +22,7 @@ import requests
 import ujson as json
 
 from . import collections, conf
-from .utils import get_signature
+from .utils import get_signature, mask_sensitive
 
 # shutdown urllib3's warning
 try:
@@ -119,8 +119,18 @@ class BaseComponentClient(object):
         # determine whether access test environment of third-party system
         headers = kwargs.pop("headers", {})
         self._pre_process_headers(method, headers, params, data)
+        # 日志在序列化之前记录，mask_sensitive 才能按字段名掩码；认证头里带
+        # bk_app_secret / bk_token，只写掩码副本
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Calling %s %s with params=%s, data=%s, headers=%s",
+                method,
+                url,
+                mask_sensitive(params),
+                mask_sensitive(data),
+                mask_sensitive(headers),
+            )
         params, data = self.merge_params_data_with_common_args(method, params, data, enable_app_secret=True)
-        logger.debug("Calling %s %s with params=%s, data=%s, headers=%s", method, url, params, data, headers)
         return requests.request(method, url, params=params, data=data, verify=False, headers=headers, **kwargs)
 
     def __getattr__(self, key):

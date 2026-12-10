@@ -10,10 +10,10 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import copy
 import json
 import logging
 import os
+import time
 
 import requests
 from django.core.files.uploadedfile import UploadedFile
@@ -24,8 +24,41 @@ from . import env
 from .client_decorators import check_use_plugin_service, data_parser, json_response_decoder
 from .conf import PLUGIN_CLIENT_LOGGER
 from .exceptions import PluginServiceException, PluginServiceNotUse
+from .utils import dump_masked, mask_headers
 
 logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
+
+
+def _dump_request_body(data, sensitive_data=None):
+    """把请求体转成可检索但已脱敏的单行描述。
+
+    非 JSON（form-data、纯文本、文件流）无法按字段脱敏，只记长度不记内容。
+    """
+    if isinstance(data, (bytes, bytearray)):
+        return "omitted(binary, length={})".format(len(data))
+    if isinstance(data, str):
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return "omitted(non-json, length={})".format(len(data))
+    else:
+        payload = data
+
+    if not isinstance(payload, dict):
+        return "omitted(type={})".format(type(payload).__name__)
+
+    if sensitive_data is not None and isinstance(payload.get("data"), (dict, list)):
+        payload = dict(payload)
+        payload["data"] = sensitive_data
+    return dump_masked(payload)
+
+
+def _summarize_files(files):
+    """上传文件只保留字段名与文件名，丢弃二进制内容。"""
+    summary = {}
+    for key, value in (files or {}).items():
+        summary[key] = value[0] if isinstance(value, (tuple, list)) and value else ""
+    return summary
 
 
 class PluginServiceApiClient:
@@ -369,57 +402,78 @@ class PluginServiceApiClient:
         return url, headers
 
     @staticmethod
+    def _build_log_payload(kwargs, sensitive_data):
+        """构造单行、已脱敏的请求内容描述，用于日志定位。"""
+        parts = []
+        if "params" in kwargs:
+            parts.append("params={}".format(dump_masked(kwargs.get("params"))))
+        if "headers" in kwargs:
+            parts.append("headers={}".format(dump_masked(mask_headers(kwargs.get("headers")))))
+        if "data" in kwargs:
+            parts.append("body={}".format(_dump_request_body(kwargs.get("data"), sensitive_data)))
+        if kwargs.get("files"):
+            parts.append("files={}".format(dump_masked(_summarize_files(kwargs.get("files")))))
+        # 占位符保证 "and kwargs" 之后始终有内容，日志格式不会因为空请求体而变形
+        return " ".join(parts) if parts else "-"
+
+    @staticmethod
+    def _send_with_log(method, url, kwargs, payload_context, invoke_num=0, raise_for_status=True):
+        """发起请求并在拿到响应后记录一条日志，日志内容已脱敏。
+
+        日志保持单行并沿用 "[PluginServiceApiClient] request url ... with method ... and kwargs ..."
+        前缀，避免破坏已有告警/检索规则；额外追加 status、duration_ms、invoke_num 便于排障。
+        """
+        started_at = time.monotonic()
+        try:
+            result = getattr(requests, method)(url, **kwargs)
+        except Exception as e:
+            duration_ms = int((time.monotonic() - started_at) * 1000)
+            logger.error(
+                "[PluginServiceApiClient] request api error, invoke_num: {}, error: {}, "
+                "request url {} with method {} and kwargs {} status=unknown duration_ms={}".format(
+                    invoke_num, e, url, method, payload_context, duration_ms
+                )
+            )
+            raise
+
+        duration_ms = int((time.monotonic() - started_at) * 1000)
+        message = (
+            "[PluginServiceApiClient] request url {} with method {} and kwargs {} "
+            "status={} duration_ms={} invoke_num={}".format(
+                url, method, payload_context, result.status_code, duration_ms, invoke_num
+            )
+        )
+        if 200 <= result.status_code < 300:
+            logger.info(message)
+        else:
+            logger.error(message)
+
+        if raise_for_status:
+            result.raise_for_status()
+        return result
+
+    @staticmethod
     def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
         """请求API接口,失败进行重试"""
-
-        # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
+        # sensitive_data 不发送给插件服务，只用于给日志里的密码字段做预掩码
         sensitive_data = kwargs.pop("sensitive_data", None)
-
-        # 构造日志消息（对敏感信息进行掩码处理）
-        log_kwargs = copy.deepcopy(kwargs)
-
-        # 如果有 sensitive_data，则替换 log_kwargs["data"] 中的 data 字段（用于日志掩码）
-        if sensitive_data:
-            raw_data = log_kwargs.get("data")
-            if raw_data:
-                # 统一转换为字典处理
-                if isinstance(raw_data, str):
-                    try:
-                        data_dict = json.loads(raw_data)
-                    except Exception:
-                        # 预期不会遇到这种情况，如果真有遇到这种情况，默认会在日志里面打印，方便追踪问题
-                        data_dict = None
-                else:
-                    data_dict = raw_data
-
-                # 将 data 字段替换为掩码版本
-                if isinstance(data_dict, dict) and "data" in data_dict:
-                    data_dict["data"] = sensitive_data
-                    # 写回 log_kwargs，保持原有类型
-                    if isinstance(raw_data, str):
-                        log_kwargs["data"] = json.dumps(data_dict)
-                    else:
-                        log_kwargs["data"] = data_dict
-
-        message = f"request url {url} with method {method} and kwargs {log_kwargs}".replace(
-            env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******"
-        )
-        if env.PAASV3_APIGW_API_TOKEN:
-            message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
+        payload_context = PluginServiceApiClient._build_log_payload(kwargs, sensitive_data)
 
         if not retry:
-            logger.info(f"[PluginServiceApiClient] {message}")
-            return getattr(requests, method)(url, **kwargs)
+            return PluginServiceApiClient._send_with_log(
+                method, url, kwargs, payload_context, raise_for_status=False
+            )
 
+        result = None
+        last_error = None
         for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
             try:
-                logger.info(f"[PluginServiceApiClient] {message}")
-                result = getattr(requests, method)(url, **kwargs)
-                result.raise_for_status()
+                result = PluginServiceApiClient._send_with_log(method, url, kwargs, payload_context, invoke_num)
                 break
             except Exception as e:
-                logger.error(
-                    f"[PluginServiceApiClient] request api error, invoke_num: {invoke_num}, error: {str(e)}, {message}"
-                )
+                last_error = e
 
+        if result is None and last_error is not None:
+            # 全部重试都失败（如域名解析失败）时抛出真实异常，避免 UnboundLocalError
+            raise last_error
         return result
