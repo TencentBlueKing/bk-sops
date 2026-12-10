@@ -93,6 +93,29 @@ class BKRepoManagerTestCase(TestCase):
         self.manager.storage.save.assert_called_once_with(os.path.join("", shims, "uniq_id", name), content)
         self.assertEqual(tag, {"type": "bk_repo", "tags": {"uid": "uniq_id", "shims": shims, "name": name}})
 
+    def test_generate_temporary_url__sanitizes_traversal_name(self):
+        """SOPS-06：客户端传入的 name 只能是单层文件名，路径穿越部分必须被丢弃。"""
+        shims = "prefix/1"
+        self.manager.storage.client.generate_presigned_url = MagicMock(return_value="test_result_url")
+
+        test_result = self.manager.generate_temporary_url(bk_biz_id=1, name="../../etc/passwd", shims=shims)
+
+        self.assertTrue(test_result["result"])
+        self.assertEqual(test_result["data"]["file_path"], f"{shims}/uniq_id/passwd")
+
+    def test_generate_temporary_url__rejects_parent_dir_name(self):
+        with self.assertRaisesRegex(ValueError, "非法的文件名"):
+            self.manager.generate_temporary_url(bk_biz_id=1, name="..", shims="prefix/1")
+
+    def test_save__rejects_empty_name(self):
+        with self.assertRaisesRegex(ValueError, "非法的文件名"):
+            self.manager.save(name="", content="file_content", shims="shims")
+
+    def test_save__sanitizes_windows_separator_name(self):
+        self.manager.save(name="..\\..\\evil.py", content="file_content", shims="shims")
+
+        self.manager.storage.save.assert_called_once_with(os.path.join("", "shims", "uniq_id", "evil.py"), "file_content")
+
     def test_push_files_to_ips__success(self):
         bk_biz_id = 1
         bk_job_file_source = MagicMock()
