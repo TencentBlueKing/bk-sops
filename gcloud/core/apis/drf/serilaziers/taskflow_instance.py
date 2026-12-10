@@ -25,6 +25,7 @@ from gcloud.core.apis.drf.serilaziers import ProjectSerializer
 from gcloud.core.apis.drf.serilaziers.taskflow import TaskSerializer
 from gcloud.core.models import Project
 from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from pipeline_web.parser.validator import validate_web_pipeline_tree
 
@@ -195,7 +196,26 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
             validate_web_pipeline_tree(value)
         except PipelineException as e:
             raise serializers.ValidationError(str(e))
+        self._validate_executor_proxy(value)
         return value
+
+    def _validate_executor_proxy(self, pipeline_tree):
+        """节点执行代理人只能是空、当前用户或流程模板中已保存的原值。"""
+        request = self.context.get("request")
+        username = getattr(getattr(request, "user", None), "username", "")
+        template_source = self.initial_data.get("template_source")
+        model_cls = TaskTemplate if template_source == "project" else CommonTemplate
+        tenant_id = getattr(getattr(request, "user", None), "tenant_id", "")
+        filters = {"id": self.initial_data.get("template"), "is_deleted": False}
+        filters["project__tenant_id" if template_source == "project" else "tenant_id"] = tenant_id
+        try:
+            template_pipeline_tree = model_cls.objects.get(**filters).pipeline_tree
+        except model_cls.DoesNotExist:
+            template_pipeline_tree = None
+        try:
+            validate_executor_proxy(pipeline_tree, username, template_pipeline_tree)
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
 
     def validate(self, attrs):
         template_source = attrs.get("template_source")

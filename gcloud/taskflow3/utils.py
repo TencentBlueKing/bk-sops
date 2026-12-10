@@ -173,3 +173,39 @@ def parse_node_timeout_configs(pipeline_tree: dict) -> list:
                 continue
             configs.append({"action": action, "node_id": act_id, "timeout": timeout_seconds})
     return {"result": True, "data": configs, "message": ""}
+
+
+def _iter_pipeline_activities(pipeline_tree):
+    """深度遍历流程树中的节点，包含子流程内部的节点。"""
+    for activity in (pipeline_tree or {}).get("activities", {}).values():
+        yield activity
+        subprocess_tree = activity.get("pipeline")
+        if isinstance(subprocess_tree, dict):
+            yield from _iter_pipeline_activities(subprocess_tree)
+
+
+def collect_executor_proxies(pipeline_tree):
+    """收集流程树中每个节点的执行代理人，key 为节点 ID。"""
+    return {
+        activity.get("id"): activity.get("executor_proxy") or ""
+        for activity in _iter_pipeline_activities(pipeline_tree)
+    }
+
+
+def validate_executor_proxy(pipeline_tree, username, template_pipeline_tree=None):
+    """校验节点执行代理人只能是空、当前用户或流程模板中已保存的原值。
+
+    :raises ValueError: 存在不合法的执行代理人
+    """
+    template_proxies = collect_executor_proxies(template_pipeline_tree) if template_pipeline_tree else {}
+    for activity in _iter_pipeline_activities(pipeline_tree):
+        proxy = activity.get("executor_proxy") or ""
+        if not proxy or proxy == username:
+            continue
+        if proxy == template_proxies.get(activity.get("id")):
+            continue
+        raise ValueError(
+            "节点[{}]的执行代理人({})不合法，只能是本人或流程模板中的原值".format(
+                activity.get("name") or activity.get("id"), proxy
+            )
+        )
