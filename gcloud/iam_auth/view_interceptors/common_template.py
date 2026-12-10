@@ -57,6 +57,12 @@ class ExportInterceptor(ViewInterceptor):
         action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
         resources_list = res_factory.resources_list_for_common_flows(template_id_list, tenant_id)
 
+        # Fail-Closed：待鉴权的公共流程必须全部解析成功，否则说明存在异租户或不存在的流程 ID
+        if {str(template_id) for template_id in template_id_list} - {
+            str(resources[0].id) for resources in resources_list
+        }:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
         if not resources_list:
             return
 

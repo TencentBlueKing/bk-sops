@@ -27,7 +27,9 @@ class TemplateImporter:
     def __init__(self, template_model_cls):
         self.template_model_cls = template_model_cls
 
-    def import_template(self, operator: str, template_data: list, project_id: str, bk_biz_id: int = None) -> dict:
+    def import_template(
+        self, operator: str, template_data: list, project_id: str, bk_biz_id: int = None, tenant_id: str = None
+    ) -> dict:
         """
         以 operator 的身份来导入若干个模板
 
@@ -58,6 +60,13 @@ class TemplateImporter:
         pipeline_version_map = {}
         source_info_map = {}
         common_child_templates = {}
+
+        # 覆盖/引用已存在模板时必须校验归属，避免通过构造模板 ID 跨租户、跨项目改写
+        template_filters = {"tenant_id": tenant_id} if tenant_id else {}
+        common_template_filters = dict(template_filters)
+        if self.template_model_cls is apps.get_model("tasktmpl3", "TaskTemplate"):
+            template_filters["project_id"] = project_id
+
         with (transaction.atomic()):
             for td in template_data:
                 override_template_id = td["override_template_id"]
@@ -92,9 +101,9 @@ class TemplateImporter:
                             if not result["result"]:
                                 raise Exception(f"流程导入失败，{result['message']}")
                             # 引用公共子流程时，template 取自 CommonTemplate，避免后续访问 template 时未定义
-                            template = CommonTemplate.objects.get(id=template_id)
+                            template = CommonTemplate.objects.get(id=template_id, **common_template_filters)
                         else:
-                            template = self.template_model_cls.objects.get(id=template_id)
+                            template = self.template_model_cls.objects.get(id=template_id, **template_filters)
                     except (self.template_model_cls.DoesNotExist, CommonTemplate.DoesNotExist) as e:
                         message = _(
                             f"流程导入失败: 文件解析异常, [ID: {template_id}]的流程不存在. 请修复后重试或联系管理员处理. "
