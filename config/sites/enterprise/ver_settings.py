@@ -19,7 +19,8 @@ REMOTE_API_URL = "%s/console/static/bk_api/api.js" % env.BK_PAAS_HOST
 
 ESB_SDK_NAME = "packages.blueking.component"
 
-CALLBACK_KEY = b"5w15CAhkRsjp5SF2Jk_ypzi4jVgsDtzSro1-7Gnl2hQ="
+# 回调密钥禁止硬编码，必须由部署方通过环境变量 BKAPP_CALLBACK_KEY 注入
+CALLBACK_KEY = None
 DEFAULT_RSA_PRIV_KEY = """
 -----BEGIN RSA PRIVATE KEY-----
 MIICXQIBAAKBgQCr5dIZVAp6ia+tLVlDKPUZP4RD7sH+Rbc9eHIy46OoBQeLgRhp
