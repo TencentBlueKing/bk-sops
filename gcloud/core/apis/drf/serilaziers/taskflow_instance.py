@@ -214,8 +214,12 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
         template = getattr(self, "_validated_template", None)
         if template is None:
             raise serializers.ValidationError("流程模板不存在，无法创建任务")
+        if not getattr(template, "pipeline_template_id", None):
+            raise serializers.ValidationError("流程模板没有可用的执行树")
 
         template_tree = deepcopy(template.get_pipeline_tree_by_version())
+        if not isinstance(template_tree, dict) or not template_tree.get(PE.activities):
+            raise serializers.ValidationError("流程模板没有可用的执行树")
         template_activity_ids = set(template_tree[PE.activities])
         submitted_activity_ids = set(submitted_tree.get(PE.activities) or {})
         unexpected_ids = submitted_activity_ids - template_activity_ids

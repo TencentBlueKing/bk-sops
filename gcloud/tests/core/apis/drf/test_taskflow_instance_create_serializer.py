@@ -48,6 +48,7 @@ class CreateTaskFlowInstancePipelineTreeRebuildTestCase(SimpleTestCase):
     def _serializer(self, template_tree):
         serializer = CreateTaskFlowInstanceSerializer()
         serializer._validated_template = SimpleNamespace(
+            pipeline_template_id=1,
             get_pipeline_tree_by_version=Mock(return_value=template_tree),
         )
         return serializer
