@@ -20,7 +20,7 @@ from django.utils.translation import gettext_lazy as _
 from files.factory import BartenderFactory, ManagerFactory
 from files.models import UploadTicket
 from gcloud.conf import settings
-from gcloud.core.models import EnvironmentVariables
+from gcloud.core.models import EnvironmentVariables, Project
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
@@ -97,8 +97,21 @@ def get_repo_temporary_upload_url(request):
     name = request.GET.get("name")
     shims = request.GET.get("shims", "frontend_upload")
 
-    if not str(bk_biz_id) or not str(name):
+    # 业务 ID 与文件名都必须真实提供，且业务必须属于当前租户
+    try:
+        bk_biz_id = int(bk_biz_id)
+    except (TypeError, ValueError):
+        message = _("文件上传失败: 业务ID不合法. 请重试, 如持续失败可联系管理员处理.  | get_repo_temporary_upload_url")
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message})
+
+    if not name or not isinstance(name, str):
         message = _("文件上传失败: 业务ID和业务名称都应该提供.请重试, 如持续失败可联系管理员处理.  | get_repo_temporary_upload_url")
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message})
+
+    if not Project.objects.filter(bk_biz_id=bk_biz_id, tenant_id=request.user.tenant_id).exists():
+        message = _("文件上传失败: 业务不存在或无权访问.  | get_repo_temporary_upload_url")
         logger.error(message)
         return JsonResponse({"result": False, "message": message})
 
@@ -106,7 +119,12 @@ def get_repo_temporary_upload_url(request):
     if not ok:
         return JsonResponse({"result": False, "message": data})
     file_manager = data
-    return JsonResponse(file_manager.generate_temporary_url(bk_biz_id=bk_biz_id, name=name, shims=shims))
+    try:
+        result = file_manager.generate_temporary_url(bk_biz_id=bk_biz_id, name=name, shims=shims)
+    except ValueError as e:
+        logger.error("[get_repo_temporary_upload_url] invalid name: %s", e)
+        return JsonResponse({"result": False, "message": str(e)})
+    return JsonResponse(result)
 
 
 file_upload_urlpatterns = [

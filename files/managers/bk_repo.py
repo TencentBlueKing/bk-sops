@@ -44,10 +44,18 @@ class BKRepoManager(Manager):
         return uuid.uuid3(uuid.uuid1(), uuid.uuid4().hex).hex
 
     def _get_file_path(self, bk_biz_id, name, uid, shims, with_storage_path=False):
-        path_args = [str(bk_biz_id), uid, name] if not shims else [str(bk_biz_id), shims, uid, name]
+        # 客户端传入的 name 只能作为单层文件名，禁止通过路径分隔符或 .. 逃逸出预期前缀
+        safe_name = os.path.basename(str(name).replace("\\", "/")).strip()
+        if not safe_name or safe_name in {".", ".."}:
+            raise ValueError("非法的文件名: {}".format(name))
+
+        path_args = [str(bk_biz_id), uid, safe_name] if not shims else [str(bk_biz_id), shims, uid, safe_name]
         if with_storage_path:
             path_args = [self.storage.client.project, self.storage.client.bucket] + path_args
-        return os.path.join(*path_args)
+        file_path = os.path.join(*path_args)
+        if os.path.normpath(file_path) != file_path or ".." in file_path.split(os.sep):
+            raise ValueError("非法的文件路径: {}".format(name))
+        return file_path
 
     def generate_temporary_url(self, bk_biz_id, name, shims=None):
         # 获取临时上传链接
