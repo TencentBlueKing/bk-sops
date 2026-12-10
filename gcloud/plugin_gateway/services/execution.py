@@ -47,7 +47,7 @@ class PluginGatewayExecutionService:
         if not settings.PLUGIN_GATEWAY_ENABLE:
             raise PluginGatewayDisabledError("plugin gateway is disabled")
 
-        source_config = cls._get_source_config(payload["source_key"])
+        source_config = cls._get_source_config(payload["source_key"], caller_app_code=caller_app_code)
         cls._validate_do_not_open_plugin(source_config, payload["plugin_id"])
         plugin_reference = cls._get_plugin_reference(payload["plugin_id"], payload["plugin_version"])
         PluginGatewayContextService.validate_callback_domain(source_config, payload["callback_url"])
@@ -59,6 +59,9 @@ class PluginGatewayExecutionService:
                 "context": payload.get("context", {}),
                 "project_id": payload.get("project_id"),
                 "operator": payload.get("operator"),
+                # 租户必须随建单请求落库：调度阶段业务 ID 解析依赖它做同租户约束，
+                # 丢失后 biz scope 会退化为跨租户可解析。
+                "tenant_id": payload.get("tenant_id"),
                 "plugin_source": plugin_reference["plugin_source"],
                 "plugin_code": plugin_reference["plugin_code"],
             },
@@ -150,8 +153,16 @@ class PluginGatewayExecutionService:
         return uuid4().hex
 
     @staticmethod
-    def _get_source_config(source_key):
-        return PluginGatewaySourceConfig.objects.get(source_key=source_key, is_enabled=True)
+    def _get_source_config(source_key, caller_app_code=None):
+        source_config = PluginGatewaySourceConfig.objects.get(source_key=source_key, is_enabled=True)
+        # 来源必须与调用应用绑定，禁止任意应用切换 source_key 绕过按来源配置的策略。
+        # Fail-Closed：未配置允许应用或调用应用不在名单内一律拒绝。
+        allowed_app_codes = source_config.allowed_app_codes or []
+        if not caller_app_code or caller_app_code not in allowed_app_codes:
+            raise PermissionError(
+                "app({}) is not allowed to use plugin gateway source({})".format(caller_app_code, source_key)
+            )
+        return source_config
 
     @staticmethod
     def _validate_do_not_open_plugin(source_config, plugin_id):

@@ -20,6 +20,7 @@ class PluginGatewayExecutionServiceTestCase(TestCase):
             display_name="BKFlow",
             default_project_id=2001,
             callback_domain_allow_list=["bkflow.example.com"],
+            allowed_app_codes=["bkflow-app", "job-app"],
             is_enabled=True,
         )
         self.payload = {

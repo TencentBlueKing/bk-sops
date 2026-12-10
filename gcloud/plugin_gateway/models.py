@@ -21,6 +21,8 @@ class PluginGatewaySourceConfig(models.Model):
     callback_domain_allow_list = models.JSONField(default=list)
     scope_project_map = models.JSONField(default=dict, blank=True)
     do_not_open_list = models.JSONField(default=list, blank=True)
+    # 允许使用该来源的应用编码；为空表示未绑定任何应用（默认拒绝），需管理员显式配置
+    allowed_app_codes = models.JSONField(default=list, blank=True)
     execution_timeout_seconds = models.IntegerField(default=7200)
     is_enabled = models.BooleanField(default=True)
     create_time = models.DateTimeField(auto_now_add=True)
