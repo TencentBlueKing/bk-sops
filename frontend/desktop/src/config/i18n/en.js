@@ -1321,6 +1321,8 @@ const en = {
     '已有业务，但尚未获取资源': "Have business, but haven't acquired resources",
     '前往权限中心申请相关的业务权限': 'Go to the bk-iam apply for related business',
     '申请业务权限': 'Apply For Business',
+    '浏览器拦截了权限申请窗口，请允许弹窗后重试': 'The browser blocked the permission request window. Allow pop-ups and try again.',
+    '获取权限申请链接失败': 'Unable to get the permission request link',
     '新接入业务': 'New access business',
     '还没有接入新的业务': "Haven't access the new business",
     '需要前往配置平台新建业务': 'Need to go to CMDB to creat new business',
