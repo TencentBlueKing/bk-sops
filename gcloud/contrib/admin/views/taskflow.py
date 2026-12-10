@@ -35,6 +35,14 @@ from gcloud.utils.handlers import handle_plain_log
 SERIALIZE_DATE_FORMAT = "%Y-%m-%d %H:%M:%S %Z"
 
 
+def get_admin_taskflow(request, task_id):
+    """管理端按任务 ID 读取任务，非超管只能读取本租户任务。"""
+    filters = {"id": task_id}
+    if not getattr(request.user, "is_superuser", False):
+        filters["project__tenant_id"] = getattr(request.user, "tenant_id", "")
+    return TaskFlowInstance.objects.get(**filters)
+
+
 def format_variables_value(var_value):
     if isinstance(var_value, TaskContext):
         return var_value.__dict__
@@ -113,7 +121,7 @@ def get_taskflow_v1_detail(request):
     task_id = request.GET.get("task_id")
 
     try:
-        taskflow = TaskFlowInstance.objects.get(id=task_id)
+        taskflow = get_admin_taskflow(request, task_id)
     except TaskFlowInstance.DoesNotExist:
         return {"result": False, "message": f"task {task_id} not exist"}
 
@@ -157,7 +165,7 @@ def get_taskflow_v1_node_detail(request):
         "ex_data": "",
     }
 
-    taskflow = TaskFlowInstance.objects.get(id=task_id)
+    taskflow = get_admin_taskflow(request, task_id)
 
     if taskflow.engine_ver != EngineConfig.ENGINE_VER_V1:
         return JsonResponse(
@@ -274,7 +282,7 @@ def upsert_taskflow_v2_context(request):
     context = data.get("context")
     task_id = data.get("task_id")
 
-    taskflow = TaskFlowInstance.objects.get(id=task_id)
+    taskflow = get_admin_taskflow(request, task_id)
     runtime = BambooDjangoRuntime()
     context_values = {
         key: ContextValue(key=key, type=ContextValueType.PLAIN, value=value) for key, value in context.items()
