@@ -13,8 +13,10 @@ specific language governing permissions and limitations under the License.
 
 import json
 import typing
+from copy import deepcopy
 
 from django.utils import timezone
+from pipeline.core.constants import PE
 from pipeline.exceptions import PipelineException
 from rest_framework import serializers
 
@@ -28,6 +30,7 @@ from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from pipeline_web.parser.validator import validate_web_pipeline_tree
+from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
 
 class TaskFlowInstanceSerializer(TaskSerializer):
@@ -178,6 +181,8 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
             template = model_cls.objects.get(**filters)
         except model_cls.DoesNotExist:
             raise serializers.ValidationError(f"id={value}的模板不存在")
+        # 供 validate_pipeline_tree 以模板为基准重建执行树
+        self._validated_template = template
         return template
 
     def validate_create_method(self, value):
@@ -192,12 +197,53 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
 
     def validate_pipeline_tree(self, value):
         try:
-            value = json.loads(value)
-            validate_web_pipeline_tree(value)
+            submitted_tree = json.loads(value)
+            validate_web_pipeline_tree(submitted_tree)
         except PipelineException as e:
             raise serializers.ValidationError(str(e))
-        self._validate_executor_proxy(value)
-        return value
+        pipeline_tree = self._rebuild_pipeline_tree_from_template(submitted_tree)
+        self._validate_executor_proxy(pipeline_tree)
+        return pipeline_tree
+
+    def _rebuild_pipeline_tree_from_template(self, submitted_tree):
+        """以模板树为基准重建任务执行树，客户端提交的树只用于取常量值与勾选的节点。
+
+        直接落库客户端树会让调用方保留模板绑定关系、却把结构与插件换成任意内容执行
+        （SOPS-07），因此节点、连线、插件及其参数一律取自服务端模板。
+        """
+        template = getattr(self, "_validated_template", None)
+        if template is None:
+            raise serializers.ValidationError("流程模板不存在，无法创建任务")
+
+        template_tree = deepcopy(template.get_pipeline_tree_by_version())
+        template_activity_ids = set(template_tree[PE.activities])
+        submitted_activity_ids = set(submitted_tree.get(PE.activities) or {})
+        unexpected_ids = submitted_activity_ids - template_activity_ids
+        if unexpected_ids:
+            raise serializers.ValidationError(f"任务流程树包含模板中不存在的节点: {','.join(sorted(unexpected_ids))}")
+
+        exclude_task_nodes_id = []
+        for activity_id in template_activity_ids - submitted_activity_ids:
+            if not template_tree[PE.activities][activity_id].get("optional"):
+                raise serializers.ValidationError(f"任务流程树缺少模板中的非可选节点: {activity_id}")
+            exclude_task_nodes_id.append(activity_id)
+
+        try:
+            PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(template_tree, exclude_task_nodes_id)
+        except Exception as e:
+            # 预览器对不合法树只抛裸 Exception，这里统一转成参数错误而不是 500
+            raise serializers.ValidationError(f"任务流程树不合法: {e}")
+
+        self._apply_submitted_constant_values(template_tree, submitted_tree)
+        return template_tree
+
+    @staticmethod
+    def _apply_submitted_constant_values(template_tree, submitted_tree):
+        submitted_constants = submitted_tree.get(PE.constants) or {}
+        for key, constant in template_tree[PE.constants].items():
+            submitted_constant = submitted_constants.get(key)
+            if isinstance(submitted_constant, dict) and "value" in submitted_constant:
+                constant["value"] = submitted_constant["value"]
 
     def _validate_executor_proxy(self, pipeline_tree):
         """节点执行代理人只能是空、当前用户或流程模板中已保存的原值。"""
