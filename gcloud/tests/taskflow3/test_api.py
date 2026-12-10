@@ -258,9 +258,14 @@ class APITest(TestCase):
             self.assertIsNone(result["data"]["last_execution_id"])
 
     @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplateViewInterceptor.process")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
     @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.select_related")
     @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
-    def test_last_execution_constants__success(self, mock_filter, mock_select_related):
+    def test_last_execution_constants__success(
+        self, mock_filter, mock_select_related, mock_project_filter, mock_interceptor_process
+    ):
+        mock_project_filter.return_value.exists.return_value = True
         mock_pipeline_instance = MagicMock()
         mock_pipeline_instance.execution_data = {
             "constants": {
@@ -295,6 +300,7 @@ class APITest(TestCase):
 
         request = MockJsonBodyRequest("GET", {})
         request.GET = {"template_id": "1", "template_source": "project"}
+        request.user.tenant_id = "default"
         result = api.last_execution_constants(request, TEST_PROJECT_ID)
 
         self.assertTrue(result["result"])
@@ -311,17 +317,48 @@ class APITest(TestCase):
         self.assert_last_execution_boolean_filters(mock_filter)
         mock_select_related.assert_called_once_with("pipeline_instance")
         mock_select_related.return_value.get.assert_called_once_with(id=123)
+        # 取数前必须先判定项目租户归属并做流程查看鉴权，查询本身也带租户条件
+        mock_project_filter.assert_called_once_with(id=TEST_PROJECT_ID, tenant_id="default")
+        mock_interceptor_process.assert_called_once()
+        self.assertEqual(mock_filter.call_args[1]["project__tenant_id"], "default")
 
     @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplateViewInterceptor.process")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
     @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
-    def test_last_execution_constants__no_history(self, mock_filter):
+    def test_last_execution_constants__no_history(self, mock_filter, mock_project_filter, mock_interceptor_process):
+        mock_project_filter.return_value.exists.return_value = True
         mock_filter.return_value.aggregate.return_value = {"max_id": None}
 
         request = MockJsonBodyRequest("GET", {})
         request.GET = {"template_id": "1", "template_source": "project"}
+        request.user.tenant_id = "default"
         result = api.last_execution_constants(request, TEST_PROJECT_ID)
 
         self.assertFalse(result["result"])
+        # 走到了历史记录查询分支，而不是被前置的归属校验挡下
+        mock_filter.return_value.aggregate.assert_called_once()
+        mock_interceptor_process.assert_called_once()
+
+    @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplateViewInterceptor.process")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
+    def test_last_execution_constants__project_not_in_tenant(
+        self, mock_filter, mock_project_filter, mock_interceptor_process
+    ):
+        mock_project_filter.return_value.exists.return_value = False
+
+        request = MockJsonBodyRequest("GET", {})
+        request.GET = {"template_id": "1", "template_source": "project"}
+        request.user.tenant_id = "default"
+        result = api.last_execution_constants(request, TEST_PROJECT_ID)
+
+        self.assertFalse(result["result"])
+        self.assertEqual(result["code"], err_code.CONTENT_NOT_EXIST.code)
+        mock_project_filter.assert_called_once_with(id=TEST_PROJECT_ID, tenant_id="default")
+        mock_interceptor_process.assert_not_called()
+        mock_filter.assert_not_called()
 
     @mock.patch("gcloud.tasktmpl3.apis.django.api.JsonResponse", MockJsonResponse())
     @mock.patch("gcloud.tasktmpl3.apis.django.api.layout_pipeline_tree")
