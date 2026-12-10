@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 from django.test import TestCase
 
+from gcloud.common_template.models import CommonTemplate
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.domains.importer import TemplateImporter
 
@@ -42,6 +43,22 @@ class TemplateImporterTenantScopeTestCase(TestCase):
             operator="tester",
             template_data=self._import_data(self.CROSS_TENANT_TEMPLATE_ID),
             project_id=1,
+            tenant_id="tenant-a",
+        )
+
+        self.assertTrue(result["result"])
+        self.assertEqual(len(result["data"]), 1)
+        self.assertFalse(result["data"][0]["result"])
+        self.assertIn("流程不存在", str(result["data"][0]["message"]))
+
+    def test_override_missing_common_template_is_rejected(self):
+        """公共流程的租户字段在模板自身，覆盖查询必须按 tenant_id 过滤且不能报错。"""
+        importer = TemplateImporter(CommonTemplate)
+
+        result = importer.import_template(
+            operator="tester",
+            template_data=self._import_data(self.CROSS_TENANT_TEMPLATE_ID),
+            project_id=None,
             tenant_id="tenant-a",
         )
 

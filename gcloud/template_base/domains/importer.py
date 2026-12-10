@@ -61,11 +61,16 @@ class TemplateImporter:
         source_info_map = {}
         common_child_templates = {}
 
-        # 覆盖/引用已存在模板时必须校验归属，避免通过构造模板 ID 跨租户、跨项目改写
-        template_filters = {"tenant_id": tenant_id} if tenant_id else {}
-        common_template_filters = dict(template_filters)
+        # 覆盖/引用已存在模板时必须校验归属，避免通过构造模板 ID 跨租户、跨项目改写。
+        # 租户字段位置不同：CommonTemplate 自带 tenant_id，TaskTemplate 只能经 project 关联，
+        # 两者不能共用同一份 filters，否则项目流程会因 tenant_id 不是字段而报 FieldError。
+        common_template_filters = {"tenant_id": tenant_id} if tenant_id else {}
         if self.template_model_cls is apps.get_model("tasktmpl3", "TaskTemplate"):
-            template_filters["project_id"] = project_id
+            template_filters = {"project_id": project_id}
+            if tenant_id:
+                template_filters["project__tenant_id"] = tenant_id
+        else:
+            template_filters = dict(common_template_filters)
 
         with (transaction.atomic()):
             for td in template_data:
