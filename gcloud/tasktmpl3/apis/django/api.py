@@ -440,6 +440,26 @@ def generate_process_with_agent(request):
             {"result": False, "message": "prompt is required", "code": err_code.REQUEST_PARAM_INVALID.code}
         )
 
+    # 业务 ID 只能取自已鉴权的项目，忽略请求体里的 bk_biz_id，
+    # 否则可以把节点生成到其他业务下(SOPS-17)。
+    if not project_id:
+        return JsonResponse(
+            {"result": False, "message": "project_id is required", "code": err_code.REQUEST_PARAM_INVALID.code}
+        )
+    project = Project.objects.filter(id=project_id, tenant_id=request.user.tenant_id).only("id", "bk_biz_id").first()
+    if project is None:
+        return JsonResponse(
+            {"result": False, "message": "project not found", "code": err_code.REQUEST_FORBIDDEN_INVALID.code}
+        )
+    if bk_biz_id is not None and str(bk_biz_id) != str(project.bk_biz_id):
+        logger.warning(
+            "generate_process_with_agent: ignore bk_biz_id %s from request, use project %s biz %s",
+            bk_biz_id,
+            project.id,
+            project.bk_biz_id,
+        )
+    bk_biz_id = project.bk_biz_id
+
     # 功能开关：通过 ProjectConfig 的 custom_display_configs 控制是否开启 AI 生成流程
     agent_enabled = False
     if project_id:

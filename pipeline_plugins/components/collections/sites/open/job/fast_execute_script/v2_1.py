@@ -42,6 +42,7 @@ from gcloud.constants import JobBizScopeType
 from gcloud.exceptions import ApiRequestError
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
+from pipeline_plugins.base.utils import get_task_biz_cc_id
 from pipeline_plugins.components.collections.sites.open.job import GetJobTargetServerMixin, JobService
 from pipeline_plugins.components.utils import get_job_instance_url, get_node_callback_url
 from pipeline_plugins.components.utils.sites.open.utils import get_job_task_name
@@ -179,12 +180,15 @@ class JobFastExecuteScriptService(JobService, GetJobHistoryResultMixin, GetJobTa
     def get_tagged_ip_dict(self, data, parent_data, job_instance_id):
         executor = parent_data.get_one_of_inputs("executor")
         client = get_client_by_username(executor, stage=settings.BK_APIGW_STAGE_NAME)
+        biz_cc_id, biz_error = get_task_biz_cc_id(data, parent_data)
+        if biz_error:
+            return False, biz_error
         result, tagged_ip_dict = get_job_tagged_ip_dict_complex(
             parent_data.get_one_of_inputs("tenant_id"),
             client,
             self.logger,
             job_instance_id,
-            data.get_one_of_inputs("biz_cc_id", parent_data.inputs.biz_cc_id),
+            biz_cc_id,
             job_scope_type=self.biz_scope_type,
         )
         return result, tagged_ip_dict
@@ -203,7 +207,10 @@ class JobFastExecuteScriptService(JobService, GetJobHistoryResultMixin, GetJobTa
         if parent_data.get_one_of_inputs("language"):
             setattr(client, "language", parent_data.get_one_of_inputs("language"))
             translation.activate(parent_data.get_one_of_inputs("language"))
-        biz_cc_id = data.get_one_of_inputs("biz_cc_id", parent_data.inputs.biz_cc_id)
+        biz_cc_id, biz_error = get_task_biz_cc_id(data, parent_data)
+        if biz_error:
+            data.outputs.ex_data = biz_error
+            return False
         script_source = data.get_one_of_inputs("job_script_source")
         ip_info = data.get_one_of_inputs("job_ip_list")
         job_rolling_config = data.get_one_of_inputs("job_rolling_config", {})
