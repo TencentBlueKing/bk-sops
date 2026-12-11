@@ -19,7 +19,7 @@
     import installResizeTriggerFix from '@/utils/resizeTriggerFix.js'
     /**
      * 用小鲸的消息组件只读展示 AG-UI 事件（思考过程、正文）
-     * events：本轮 AG-UI 事件数组。追加事件时增量渲染；换成新数组（如重新回放）时清空重画；每次渲染完成后触发 update
+     * events：本轮 AG-UI 事件数组。追加事件时增量渲染；换成新数组（如重新回放）时清空重画；内容尺寸变化后触发 update
      * 小鲸组件是 Vue3，按需加载，只在第一次使用时下载
      */
     export default {
@@ -28,6 +28,10 @@
             events: {
                 type: Array,
                 default: () => []
+            },
+            reasoningOnly: {
+                type: Boolean,
+                default: false
             }
         },
         watch: {
@@ -36,13 +40,23 @@
         mounted () {
             // 小鲸组件流式时频繁滚动，容易触发 bk-magic-vue 残留的 scroll 监听报错
             this.removeResizeTriggerFix = installResizeTriggerFix(this.$el.parentElement)
+            // Markdown 内容可能在渲染 tick 之后才改变高度，按实际尺寸变化通知外层。
+            if (typeof ResizeObserver !== 'undefined') {
+                this.contentObserver = new ResizeObserver(() => this.$emit('update'))
+                this.contentObserver.observe(this.$refs.mount)
+            }
             import(/* webpackChunkName: "agent-messages" */ './mount.js').then(({ default: mountAgentMessages }) => {
                 if (this._isDestroyed) return
                 this.view = mountAgentMessages(this.$refs.mount)
                 this.sync()
+            }).catch(error => {
+                if (this._isDestroyed) return
+                console.warn('Unable to load agent messages', error)
+                this.$emit('unavailable')
             })
         },
         beforeDestroy () {
+            if (this.contentObserver) this.contentObserver.disconnect()
             if (this.view) {
                 this.view.destroy()
                 this.view = null
@@ -58,9 +72,14 @@
                     this.renderedEvents = events
                     this.renderedCount = 0
                 }
-                events.slice(this.renderedCount).forEach(event => view.push(event))
+                events.slice(this.renderedCount).forEach(event => {
+                    if (!this.reasoningOnly || event.type?.startsWith('THINKING_')
+                        || event.type === 'MESSAGES_SNAPSHOT' || event.type === 'RUN_FINISHED') {
+                        view.push(event)
+                    }
+                })
                 this.renderedCount = events.length
-                view.rendered().then(() => this.$emit('update'))
+                if (!this.contentObserver) view.rendered().then(() => this.$emit('update'))
             }
         }
     }
