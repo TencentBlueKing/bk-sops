@@ -20,7 +20,8 @@ from rest_framework.views import APIView
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
-from gcloud.taskflow3.domains.node_log import NodeLogDataSourceFactory
+from gcloud.taskflow3.domains.node_log import NodeLogDataSourceFactory, validate_node_log_params
+from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.utils.handlers import handle_plain_log
 
 
@@ -59,6 +60,21 @@ class EngineV2NodeLogView(APIView):
     )
     @action(methods=["GET"], detail=True)
     def get(self, request, project_id, task_id, node_id, version):
+        error_message = validate_node_log_params(node_id, version)
+        if error_message:
+            return Response({"result": False, "message": error_message, "data": None}, status=400)
+
+        # 权限校验的是 task_id，日志却是按 node_id 取的，这里必须把两者绑定到同一个任务，
+        # 否则只要拥有任一任务 TASK_VIEW 就能读走其他任务的节点日志(SOPS-13)。
+        task = TaskFlowInstance.objects.filter(
+            id=task_id,
+            project_id=project_id,
+            project__tenant_id=request.user.tenant_id,
+            is_deleted=False,
+        ).first()
+        if task is None or not task.has_node(node_id):
+            return Response({"result": False, "message": "node not found in task", "data": None}, status=404)
+
         page = request.query_params.get("page", self.DEFAULT_PAGE)
         page_size = request.query_params.get("page_size", self.DEFAULT_PAGE_SIZE)
         data_source = NodeLogDataSourceFactory(settings.NODE_LOG_DATA_SOURCE).data_source

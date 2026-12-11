@@ -12,6 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 import json
 import logging
+import re
+import uuid
 from abc import ABCMeta, abstractmethod
 from urllib.parse import urlencode
 
@@ -20,6 +22,24 @@ from django.conf import settings
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 logger = logging.getLogger("root")
+
+# 版本号会拼进日志检索语句，只允许不会改变检索语义的字符
+NODE_LOG_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def validate_node_log_params(node_id, version_id):
+    """校验节点日志查询参数，避免外部输入被拼进日志检索语句造成 Lucene 语法注入。
+
+    Returns:
+        参数非法时返回错误信息，合法时返回 None。
+    """
+    try:
+        uuid.UUID(str(node_id))
+    except (TypeError, ValueError, AttributeError):
+        return "node_id must be a uuid"
+    if not NODE_LOG_VERSION_PATTERN.match(str(version_id or "")):
+        return "version is invalid"
+    return None
 
 
 class BaseNodeLogDataSource(metaclass=ABCMeta):
@@ -43,6 +63,11 @@ class PaaS3NodeLogDataSource(BaseNodeLogDataSource):
             self.headers["Authorization"] = f"Bearer {settings.PAASV3_APIGW_API_TOKEN}"
 
     def fetch_node_logs(self, node_id, version_id, *args, **kwargs):
+        error_message = validate_node_log_params(node_id, version_id)
+        if error_message:
+            logger.warning("[PaaS3NodeLogDataSource] reject invalid node log params: %s", error_message)
+            return {"result": False, "data": None, "message": error_message}
+
         page, page_size = kwargs.get("page", 1), kwargs.get("page_size", 30)
         url_params = {
             "page": page,
