@@ -244,7 +244,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.8-rc.3"
+STATIC_VERSION = "3.35.8-rc.4"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 # apigw-manager 会按 PEP 440 转换预发布后缀，网关资源版本按 SemVer 校验。
 apigw_base_version, _, apigw_prerelease = STATIC_VERSION.partition("-")
