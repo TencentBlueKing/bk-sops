@@ -17,6 +17,8 @@ from rest_framework import serializers
 from webhook.config import webhook_settings
 from webhook.models import Event
 
+from gcloud.utils.validate import validate_outbound_url
+
 
 class IncludeProjectSerializer(serializers.Serializer):
     include_executor_proxy = serializers.BooleanField(required=False, help_text="项目代理信息", default=False)
@@ -54,6 +56,15 @@ class WebhookSerializer(serializers.Serializer):
     extra_info = serializers.JSONField(help_text="额外扩展信息", required=False)
     events = serializers.ListField(child=serializers.CharField(), help_text="webhook事件列表", required=False)
     template_ids = serializers.ListField(child=serializers.IntegerField(), help_text="模板ID列表", required=True)
+
+    def validate_endpoint(self, endpoint: str):
+        # webhook 由服务端发起请求，地址必须排除内网/保留地址，避免 SSRF
+        if not endpoint:
+            return endpoint
+        valid_url, reason = validate_outbound_url(endpoint)
+        if not valid_url:
+            raise serializers.ValidationError(f"webhook endpoint 不合法: {reason}")
+        return endpoint
 
     def validate_events(self, events: list):
         not_support_events = set(events) - set(Event.objects.all_events() + [webhook_settings.ALL_EVENTS_KEY])

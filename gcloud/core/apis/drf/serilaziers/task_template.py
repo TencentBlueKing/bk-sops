@@ -22,6 +22,7 @@ from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.taskflow3.utils import validate_executor_proxy
+from gcloud.utils.validate import validate_outbound_url
 
 
 class BaseTaskTemplateSerializer(BaseTemplateSerializer):
@@ -153,3 +154,10 @@ class WebhookConfigQuerySerializer(serializers.Serializer):
     endpoint = serializers.URLField(help_text=_("webhook endpoint"), max_length=255, required=True)
     headers = serializers.JSONField(help_text=_("webhook headers"), required=False)
     authorization = serializers.JSONField(help_text=_("webhook authorization"), required=False)
+
+    def validate_endpoint(self, endpoint: str):
+        # 该接口会由服务端真实请求 endpoint，必须排除内网/保留地址，避免 SSRF
+        valid_url, reason = validate_outbound_url(endpoint)
+        if not valid_url:
+            raise serializers.ValidationError(f"webhook endpoint 不合法: {reason}")
+        return endpoint

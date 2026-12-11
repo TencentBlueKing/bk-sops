@@ -19,7 +19,7 @@ from django.http import JsonResponse
 from django.urls import re_path
 from django.utils.translation import gettext_lazy as _
 
-from gcloud.utils.validate import DomainValidator
+from gcloud.utils.validate import DomainValidator, outbound_request_options
 
 logger = logging.getLogger("root")
 
@@ -43,11 +43,17 @@ def variable_select_source_data_proxy(request):
         )
 
     try:
-        response = requests.get(url=url, verify=False, timeout=10)
+        response = requests.get(url=url, timeout=10, **outbound_request_options())
     except Exception as e:
         logger.exception("variable select get data from url[url={url}] raise error: {error}".format(url=url, error=e))
         text = _("请求数据异常: {error}").format(error=e)
         data = [{"text": text, "value": ""}]
+        return JsonResponse(data, safe=False)
+
+    # 不跟随重定向：首跳地址已通过域名校验，跳转目标可能不在允许范围内
+    if response.is_redirect:
+        logger.warning("variable select reject redirect response from url[url={url}]".format(url=url))
+        data = [{"text": _("请求地址返回重定向，已拒绝访问，请直接配置最终地址"), "value": ""}]
         return JsonResponse(data, safe=False)
 
     try:

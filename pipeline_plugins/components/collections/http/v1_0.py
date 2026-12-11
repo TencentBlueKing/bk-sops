@@ -26,7 +26,7 @@ from pipeline.core.flow.io import ArrayItemSchema, IntItemSchema, ObjectItemSche
 from pipeline.utils.boolrule import BoolRule
 from requests import request
 
-from gcloud.utils.validate import DomainValidator
+from gcloud.utils.validate import DomainValidator, outbound_request_options
 from pipeline_plugins.base import BasePluginService
 
 __group_name__ = _("蓝鲸服务(BK)")
@@ -135,11 +135,16 @@ class HttpRequestService(BasePluginService):
         self.logger.info("send {} request to {}".format(method, url))
 
         try:
-            response = request(method=method, url=url, verify=False, **other)
+            response = request(method=method, url=url, **other, **outbound_request_options())
         except Exception as e:
             err = _("请求异常，详细信息: {}")
             self.logger.error(err.format(traceback.format_exc()))
             data.outputs.ex_data = err.format(e)
+            return False
+
+        # 不跟随重定向：首跳地址已通过域名校验，跳转目标可能不在允许范围内
+        if response.is_redirect:
+            data.outputs.ex_data = _("请求地址返回重定向，已拒绝访问，请直接配置最终地址")
             return False
 
         data.outputs.status_code = response.status_code

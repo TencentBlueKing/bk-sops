@@ -182,3 +182,29 @@ class DomainValidator(object):
             return False, allowed_domains
 
         return True, []
+
+
+def validate_outbound_url(url):
+    """校验出站请求地址，阻断指向内网/保留地址的 SSRF。
+
+    与 ``DomainValidator`` 的区别是不要求命中域名白名单：调用方往往是管理员或模板
+    维护者配置的外部回调地址(webhook、群机器人)，这里只保证协议与落点安全。
+
+    Returns:
+        (is_valid, reason)：is_valid 为 False 时 reason 说明拒绝原因。
+    """
+    hostname = get_url_hostname(url)
+    if not hostname:
+        return False, "url must be http(s) and contain a valid host"
+    if not host_resolves_to_safe_ips(hostname):
+        return False, "url host must not resolve to a private or reserved address"
+    return True, ""
+
+
+def outbound_request_options():
+    """出站请求的通用安全选项：禁止跟随重定向，并按配置开启 TLS 校验。
+
+    重定向会让已通过的地址校验失效(首跳合法、跳转目标任意)，因此统一关闭；
+    TLS 校验默认开启，证书不合规的内网地址可通过 HTTP_PLUGIN_VERIFY_SSL=false 放行。
+    """
+    return {"allow_redirects": False, "verify": getattr(settings, "HTTP_PLUGIN_VERIFY_SSL", True)}

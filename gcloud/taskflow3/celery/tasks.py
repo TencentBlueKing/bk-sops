@@ -44,6 +44,7 @@ from gcloud.taskflow3.models import (
     TimeoutNodesRecord,
 )
 from gcloud.utils import crypto
+from gcloud.utils.validate import validate_outbound_url
 
 logger = logging.getLogger("celery")
 
@@ -662,6 +663,14 @@ def ai_wechat_group_notify_request(
     """
     发送AI分析群聊通知请求
     """
+    valid_url, reason = validate_outbound_url(url)
+    if not valid_url:
+        logger.error(
+            f"[ai_analysis_notify_group_chat] reject webhook url, task_id: {task_id}, "
+            f"msg_type: {msg_type}, reason: {reason}"
+        )
+        return
+
     try:
 
         resp = requests.post(
@@ -673,6 +682,7 @@ def ai_wechat_group_notify_request(
                 "at_short_name": True,
             },
             timeout=5,
+            allow_redirects=False,
         )
         if not resp.ok:
             logger.error(
