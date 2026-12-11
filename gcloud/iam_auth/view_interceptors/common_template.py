@@ -45,6 +45,47 @@ class ParentsInterceptor(CommonTemplateViewInterceptor):
     pass
 
 
+class BatchFormInterceptor(ViewInterceptor):
+    """公共流程批量取表单的鉴权。
+
+    历史上该接口误用了项目流程的 ``BatchFormInterceptor``：它按 TaskTemplate 解析资源，
+    公共流程 ID 通常解析不到，于是命中 "if not resources_list: return" 直接放行，
+    任意登录用户即可批量读取全部公共流程的表单与默认参数。这里改用公共流程资源与
+    COMMON_FLOW_VIEW 动作，并在解析不全时拒绝(Fail-Closed)。
+    """
+
+    def process(self, request, *args, **kwargs):
+        tenant_id = request.user.tenant_id
+        template_ids = [template["id"] for template in request.data["templates"]]
+        subject = Subject("user", request.user.username)
+        action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
+        resources_list = res_factory.resources_list_for_common_flows(template_ids, tenant_id)
+
+        # Fail-Closed：存在当前租户下解析不到的 ID（异租户/已删除/不存在）时直接拒绝，
+        # 避免"没有可鉴权资源"被当成放行。
+        if {str(template_id) for template_id in template_ids} - {
+            str(resources[0].id) for resources in resources_list
+        }:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
+        iam = get_iam_client(tenant_id)
+        resources_map = {resources[0].id: resources for resources in resources_list}
+
+        request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
+        result = iam.batch_is_allowed(request, resources_list)
+
+        if not result:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
+        not_allowed_list = []
+        for tid, allow in result.items():
+            if not allow:
+                not_allowed_list.append(resources_map[tid])
+
+        if not_allowed_list:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)
+
+
 class ExportInterceptor(ViewInterceptor):
     def process(self, request, *args, **kwargs):
 

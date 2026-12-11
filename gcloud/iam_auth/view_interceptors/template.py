@@ -71,8 +71,17 @@ class BatchFormInterceptor(ViewInterceptor):
         )
         template_ids = [template_id for template_id in template_ids if str(template_id) not in creator_ids]
         resources_list = res_factory.resources_list_for_flows(template_ids, tenant_id)
-        if not resources_list:
+
+        # 待鉴权的流程全部由本人创建时，IAM 本地已授予全部动作，无需再发起校验
+        if not template_ids:
             return
+
+        # Fail-Closed：存在当前租户下解析不到的 ID（异租户/已删除/不存在）时直接拒绝，
+        # 避免"没有可鉴权资源"被当成放行。
+        if {str(template_id) for template_id in template_ids} - {
+            str(resources[0].id) for resources in resources_list
+        }:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
 
         iam = get_iam_client(tenant_id)
 

@@ -19,13 +19,13 @@ from rest_framework.decorators import api_view
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.common_template import (
+    BatchFormInterceptor,
     CheckBeforeImportInterceptor,
     ExportInterceptor,
     FormInterceptor,
     ImportInterceptor,
     ParentsInterceptor,
 )
-from gcloud.iam_auth.view_interceptors.template import BatchFormInterceptor
 from gcloud.openapi.schema import AnnotationAutoSchema
 from gcloud.template_base.apis.django.api import (
     base_batch_form,
@@ -108,7 +108,7 @@ def batch_form(request):
         ]
     }
     """
-    return base_batch_form(request, CommonTemplate, {})
+    return base_batch_form(request, CommonTemplate, {"tenant_id": request.user.tenant_id})
 
 
 @swagger_auto_schema(
