@@ -753,10 +753,14 @@ for _setting in dir(ver_settings):
     if _setting.upper() == _setting:
         locals()[_setting] = getattr(ver_settings, _setting)
 
-# 若用户通过环境变量配置了 BKAPP_CALLBACK_KEY，则覆盖 ver_settings 中的默认值；
-# 未配置时沿用 ver_settings 内置的默认密钥（仅建议本地开发使用，生产部署请务必显式配置）
+# 回调密钥禁止硬编码，由 BKAPP_CALLBACK_KEY 注入；未配置时进程内随机生成，
+# 多副本/多进程/多模块间不一致会导致异步回调验签失败，部署时各模块需配置同一个值。
 if env.BKAPP_CALLBACK_KEY:
     CALLBACK_KEY = env.BKAPP_CALLBACK_KEY.encode("utf-8")
+elif not CALLBACK_KEY:
+    from cryptography.fernet import Fernet
+
+    CALLBACK_KEY = Fernet.generate_key()
 
 # version log config
 VERSION_LOG = {"FILE_TIME_FORMAT": "%Y-%m-%d", "LATEST_VERSION_INFORM": True, "LANGUAGE_MAPPINGS": {"en": "en"}}

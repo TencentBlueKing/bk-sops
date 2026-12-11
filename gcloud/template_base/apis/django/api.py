@@ -340,7 +340,9 @@ def import_yaml_templates(request: Request):
 
     importer = TemplateImporter(TEMPLATE_TYPE_MODEL[template_type])
     try:
-        import_result = importer.import_template(request.user.username, import_data, project_id, bk_biz_id)
+        import_result = importer.import_template(
+            request.user.username, import_data, project_id, bk_biz_id, tenant_id=request.user.tenant_id
+        )
     except Exception as e:
         logger.exception("[import_yaml_templates] error: {}".format(e))
         return JsonResponse({"result": False, "data": None, "message": e})
@@ -384,13 +386,34 @@ def export_yaml_templates(request: Request):
     template_type = request.data["template_type"]
     project_id = request.data["project_id"] if template_type == "project" else None
     is_full = request.data["is_full"]
+
+    tenant_id = request.user.tenant_id
+    template_model = TEMPLATE_TYPE_MODEL[template_type]
+
+    if template_type == "project":
+        # 项目必须属于当前租户，避免跨租户按 project_id 导出
+        if not project_id or not Project.objects.filter(id=project_id, tenant_id=tenant_id).exists():
+            return JsonResponse({"result": False, "message": _("项目不存在或无权访问"), "data": None})
+        tenant_filters = {"project_id": project_id}
+    else:
+        tenant_filters = {"tenant_id": tenant_id}
+
     if is_full:
-        template_filters = {"is_deleted": False}
-        if project_id:
-            template_filters["project_id"] = project_id
-        template_ids = list(
-            TEMPLATE_TYPE_MODEL[template_type].objects.filter(**template_filters).values_list("id", flat=True)
+        template_filters = {"is_deleted": False, **tenant_filters}
+        template_ids = list(template_model.objects.filter(**template_filters).values_list("id", flat=True))
+    else:
+        # 按 ID 导出时同样校验归属，禁止通过构造 ID 读取异租户流程
+        try:
+            requested_ids = [int(template_id) for template_id in template_ids]
+        except (TypeError, ValueError):
+            return JsonResponse({"result": False, "message": _("流程 ID 不合法"), "data": None})
+        allowed_ids = set(
+            template_model.objects.filter(id__in=requested_ids, is_deleted=False, **tenant_filters).values_list(
+                "id", flat=True
+            )
         )
+        if set(requested_ids) - allowed_ids:
+            return JsonResponse({"result": False, "message": _("存在无权导出的流程"), "data": None})
 
     converter_handler = YamlSchemaConverterHandler("v1")
     try:

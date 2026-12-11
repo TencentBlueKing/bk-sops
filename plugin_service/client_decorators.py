@@ -3,9 +3,21 @@ import logging
 
 from . import env
 from .conf import PLUGIN_CLIENT_LOGGER
-from .utils import handle_plain_message
+from .utils import dump_masked, handle_plain_message
 
 logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
+
+MAX_RESPONSE_LOG_LENGTH = 1000
+
+
+def _response_summary(response):
+    """响应体只保留截断后的文本，避免把整份响应（可能含凭据字段）写进日志。"""
+    content = getattr(response, "text", "")
+    if not isinstance(content, str):
+        return ""
+    if len(content) > MAX_RESPONSE_LOG_LENGTH:
+        content = "{}...(truncated, length={})".format(content[:MAX_RESPONSE_LOG_LENGTH], len(content))
+    return handle_plain_message(content)
 
 
 def data_parser(func):
@@ -16,7 +28,8 @@ def data_parser(func):
         try:
             result = func(*args, **kwargs)
         except Exception as e:
-            message = f"plugin client request {func.__name__} error: {e}, with params: {args} and kwargs: {kwargs}."
+            context = dump_masked({"params": args, "kwargs": kwargs})
+            message = f"plugin client request {func.__name__} error: {e}, with params and kwargs: {context}."
             return False, {"message": message}
         if not result.get("result"):
             logger.error(f"{func.__name__} request error: {result.get('message')}")
@@ -44,11 +57,12 @@ def json_response_decoder(func):
             for auth_item in inject_authorization:
                 inject_authorization[auth_item] = "******"
 
+            context = dump_masked({"params": args, "kwargs": kwargs})
             message = handle_plain_message(
                 f"{func.__name__} gets error status code [{response.status_code}], "
-                f"request with params: {args} and kwargs: {kwargs}. "
+                f"request with params and kwargs: {context}. "
             )
-            logger.error(message + f"response content: {response.content}")
+            logger.error(message + f"response content: {_response_summary(response)}")
             return {"result": False, "data": None, "message": message}
         return response.json()
 

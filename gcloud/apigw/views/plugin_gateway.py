@@ -182,7 +182,14 @@ def create_plugin_gateway_run(request):
         return _error_response(serializer.errors, err_code.REQUEST_PARAM_INVALID.code)
 
     payload = dict(serializer.validated_data)
-    payload.setdefault("operator", _caller_username(request))
+    caller_username = _caller_username(request)
+    # 执行身份只能取网关认证用户：顶层 operator 与 context.operator 一律覆盖，
+    # 避免调用方通过请求体冒充其他用户（运行时真正生效的是 context.operator）。
+    payload["operator"] = caller_username
+    payload["tenant_id"] = getattr(request.user, "tenant_id", "")
+    run_context = dict(payload.get("context") or {})
+    run_context["operator"] = caller_username
+    payload["context"] = run_context
 
     try:
         run, _ = PluginGatewayExecutionService.create_run(

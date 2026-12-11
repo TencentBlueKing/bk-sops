@@ -32,7 +32,11 @@ def restore_template(request):
     data = json.loads(request.body)
     template_id = data["template_id"]
 
-    res = TaskTemplate.objects.filter(id=template_id, is_deleted=True).update(is_deleted=False)
+    filters = {"id": template_id, "is_deleted": True}
+    # 非超管只能恢复本租户的流程，避免跨租户改写
+    if not getattr(request.user, "is_superuser", False):
+        filters["project__tenant_id"] = getattr(request.user, "tenant_id", "")
+    res = TaskTemplate.objects.filter(**filters).update(is_deleted=False)
 
     return JsonResponse({"result": True, "data": {"affect": res}})
 

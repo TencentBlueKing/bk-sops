@@ -22,3 +22,11 @@ class PeriodicTaskHistoryViewSet(GcloudListViewSet):
     serializer_class = AdminPeriodicTaskHistorySerializer
     permission_classes = [IsAdminPermission]
     filter_fields = ["task__id"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = getattr(self.request, "user", None)
+        if user is None or getattr(user, "is_superuser", False):
+            return queryset
+        # 非超管只能查看本租户任务的历史记录
+        return queryset.filter(task__project__tenant_id=getattr(user, "tenant_id", ""))

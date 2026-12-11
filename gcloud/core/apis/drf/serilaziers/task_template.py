@@ -21,6 +21,7 @@ from gcloud.core.apis.drf.serilaziers.project import ProjectSerializer
 from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.taskflow3.utils import validate_executor_proxy
 
 
 class BaseTaskTemplateSerializer(BaseTemplateSerializer):
@@ -91,6 +92,15 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
     def validate(self, attrs):
         pipeline_tree = json.loads(attrs["pipeline_tree"])
         project_id = attrs["project"].id
+
+        # 节点执行代理人只能是本人或模板中已保存的原值，禁止通过编辑接口注入他人身份
+        user = getattr(self.context.get("request"), "user", None)
+        try:
+            validate_executor_proxy(
+                pipeline_tree, getattr(user, "username", ""), getattr(self.instance, "pipeline_tree", None)
+            )
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
 
         for activity in pipeline_tree.get("activities").values():
             if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":

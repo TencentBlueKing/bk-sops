@@ -170,3 +170,30 @@ class PluginGatewayContextResolveTestCase(TestCase):
                 scope_type="space",
                 scope_value="missing",
             )
+
+    def test_biz_scope_rejects_cross_tenant_business(self):
+        """SOPS-09：业务 ID 是全局 ID 空间，跨租户的业务 ID 不能被解析成本租户项目。"""
+        Project.objects.create(
+            name="biz3-other-tenant", creator="admin", bk_biz_id=3, from_cmdb=True, tenant_id="other-tenant"
+        )
+
+        with self.assertRaises(PluginGatewayContextResolveError):
+            PluginGatewayContextService.resolve_run_context(
+                self.source_config,
+                {"scope_type": "biz", "scope_value": "3"},
+                tenant_id="default",
+            )
+
+    def test_biz_scope_resolves_business_in_same_tenant(self):
+        other_project = Project.objects.create(
+            name="biz3-other-tenant", creator="admin", bk_biz_id=3, from_cmdb=True, tenant_id="other-tenant"
+        )
+
+        resolved = PluginGatewayContextService.resolve_run_context(
+            self.source_config,
+            {"scope_type": "biz", "scope_value": "3"},
+            tenant_id="other-tenant",
+        )
+
+        self.assertEqual(resolved["project_id"], other_project.id)
+        self.assertEqual(resolved["bk_biz_id"], 3)

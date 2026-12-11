@@ -43,6 +43,8 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 from gcloud.iam_auth.view_interceptors.project import ProjectViewInterceptor
+from gcloud.iam_auth.view_interceptors.common_template import CommonTemplateViewInterceptor
+from gcloud.iam_auth.view_interceptors.template import TaskTemplateViewInterceptor
 from gcloud.iam_auth.view_interceptors.taskflow import (
     BatchStatusViewInterceptor,
     DataViewInterceptor,
@@ -574,8 +576,19 @@ def last_execution_constants(request, project_id):
     template_id = request.GET.get("template_id")
     template_source = request.GET.get("template_source", PROJECT)
 
+    # 项目必须属于当前租户，并校验当前用户对该流程的查看权限
+    if not Project.objects.filter(id=project_id, tenant_id=request.user.tenant_id).exists():
+        return JsonResponse(
+            {"result": False, "message": _("项目不存在"), "code": err_code.CONTENT_NOT_EXIST.code, "data": None}
+        )
+    if template_source == PROJECT:
+        TaskTemplateViewInterceptor().process(request, project_id=project_id)
+    else:
+        CommonTemplateViewInterceptor().process(request)
+
     last_task_id = TaskFlowInstance.objects.filter(
         project_id=project_id,
+        project__tenant_id=request.user.tenant_id,
         template_id=str(template_id),
         template_source=template_source,
         is_deleted=Value(0),

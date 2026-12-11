@@ -109,6 +109,13 @@ class ExportInterceptor(ViewInterceptor):
         template_id_list = [template_id for template_id in template_id_list if str(template_id) not in creator_ids]
         resources_list = res_factory.resources_list_for_flows(template_id_list, tenant_id)
 
+        # Fail-Closed：待鉴权的流程必须全部解析成功，否则说明存在异租户或不存在的流程 ID，
+        # 此时直接拒绝，避免“没有可鉴权资源”被当成放行。
+        if {str(template_id) for template_id in template_id_list} - {
+            str(resources[0].id) for resources in resources_list
+        }:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
         if not resources_list:
             return
 

@@ -31,11 +31,11 @@ class PluginGatewayContextService:
         return trigger_payload
 
     @classmethod
-    def resolve_run_context(cls, source_config, context):
+    def resolve_run_context(cls, source_config, context, tenant_id=None):
         context = context or {}
         scope_type = context.get("scope_type")
         scope_value = context.get("scope_value")
-        project_id = cls._resolve_project_id(source_config, scope_type, scope_value)
+        project_id = cls._resolve_project_id(source_config, scope_type, scope_value, tenant_id=tenant_id)
         if project_id is None:
             raise PluginGatewayContextResolveError(
                 "cannot resolve sops project from scope_type={} scope_value={}".format(scope_type, scope_value)
@@ -97,7 +97,7 @@ class PluginGatewayContextService:
         return context
 
     @staticmethod
-    def _resolve_project_id(source_config, scope_type, scope_value):
+    def _resolve_project_id(source_config, scope_type, scope_value, tenant_id=None):
         if scope_type in settings.PLUGIN_GATEWAY_BIZ_SCOPE_TYPES and scope_value:
             from gcloud.core.models import Project
 
@@ -106,7 +106,11 @@ class PluginGatewayContextService:
             except (TypeError, ValueError):
                 bk_biz_id = None
             if bk_biz_id is not None:
-                project = Project.objects.filter(bk_biz_id=bk_biz_id, from_cmdb=True).first()
+                # 业务 ID 是全局 ID 空间，必须叠加调用方租户约束，避免指向异租户业务
+                project_filters = {"bk_biz_id": bk_biz_id, "from_cmdb": True}
+                if tenant_id:
+                    project_filters["tenant_id"] = tenant_id
+                project = Project.objects.filter(**project_filters).first()
                 if project:
                     return project.id
 

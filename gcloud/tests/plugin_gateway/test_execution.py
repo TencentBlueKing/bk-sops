@@ -20,6 +20,7 @@ class PluginGatewayExecutionServiceTestCase(TestCase):
             display_name="BKFlow",
             default_project_id=2001,
             callback_domain_allow_list=["bkflow.example.com"],
+            allowed_app_codes=["bkflow-app", "job-app"],
             is_enabled=True,
         )
         self.payload = {
@@ -156,6 +157,29 @@ class PluginGatewayExecutionServiceTestCase(TestCase):
 
         self.assertTrue(created)
         self.mock_dispatch_apply_async.assert_called_once_with(kwargs={"open_plugin_run_id": run.open_plugin_run_id})
+
+    def test_create_run_rejects_source_without_allowed_app_codes(self):
+        """SOPS-09：来源未绑定任何应用时必须默认拒绝，不能退化为任意应用可调用。"""
+        self.source_config.allowed_app_codes = []
+        self.source_config.save()
+
+        with self.assertRaisesRegex(PermissionError, "is not allowed to use plugin gateway source"):
+            PluginGatewayExecutionService.create_run("bkflow-app", self.payload)
+
+    def test_create_run_rejects_caller_app_outside_allowed_app_codes(self):
+        """SOPS-09：调用应用不在来源名单内时拒绝，阻断借用他应用 source_key。"""
+        with self.assertRaisesRegex(PermissionError, r"app\(other-app\) is not allowed"):
+            PluginGatewayExecutionService.create_run("other-app", self.payload)
+
+    def test_create_run_persists_tenant_id_into_trigger_payload(self):
+        """SOPS-09：租户必须落库，否则调度阶段的业务解析会退化为跨租户。"""
+        payload = dict(self.payload)
+        payload["tenant_id"] = "tenant-a"
+
+        run, created = PluginGatewayExecutionService.create_run("bkflow-app", payload)
+
+        self.assertTrue(created)
+        self.assertEqual(run.trigger_payload["tenant_id"], "tenant-a")
 
     @patch("gcloud.plugin_gateway.services.execution.PluginGatewayCallbackService.callback_run")
     def test_cancel_run_updates_status_and_triggers_callback(self, mock_callback_run):

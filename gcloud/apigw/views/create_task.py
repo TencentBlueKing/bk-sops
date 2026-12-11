@@ -45,6 +45,7 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import CreateTaskInterceptor
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance, TimeoutNodeConfig
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_pipeline_node_name
@@ -188,6 +189,8 @@ def create_task(request, template_id, project_id):
                         constant["value"] = default_val
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
+            # 节点执行代理人只能是本人或模板中已保存的原值，禁止调用方自行指定
+            validate_executor_proxy(pipeline_tree, request.user.username, tmpl.pipeline_tree)
         except Exception as e:
             message = "[API] create_task get invalid pipeline_tree: %s" % str(e)
             logger.exception(message)

@@ -120,8 +120,14 @@ def iam_multi_resource_auth_or_raise(username, action, resource_ids, get_resourc
     action = Action(action)
     subject = Subject("user", username)
     resource_list = getattr(res_factory, get_resource_func)(resource_ids, tenant_id)
-    if not resource_list:
-        return
+
+    # Fail-Closed：请求的资源必须全部解析到。空列表或数量不符通常意味着传入了异租户/不存在的
+    # 资源 ID 被上游过滤掉了，此时必须拒绝，不能因为“没有可鉴权的资源”而放行。
+    requested_ids = {str(resource_id) for resource_id in (resource_ids or [])}
+    resolved_ids = {str(resource[0].id) for resource in resource_list}
+    if requested_ids and not resolved_ids.issuperset(requested_ids):
+        raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resource_list)
+
     resource_map = {resource[0].id: resource for resource in resource_list}
     request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
     result = iam.batch_is_allowed(request, resource_list)
