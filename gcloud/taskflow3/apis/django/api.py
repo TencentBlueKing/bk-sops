@@ -277,8 +277,9 @@ def detail(request, project_id):
 @request_validate(DetailValidator)
 @iam_intercept(DetailViewInterceptor())
 def output_stream(request, project_id):
+    last_event_id = request.META.get("HTTP_LAST_EVENT_ID") if hasattr(request, "META") else None
     response = StreamingHttpResponse(
-        iter_node_output_stream(project_id, request.GET, tenant_id=request.user.tenant_id),
+        iter_node_output_stream(project_id, request.GET, tenant_id=request.user.tenant_id, last_event_id=last_event_id),
         content_type="text/event-stream; charset=utf-8",
     )
     response["Cache-Control"] = "no-store"

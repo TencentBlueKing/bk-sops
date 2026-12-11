@@ -99,12 +99,32 @@
             }
         },
         watch: {
+            follow (val) {
+                if (val) {
+                    this.followBottom = true
+                    this.scrollToEnd()
+                }
+            },
             text: 'scrollToEnd',
-            showRaw: 'scrollToEnd',
-            previewUnavailable: 'scrollToEnd',
+            showRaw () {
+                this.lastScrollTop = 0
+                this.scrollToEnd()
+            },
+            previewUnavailable () {
+                this.lastScrollTop = 0
+                this.scrollToEnd()
+            },
             isFullScreen: 'scrollToEnd'
         },
+        created () {
+            this.lastScrollTop = 0
+            this.scrollFrame = null
+        },
         beforeDestroy () {
+            if (this.scrollFrame && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(this.scrollFrame)
+                this.scrollFrame = null
+            }
             document.removeEventListener('keydown', this.onKeydown)
         },
         methods: {
@@ -130,15 +150,33 @@
                 })
             },
             scrollToEnd () {
-                if (!this.follow || !this.followBottom) return
-                this.$nextTick(() => {
+                if (!this.follow || !this.followBottom || this.scrollFrame) return
+                const run = () => {
+                    this.scrollFrame = null
+                    if (!this.follow || !this.followBottom) return
                     const el = this.$refs.box
-                    if (el) el.scrollTop = el.scrollHeight
-                })
+                    if (!el) return
+                    el.scrollTop = el.scrollHeight
+                    this.lastScrollTop = el.scrollTop
+                }
+                if (typeof requestAnimationFrame === 'function') {
+                    this.scrollFrame = requestAnimationFrame(run)
+                } else {
+                    this.$nextTick(run)
+                }
             },
             onScroll () {
                 const el = this.$refs.box
-                if (this.follow && el) this.followBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20
+                if (!this.follow || !el) return
+                const { scrollTop, scrollHeight, clientHeight } = el
+                const nearBottom = scrollHeight - scrollTop - clientHeight < 20
+                if (nearBottom) {
+                    this.followBottom = true
+                } else if (scrollTop < this.lastScrollTop) {
+                    // 仅在主动向上滚动时暂停自动贴底，避免程序滚底与异步排版撑高交错导致的误判
+                    this.followBottom = false
+                }
+                this.lastScrollTop = scrollTop
             }
         }
     }
