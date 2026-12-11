@@ -22,7 +22,6 @@ from bkcrypto.asymmetric.options import RSAAsymmetricOptions
 from blueapps.conf.default_settings import *  # noqa
 from blueapps.conf.log import get_logging_config_dict
 from blueapps.opentelemetry.utils import inject_logging_trace_info
-from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.mysql.features import DatabaseFeatures
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -754,14 +753,11 @@ for _setting in dir(ver_settings):
     if _setting.upper() == _setting:
         locals()[_setting] = getattr(ver_settings, _setting)
 
-# 回调密钥必须由部署方显式配置，禁止使用代码内置默认值。
-# 生产环境缺失时直接拒绝启动，避免全平台共用同一把可离线伪造的回调密钥。
+# 回调密钥禁止硬编码，由 BKAPP_CALLBACK_KEY 注入；未配置时进程内随机生成，
+# 多副本/多进程/多模块间不一致会导致异步回调验签失败，部署时各模块需配置同一个值。
 if env.BKAPP_CALLBACK_KEY:
     CALLBACK_KEY = env.BKAPP_CALLBACK_KEY.encode("utf-8")
 elif not CALLBACK_KEY:
-    if os.getenv("RUN_MODE", "DEVELOP").upper() == "PRODUCT":
-        raise ImproperlyConfigured("CALLBACK_KEY 未配置，请通过环境变量 BKAPP_CALLBACK_KEY 注入随机密钥")
-    # 仅本地开发兜底：进程内随机生成，重启后历史回调令牌失效
     from cryptography.fernet import Fernet
 
     CALLBACK_KEY = Fernet.generate_key()

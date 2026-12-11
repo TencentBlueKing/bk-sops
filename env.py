@@ -77,7 +77,8 @@ BKAPP_INNER_CALLBACK_ENTRY = os.getenv("BKAPP_INNER_CALLBACK_ENTRY", "")
 
 # node_callback 相关安全配置
 # 用于 callback token 加解密的 Fernet 密钥（URL-safe base64 编码的 32 字节随机串）
-# 配置后将覆盖 ver_settings 中的默认 CALLBACK_KEY；未配置则沿用代码内置默认值（仅建议用于本地开发）
+# 必须由部署方注入：未配置时 config/default.py 会在进程内随机生成，多副本/多进程之间不一致，
+# 异步节点回调会解密失败，因此生产环境需在每个模块配置同一个值
 BKAPP_CALLBACK_KEY = os.getenv("BKAPP_CALLBACK_KEY", "")
 
 # 插件网关按业务 ID 自动解析项目的 scope_type 列表
