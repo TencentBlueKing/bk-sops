@@ -119,6 +119,7 @@ axios.interceptors.response.use(
                 }
                 break
             case 499:
+                if (response.config.showPermissionPrompt === false) break
                 const permissions = response.data.permission
                 if (!permissions || !Array.isArray(permissions.actions) || permissions.actions.length === 0) {
                     const requestId = response.data.request_id || response.data.trace_id || '--'

@@ -13,7 +13,7 @@ const task = {
          * @param {String} acceptVarName 已定义的状态变量
          * @param {Array} list 源 task 数据
          */
-        getExecuteStatus (acceptVarName, list) {
+        getExecuteStatus (acceptVarName, list, { showPermissionPrompt = true } = {}) {
             const statusMap = {}
             list.map((item) => {
                 const status = {}
@@ -27,8 +27,12 @@ const task = {
                     status.cls = 'revoke common-icon-task-revoke'
                     status.text = i18n.t('终止')
                 } else if (item.is_started) {
-                    status.cls = 'loading common-icon-loading'
-                    this.getExecuteDetail(acceptVarName, item)
+                    if (!showPermissionPrompt && Array.isArray(item.auth_actions) && !item.auth_actions.includes('task_view')) {
+                        status.text = i18n.t('无权限访问')
+                    } else {
+                        status.cls = 'loading common-icon-loading'
+                        this.getExecuteDetail(acceptVarName, item, showPermissionPrompt)
+                    }
                 } else {
                     status.cls = 'created common-icon-task-ready'
                     status.text = i18n.t('未执行')
@@ -37,10 +41,11 @@ const task = {
             })
             this[acceptVarName] = Object.assign({}, this[acceptVarName], statusMap)
         },
-        async getExecuteDetail (acceptVarName, item) {
+        async getExecuteDetail (acceptVarName, item, showPermissionPrompt = true) {
             const data = {
                 instance_id: item.id,
-                project_id: item.project.id
+                project_id: item.project.id,
+                showPermissionPrompt
             }
             try {
                 const detailInfo = await this.getTaskStatus(data)
@@ -79,6 +84,10 @@ const task = {
                     this[acceptVarName][item.id] = status
                 }
             } catch (e) {
+                if (!showPermissionPrompt && e.status === 499) {
+                    this[acceptVarName][item.id] = { text: i18n.t('无权限访问') }
+                    return
+                }
                 console.log(e)
             }
         }

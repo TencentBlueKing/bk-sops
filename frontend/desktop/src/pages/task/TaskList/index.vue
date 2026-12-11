@@ -498,7 +498,7 @@
 
                     const result = await this.setListHaveChild(list)
                     // mixins getExecuteStatus
-                    this.getExecuteStatus('executeStatus', result)
+                    this.getExecuteStatus('executeStatus', result, { showPermissionPrompt: false })
                     this.setTaskListData(result)
                     // 当存在默认打开的子流程时，需手动打开
                     if (this.initOpenTask.length) {
@@ -697,7 +697,7 @@
                         curField.width = 20 * curParent.maxLevel + 100
                     }
                     curTaskList.splice(curTaskList.findIndex(item => item.id === row.id) + 1, 0, ...result)
-                    this.getExecuteStatus('executeStatus', [...result, row])
+                    this.getExecuteStatus('executeStatus', [...result, row], { showPermissionPrompt: false })
                     this.setTaskListData(curTaskList)
                     // 当存在默认打开的子流程时，需手动打开
                     if (this.initOpenTask.length) {
@@ -717,7 +717,7 @@
                         }
                     }))
                     const filterArr = this.filterTaskList(curTaskList, curParent.id)
-                    this.getExecuteStatus('executeStatus', [row])
+                    this.getExecuteStatus('executeStatus', [row], { showPermissionPrompt: false })
                     this.setTaskListData(filterArr)
                     curField.width = 20 * MaxLevel + 100
                 }
