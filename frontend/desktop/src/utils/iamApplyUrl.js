@@ -68,7 +68,7 @@ export const normalizeIamApplyUrlResponse = (response, fallbackMessage) => {
 
 export const normalizeIamApplyUrlError = (error, fallbackMessage) => {
     const data = error && (error.data || (error.response && error.response.data))
-    const requestId = data && (data.request_id || data.trace_id)
+    const requestId = data && (data.request_id || data.trace_id || data.msg?.request_id || data.msg?.trace_id)
     return `${fallbackMessage}${requestId ? ` (trace-id: ${requestId})` : ''}`
 }
 
