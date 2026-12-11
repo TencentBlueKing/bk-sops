@@ -27,6 +27,37 @@ from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.utils import format_import_result_to_response_data, read_encoded_template_data
 
 
+def _check_import_permission(request):
+    """校验调用方是否可以导入模板。
+
+    信任应用直接放行；其余应用一律要求调用用户在目标项目具备 FLOW_CREATE。
+    历史上这里只在 allow_limited_apis 为真时校验，非 ieod 部署因此可以零鉴权导入(SOPS-14)。
+    """
+    if settings.OPEN_VER == "ieod" and not request.is_trust and not request.allow_limited_apis:
+        return {
+            "result": False,
+            "message": "you have no permission to call this api.",
+            "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+        }
+    if request.is_trust:
+        return None
+
+    tenant_id = request.user.tenant_id
+    iam = get_iam_client(tenant_id)
+    subject = Subject("user", request.user.username)
+    create_action = Action(IAMMeta.FLOW_CREATE_ACTION)
+    project_resources = res_factory.resources_for_project(request.project.id, tenant_id)
+    create_request = Request(IAMMeta.SYSTEM_ID, subject, create_action, project_resources, {})
+    if iam.is_allowed(create_request):
+        return None
+
+    return {
+        "result": False,
+        "message": f"user {request.user.username} have no permission to call this api.",
+        "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+    }
+
+
 @login_exempt
 @csrf_exempt
 @require_POST
@@ -35,28 +66,9 @@ from gcloud.template_base.utils import format_import_result_to_response_data, re
 @project_inject
 @mark_request_whether_is_trust
 def import_project_template(request, project_id):
-    if settings.OPEN_VER == "ieod":
-        if not request.is_trust and not request.allow_limited_apis:
-            return {
-                "result": False,
-                "message": "you have no permission to call this api.",
-                "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
-            }
-    tenant_id = request.user.tenant_id
-    # 针对非trust请求，校验用户是否有权限
-    if not request.is_trust and request.allow_limited_apis:
-        iam = get_iam_client(tenant_id)
-        subject = Subject("user", request.user.username)
-        create_action = Action(IAMMeta.FLOW_CREATE_ACTION)
-        project_resources = res_factory.resources_for_project(request.project.id, tenant_id)
-        create_request = Request(IAMMeta.SYSTEM_ID, subject, create_action, project_resources, {})
-        allowed = iam.is_allowed(create_request)
-        if not allowed:
-            return {
-                "result": False,
-                "message": f"user {request.user.username} have no permission to call this api.",
-                "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
-            }
+    permission_error = _check_import_permission(request)
+    if permission_error is not None:
+        return permission_error
 
     try:
         req_data = json.loads(request.body)
