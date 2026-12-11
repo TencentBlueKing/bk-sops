@@ -20,6 +20,7 @@ export default class OutputStream {
         this.source = null
         this.retryTimer = null
         this.retries = 0
+        this.lastSequence = ''
         this.closed = false
         // 新连接或新一轮回放出第一段内容前，不清空已显示的文本
         this.pendingClear = false
@@ -28,28 +29,38 @@ export default class OutputStream {
 
     open () {
         if (this.closed) return
-        const source = new EventSource(`${window.SITE_URL}${this.url}`)
+        const streamUrl = this.lastSequence
+            ? `${this.url}${this.url.includes('?') ? '&' : '?'}after_sequence=${encodeURIComponent(this.lastSequence)}`
+            : this.url
+        const source = new EventSource(`${window.SITE_URL}${streamUrl}`)
         this.source = source
         const on = (name, handler) => {
             source.addEventListener(name, (event) => {
                 // 旧连接的迟到事件直接丢弃
                 if (this.source !== source) return
                 try {
-                    handler(event.data ? JSON.parse(event.data) : {})
+                    handler(event.data ? JSON.parse(event.data) : {}, event)
                 } catch {
                     this.finish('broken')
                 }
             })
         }
-        on('ready', ({ output_key: key }) => {
-            this.pendingClear = true
+        on('ready', ({ output_key: key, resumed }) => {
+            this.pendingClear = !resumed
             this.update({ key: key || 'output', status: 'streaming' })
         })
         // 新一轮开始（RUN_STARTED）：同样等第一段内容到达再清空，避免画面闪空
         on('reset', () => {
+            this.lastSequence = ''
             this.pendingClear = true
         })
-        on('agui', event => this.append(event))
+        on('agui', (data, event) => {
+            this.retries = 0
+            if (event.lastEventId && /^\d+$/.test(event.lastEventId)) {
+                this.lastSequence = event.lastEventId
+            }
+            this.append(data)
+        })
         on('end', ({ reason }) => {
             if (RETRYABLE_END_REASONS.includes(reason)) {
                 this.reconnect()
