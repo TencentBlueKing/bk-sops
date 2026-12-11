@@ -226,12 +226,12 @@
                     route.path = `${nav.url}${this.project_id}/`
                 }
                 if (this.$route.name === nav.id) {
-                    this.$router.push(route)
+                    this.$router.push(route).catch(() => {})
                     this.$nextTick(() => {
                         this.reload()
                     })
                 } else {
-                    this.$router.push(route)
+                    this.$router.push(route).catch(() => {})
                 }
                 this.title = nav.name
             },

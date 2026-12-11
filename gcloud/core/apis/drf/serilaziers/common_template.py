@@ -16,7 +16,15 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, DATETIME_FORMAT, TASK_CATEGORY
+from gcloud.constants import (
+    COMMON,
+    DATETIME_FORMAT,
+    SYSTEM_TENANT_ID,
+    TASK_CATEGORY,
+    TENANT_MODE_CHOICES,
+    TENANT_MODE_GLOBAL,
+    TENANT_MODE_SINGLE,
+)
 from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
 
@@ -88,6 +96,11 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         help_text="pipeline模板ID", source="pipeline_template.id", read_only=True
     )
     tenant_id = serializers.CharField(help_text="租户ID", required=False)
+    tenant_mode = serializers.ChoiceField(
+        choices=TENANT_MODE_CHOICES,
+        help_text="租户模式：single 单租户（默认）；global 全租户（读共享、写隔离，仅 system 租户可设置）",
+        required=False,
+    )
     project_scope = serializers.ListSerializer(
         child=serializers.CharField(), help_text="流程使用范围", allow_empty=False, source="extra_info.project_scope"
     )
@@ -181,8 +194,8 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":
                 continue
             try:
-                common_template = CommonTemplate.objects.get(
-                    id=activity["template_id"], tenant_id=tenant_id, is_deleted=False
+                common_template = CommonTemplate.objects.tenant_get(
+                    tenant_id, id=activity["template_id"], is_deleted=False
                 )
             except CommonTemplate.DoesNotExist as error:
                 raise serializers.ValidationError(_("子流程不存在")) from error
@@ -211,9 +224,25 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         return pipeline_tree
 
     def validate(self, attrs):
-        # 设置租户ID
+        # 设置租户ID与租户模式
         user = getattr(self.context.get("request"), "user", None)
-        attrs["tenant_id"] = user.tenant_id
+        tenant_mode = attrs.get("tenant_mode")
+        if self.instance is None:
+            # 创建：缺省 single；global 仅 system 租户可设，且不绑定具体租户
+            tenant_mode = tenant_mode or TENANT_MODE_SINGLE
+            if tenant_mode == TENANT_MODE_GLOBAL:
+                if user.tenant_id != SYSTEM_TENANT_ID:
+                    raise serializers.ValidationError(_("仅 system 租户可将公共流程设置为全租户共享模式"))
+                attrs["tenant_id"] = ""
+            else:
+                attrs["tenant_id"] = user.tenant_id
+            attrs["tenant_mode"] = tenant_mode
+        else:
+            # 更新：禁止切换租户模式、禁止修改租户归属
+            if tenant_mode is not None and tenant_mode != self.instance.tenant_mode:
+                raise serializers.ValidationError(_("公共流程创建后不可切换租户模式"))
+            attrs.pop("tenant_mode", None)
+            attrs.pop("tenant_id", None)
 
         project_scope = attrs.get("extra_info").get("project_scope")
         request = self.context.get("request")
@@ -257,6 +286,7 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             "version",
             "pipeline_template",
             "tenant_id",
+            "tenant_mode",
             "project_scope",
         ]
 

@@ -880,7 +880,10 @@ class TaskFlowInstance(models.Model):
         elif self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         else:
-            return CommonTemplate.objects.get(pk=self.template_id)
+            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
+            return CommonTemplate.objects.tenant_get(
+                self.project.tenant_id, pk=self.template_id, is_deleted=False
+            )
 
     @property
     def executor_proxy(self):
