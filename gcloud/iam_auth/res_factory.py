@@ -174,9 +174,10 @@ def resources_list_for_tasks(task_id_list, tenant_id):
 
 
 def resources_for_periodic_task(task_id, tenant_id):
+    # The pipeline task's creator can change when the schedule is edited.
     task_info = (
         PeriodicTask.objects.filter(id=task_id, project__tenant_id=tenant_id)
-        .values("task__creator", "task__name", "project_id")
+        .values("creator", "task__name", "project_id")
         .first()
     )
     return (
@@ -186,7 +187,7 @@ def resources_for_periodic_task(task_id, tenant_id):
                 IAMMeta.PERIODIC_TASK_RESOURCE,
                 str(task_id),
                 {
-                    "iam_resource_owner": task_info["task__creator"],
+                    "iam_resource_owner": task_info["creator"],
                     "_bk_iam_path_": "/project,{}/".format(task_info["project_id"]),
                     "name": task_info["task__name"],
                 },
@@ -214,7 +215,7 @@ def resources_for_periodic_task_obj(task_obj, tenant_id=None):
 
 def resources_list_for_periodic_tasks(task_id_list, tenant_id):
     qs = PeriodicTask.objects.filter(id__in=task_id_list, project__tenant_id=tenant_id).values(
-        "id", "task__creator", "task__name", "project_id"
+        "id", "creator", "task__name", "project_id"
     )
 
     return [
@@ -224,7 +225,7 @@ def resources_list_for_periodic_tasks(task_id_list, tenant_id):
                 IAMMeta.PERIODIC_TASK_RESOURCE,
                 str(task_info["id"]),
                 {
-                    "iam_resource_owner": task_info["task__creator"],
+                    "iam_resource_owner": task_info["creator"],
                     "_bk_iam_path_": "/project,{}/".format(task_info["project_id"]),
                     "name": task_info["task__name"],
                 },
