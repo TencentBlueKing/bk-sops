@@ -181,7 +181,7 @@
         .plain-text {
             margin: 0;
             font: inherit;
-            white-space: inherit;
+            white-space: pre-wrap;
             overflow-wrap: inherit;
         }
         &.full-status {
