@@ -49,16 +49,14 @@ def normalize_domain(domain):
 
 
 def get_url_hostname(url):
-    if not url:
-        return None
-    parsed = urlparse(url)
-    if parsed.scheme not in HTTP_PLUGIN_ALLOWED_SCHEMES:
+    if not isinstance(url, str) or not url:
         return None
     try:
+        parsed = urlparse(url)
         hostname = parsed.hostname
     except ValueError:
         return None
-    if not parsed.netloc or not hostname:
+    if parsed.scheme not in HTTP_PLUGIN_ALLOWED_SCHEMES or not parsed.netloc or not hostname:
         return None
     return hostname.strip().strip(".").lower()
 
@@ -99,11 +97,13 @@ def parse_ip_address(hostname):
         return None
 
 
-def resolve_host_ips(hostname):
+def resolve_host_ips(hostname, *, raise_on_dns_error=False):
     try:
         address_infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
     except OSError:
-        logger.warning("resolve http plugin domain failed: %s", hostname)
+        if raise_on_dns_error:
+            raise
+        logger.warning("resolve outbound domain failed: %s", hostname)
         return []
 
     ips = set()
@@ -117,12 +117,12 @@ def resolve_host_ips(hostname):
     return list(ips)
 
 
-def host_resolves_to_safe_ips(hostname, allow_private=False):
+def host_resolves_to_safe_ips(hostname, allow_private=False, *, raise_on_dns_error=False):
     ip = parse_ip_address(hostname)
     if ip:
         return is_safe_ip_address(ip, allow_private)
 
-    ips = resolve_host_ips(hostname)
+    ips = resolve_host_ips(hostname, raise_on_dns_error=raise_on_dns_error)
     if not ips:
         return False
 
@@ -137,7 +137,7 @@ def split_domains(domains):
     return [normalize_domain(domain) for domain in domains if domain and domain.strip()]
 
 
-def validate_url_with_domains(url, allowed_domains, allow_private=False):
+def validate_url_with_domains(url, allowed_domains, allow_private=False, *, raise_on_dns_error=False):
     hostname = get_url_hostname(url)
     if not hostname:
         return False, allowed_domains
@@ -145,7 +145,7 @@ def validate_url_with_domains(url, allowed_domains, allow_private=False):
     if not host_match_allowed_domains(hostname, allowed_domains):
         return False, allowed_domains
 
-    if not host_resolves_to_safe_ips(hostname, allow_private):
+    if not host_resolves_to_safe_ips(hostname, allow_private, raise_on_dns_error=raise_on_dns_error):
         return False, allowed_domains
 
     return True, []
@@ -206,7 +206,7 @@ class OutboundCallbackValidator(object):
     """
 
     @staticmethod
-    def validate(url, extra_allowed_domains=None):
+    def validate(url, extra_allowed_domains=None, *, raise_on_dns_error=False):
         """
         return is_valid(bool), allowed_domains(list)
         """
@@ -223,6 +223,7 @@ class OutboundCallbackValidator(object):
             url,
             allowed_domains,
             allow_private=getattr(settings, "ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP", False),
+            raise_on_dns_error=raise_on_dns_error,
         )
 
     @classmethod

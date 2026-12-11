@@ -128,7 +128,7 @@ INSTALLED_APPS += (
     "apigw_manager.apigw",
     "bk_notice_sdk",
     "bk_audit.contrib.bk_audit",
-    "webhook",
+    "gcloud.utils.webhook_app.SopsWebhookConfig",
 )
 
 # 流程卡住治理 M1：诊断 app 随 bamboo-pipeline>=4.0.4 提供。

@@ -6,6 +6,11 @@ import os
 import sys
 from base64 import urlsafe_b64decode
 
+# The release hook checks the same decrypted environment as manage.py.
+if os.getenv("BKPAAS_KMS_ENABLED", "").lower() == "true":
+    from blueapps.contrib.encrypt import decrypt_encrypted_environment
+    decrypt_encrypted_environment()
+
 key = os.getenv("BKAPP_CALLBACK_KEY", "")
 if not key:
     sys.stderr.write(

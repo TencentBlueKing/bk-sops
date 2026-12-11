@@ -107,7 +107,7 @@ class PreReleaseTest(unittest.TestCase):
         "init_tenant",
     ]
 
-    def run_pre_release(self, fail_command="", callback_key=callback_key):
+    def run_pre_release(self, fail_command="", callback_key=callback_key, kms_key=None):
         # Replace python so no real migration, gateway or notification can run.
         # 密钥检查通过 `python -` 执行，交给真实解释器运行，确保测的是脚本里的检查逻辑。
         with tempfile.TemporaryDirectory() as directory:
@@ -129,6 +129,17 @@ class PreReleaseTest(unittest.TestCase):
             }
             if callback_key is not None:
                 env["BKAPP_CALLBACK_KEY"] = callback_key
+            if kms_key is not None:
+                decrypt_module = root / "blueapps" / "contrib" / "encrypt.py"
+                decrypt_module.parent.mkdir(parents=True)
+                (root / "blueapps" / "__init__.py").touch()
+                (decrypt_module.parent / "__init__.py").touch()
+                decrypt_module.write_text(
+                    "import os\n"
+                    "def decrypt_encrypted_environment():\n"
+                    '    os.environ["BKAPP_CALLBACK_KEY"] = os.environ["TEST_KMS_CALLBACK_KEY"]\n'
+                )
+                env.update(BKPAAS_KMS_ENABLED="true", TEST_KMS_CALLBACK_KEY=kms_key)
             result = subprocess.run(
                 ["/bin/bash", str(Path(__file__).resolve().parents[3] / "bin/pre_release")],
                 cwd=directory,
@@ -151,6 +162,17 @@ class PreReleaseTest(unittest.TestCase):
                 code, commands, _stderr = self.run_pre_release(command)
                 self.assertEqual(code, 23)
                 self.assertEqual(commands, self.commands[: index + 1])
+
+    def test_kms_callback_key_is_decrypted_before_check(self):
+        code, commands, _stderr = self.run_pre_release(callback_key=None, kms_key=self.callback_key)
+        self.assertEqual(code, 0)
+        self.assertEqual(commands, self.commands)
+
+    def test_invalid_decrypted_callback_key_stops_before_migrate(self):
+        code, commands, stderr = self.run_pre_release(callback_key=None, kms_key="invalid")
+        self.assertEqual(code, 1)
+        self.assertEqual(commands, [])
+        self.assertIn("32", stderr)
 
     def test_missing_callback_key_stops_before_migrate(self):
         code, commands, stderr = self.run_pre_release(callback_key=None)
