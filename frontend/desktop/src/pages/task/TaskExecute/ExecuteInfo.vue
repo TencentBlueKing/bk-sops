@@ -240,6 +240,7 @@
     import NodeLog from './ExecuteInfo/NodeLog.vue'
     import ExecuteInfoForm from './ExecuteInfo/ExecuteInfoForm.vue'
     import taskCondition from './taskCondition.vue'
+    import { executePluginForm } from '@/utils/pluginForm.js'
 
     const CancelToken = axios.CancelToken
     let source = CancelToken.source()
@@ -885,8 +886,7 @@
                             if (forms.renderform) {
                                 // 输入参数
                                 const renderFrom = forms.renderform
-                                /* eslint-disable-next-line */
-                                eval(renderFrom)
+                                executePluginForm(renderFrom)
                                 const config = $.atoms[this.thirdPartyNodeCode]
                                 this.renderConfig = config || []
                             } else {
@@ -996,8 +996,7 @@
                             // 输入参数
                             $.atoms[plugin] = {}
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom)
                         } else {
                             $.atoms[plugin] = inputs
                         }

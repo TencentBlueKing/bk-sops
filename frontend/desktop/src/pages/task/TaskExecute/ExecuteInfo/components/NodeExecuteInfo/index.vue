@@ -109,6 +109,7 @@
     import ExecuteInfoForm from './components/ExecuteInfoForm.vue'
     import TaskCondition from './components/TaskCondition.vue'
     import { mapState, mapActions } from 'vuex'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     export default {
         name: 'nodeExecuteInfo',
         components: {
@@ -496,8 +497,7 @@
                         if (forms.renderform) {
                             // 输入参数
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom)
                             const config = $.atoms[this.thirdPartyNodeCode]
                             this.renderConfig = config || []
                         } else {
@@ -609,8 +609,7 @@
                             // 输入参数
                             $.atoms[plugin] = {}
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom)
                         } else {
                             $.atoms[plugin] = inputs
                         }
