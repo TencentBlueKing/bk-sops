@@ -27,13 +27,13 @@ logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
 
 
 class PluginServiceApiClient:
-    def __init__(self, plugin_code, plugin_host=None):
+    def __init__(self, plugin_code, plugin_host=None, *, request_options=None):
         if not env.USE_PLUGIN_SERVICE == "1":
             raise PluginServiceNotUse("插件服务未启用，请联系管理员进行配置")
         self.plugin_code = plugin_code
 
         # 如果请求报错，会抛出PluginServiceException类型异常，需要调用方进行捕获处理
-        result = PluginServiceApiClient.get_plugin_app_detail(plugin_code)
+        result = PluginServiceApiClient.get_plugin_app_detail(plugin_code, **(request_options or {}))
         if not result["result"]:
             raise PluginServiceException(result["message"])
         self.plugin_host = plugin_host or os.path.join(result["data"]["url"], "bk_plugin/")
@@ -81,10 +81,12 @@ class PluginServiceApiClient:
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
 
     @json_response_decoder
-    def get_detail(self, version):
-        url = os.path.join(self.plugin_host, "detail", version)
+    def get_detail(self, version, **request_options):
+        return self.get_detail_response(version, **request_options)
 
-        return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
+    def get_detail_response(self, version, **request_options):
+        url = os.path.join(self.plugin_host, "detail", version)
+        return PluginServiceApiClient._request_api_and_error_retry(url, method="get", **request_options)
 
     @data_parser
     @json_response_decoder
@@ -92,6 +94,27 @@ class PluginServiceApiClient:
         url = os.path.join(self.plugin_host, "schedule", trace_id)
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get")
+
+    def get_execution_output_stream(self, trace_id, node_execution_id):
+        path_params = ["bk_plugin", "stream", trace_id]
+        return self._request_execution_preview(path_params, node_execution_id, stream=True)
+
+    def get_execution_reasoning(self, trace_id, node_execution_id):
+        path_params = ["bk_plugin", "openapi", "agent", "execution", trace_id, "reasoning", ""]
+        return self._request_execution_preview(path_params, node_execution_id, stream=False)
+
+    def _request_execution_preview(self, path_params, node_execution_id, *, stream):
+        """返回原始响应，由调用方负责关闭。"""
+        url, headers = self._prepare_apigw_api_request(path_params=path_params)
+        headers["Accept"] = "text/event-stream" if stream else "application/json"
+        return requests.get(
+            url,
+            headers=headers,
+            params={"node_execution_id": node_execution_id},
+            stream=stream,
+            timeout=(5, 60 if stream else 5),
+            allow_redirects=False,
+        )
 
     @staticmethod
     @check_use_plugin_service
@@ -158,8 +181,9 @@ class PluginServiceApiClient:
 
     @staticmethod
     @check_use_plugin_service
-    def get_plugin_app_detail(plugin_code):
-        result = PluginServiceApiClient.get_paas_plugin_info(plugin_code, environment="prod")
+    def get_plugin_app_detail(plugin_code, **request_options):
+        options = {"request_options": request_options} if request_options else {}
+        result = PluginServiceApiClient.get_paas_plugin_info(plugin_code, environment="prod", **options)
 
         if result.get("result") is False:
             return {
@@ -199,7 +223,15 @@ class PluginServiceApiClient:
     @staticmethod
     @json_response_decoder
     def get_paas_plugin_info(
-        plugin_code=None, environment=None, limit=100, offset=0, search_term=None, distributor_code_name=None, **kwargs
+        plugin_code=None,
+        environment=None,
+        limit=100,
+        offset=0,
+        search_term=None,
+        distributor_code_name=None,
+        *,
+        request_options=None,
+        **kwargs,
     ):
         """可支持通过PaaS平台请求获取插件服务列表或插件详情"""
         url, headers = PluginServiceApiClient._prepare_paas_api_request(
@@ -214,7 +246,7 @@ class PluginServiceApiClient:
             if distributor_code_name:
                 params.update({"distributor_code_name": distributor_code_name})
         return PluginServiceApiClient._request_api_and_error_retry(
-            url, method="get", params={**params, **kwargs}, headers=headers
+            url, method="get", params={**params, **kwargs}, headers=headers, **(request_options or {})
         )
 
     @staticmethod
@@ -300,7 +332,7 @@ class PluginServiceApiClient:
         return url, headers
 
     @staticmethod
-    def _request_api_and_error_retry(url, method, **kwargs):
+    def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
         """请求API接口,失败进行重试"""
 
         # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
@@ -337,6 +369,10 @@ class PluginServiceApiClient:
         )
         if env.PAASV3_APIGW_API_TOKEN:
             message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
+
+        if not retry:
+            logger.info(f"[PluginServiceApiClient] {message}")
+            return getattr(requests, method)(url, **kwargs)
 
         for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
             try:

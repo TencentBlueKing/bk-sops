@@ -19,7 +19,7 @@ from blueapps.account.decorators import login_exempt
 from cryptography.fernet import Fernet
 from django.db import transaction
 from django.db.models import Max, Value
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.utils.translation import ugettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -72,6 +72,12 @@ from gcloud.taskflow3.apis.django.validators import (
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
+from gcloud.taskflow3.domains.execution_preview import (
+    ExecutionPreviewUnavailable,
+    get_execution_reasoning,
+    is_execution_preview_enabled,
+    iter_node_output_stream,
+)
 from gcloud.taskflow3.models import TaskFlowInstance, TimeoutNodeConfig
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle, get_task_operation_frequence
@@ -223,7 +229,36 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
+    if is_execution_preview_enabled() and task.engine_ver == 2 and component_code == "remote_plugin" and ctx["result"]:
+        ctx["data"]["output_stream_enabled"] = True
+
     return JsonResponse(ctx)
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def output_stream(request, project_id):
+    response = StreamingHttpResponse(
+        iter_node_output_stream(project_id, request.GET),
+        content_type="text/event-stream; charset=utf-8",
+    )
+    response["Cache-Control"] = "no-store"
+    response["X-Accel-Buffering"] = "no"
+    return response
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def reasoning(request, project_id):
+    try:
+        messages = get_execution_reasoning(project_id, request.GET)
+    except ExecutionPreviewUnavailable as exc:
+        return JsonResponse({"result": False, "reason": str(exc)})
+    response = JsonResponse({"result": True, "data": {"messages": messages}})
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_GET

@@ -117,6 +117,25 @@ module.exports = {
                 }
             },
             {
+                // 小鲸消息组件共用 Vue3，并让 Webpack 4 使用 Mermaid 已打包依赖的 ESM 入口。
+                test: /\.(mjs|js)$/,
+                include: /[\\/]node_modules[\\/](?:@blueking[\\/]chat-(?:x|helper)|bkui-vue|vue-tippy|mermaid)[\\/]/,
+                type: 'javascript/auto',
+                resolve: {
+                    alias: {
+                        'vue': '@blueking/bkui-library',
+                        'bkui-vue$': 'bkui-vue/dist/index.esm.js',
+                        'mermaid$': path.resolve(__dirname, '../node_modules/mermaid/dist/mermaid.esm.mjs')
+                    }
+                },
+                use: {
+                    loader: 'babel-loader',
+                    options: {
+                        presets: [['@babel/preset-env', { modules: false, targets: { chrome: '60' } }]]
+                    }
+                }
+            },
+            {
                 test: /\.(png|jpe?g|gif|svg)(\?.*)?$/,
                 loader: 'url-loader',
                 options: {
