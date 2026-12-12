@@ -53,6 +53,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.periodictask.models import PeriodicTask
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.strings import standardize_name
@@ -234,6 +235,8 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
         # validate pipeline tree
         try:
             validate_web_pipeline_tree(pipeline_tree)
+            template_pipeline_tree = template.pipeline_tree if template else None
+            validate_executor_proxy(pipeline_tree, username, template_pipeline_tree=template_pipeline_tree)
         except PipelineException as e:
             message = str(e)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)

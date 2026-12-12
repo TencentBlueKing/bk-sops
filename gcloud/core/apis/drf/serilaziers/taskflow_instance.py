@@ -13,8 +13,10 @@ specific language governing permissions and limitations under the License.
 
 import json
 import typing
+from copy import deepcopy
 
 from django.utils import timezone
+from pipeline.core.constants import PE
 from pipeline.exceptions import PipelineException
 from rest_framework import serializers
 
@@ -25,8 +27,10 @@ from gcloud.core.apis.drf.serilaziers import ProjectSerializer
 from gcloud.core.apis.drf.serilaziers.taskflow import TaskSerializer
 from gcloud.core.models import Project
 from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from pipeline_web.parser.validator import validate_web_pipeline_tree
+from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
 
 class TaskFlowInstanceSerializer(TaskSerializer):
@@ -168,15 +172,29 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
         return project
 
     def validate_template(self, value):
-        template_source = self.initial_data["template_source"]
+        template_source = self.initial_data.get("template_source")
+        if template_source not in ("project", "common"):
+            raise serializers.ValidationError("不支持的模板来源")
         model_cls = TaskTemplate if template_source == "project" else CommonTemplate
         tenant_id = getattr(getattr(self.context.get("request"), "user", None), "tenant_id", "")
         filters = {"id": value, "is_deleted": False}
-        filters["project__tenant_id" if template_source == "project" else "tenant_id"] = tenant_id
+        if template_source == "project":
+            filters["project__tenant_id"] = tenant_id
+            project_id = self.initial_data.get("project")
+            if project_id is not None:
+                try:
+                    filters["project_id"] = int(project_id)
+                except (TypeError, ValueError):
+                    raise serializers.ValidationError(f"id={project_id}的项目不存在")
+        else:
+            filters["tenant_id"] = tenant_id
         try:
             template = model_cls.objects.get(**filters)
         except model_cls.DoesNotExist:
             raise serializers.ValidationError(f"id={value}的模板不存在")
+        if not getattr(template, "pipeline_template_id", None):
+            raise serializers.ValidationError(f"id={value}的模板数据异常")
+        self._validated_template = template
         return template
 
     def validate_create_method(self, value):
@@ -192,27 +210,128 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
     def validate_pipeline_tree(self, value):
         try:
             value = json.loads(value)
+        except (TypeError, ValueError) as e:
+            raise serializers.ValidationError(f"pipeline_tree格式不正确: {e}")
+        if not isinstance(value, dict) or not isinstance(value.get(PE.activities), dict) or not value[PE.activities]:
+            raise serializers.ValidationError("流程树缺少有效任务节点")
+        try:
             validate_web_pipeline_tree(value)
         except PipelineException as e:
             raise serializers.ValidationError(str(e))
         return value
 
+    @staticmethod
+    def _build_pipeline_tree_from_template(template, submitted_tree, username):
+        if not template or not getattr(template, "pipeline_template_id", None):
+            raise serializers.ValidationError("关联模板数据异常")
+
+        try:
+            origin_template_tree = template.get_pipeline_tree_by_version()
+        except Exception as e:
+            raise serializers.ValidationError(f"获取模板流程树失败: {e}")
+
+        if (
+            not isinstance(origin_template_tree, dict)
+            or not isinstance(origin_template_tree.get(PE.activities), dict)
+            or not origin_template_tree[PE.activities]
+        ):
+            raise serializers.ValidationError("模板流程树缺少有效任务节点")
+
+        if (
+            not isinstance(submitted_tree, dict)
+            or not isinstance(submitted_tree.get(PE.activities), dict)
+            or not submitted_tree[PE.activities]
+        ):
+            raise serializers.ValidationError("流程树缺少有效任务节点")
+
+        try:
+            validate_executor_proxy(submitted_tree, username, template_pipeline_tree=origin_template_tree)
+        except PipelineException as e:
+            raise serializers.ValidationError(str(e))
+
+        template_tree = deepcopy(origin_template_tree)
+        template_activities = template_tree[PE.activities]
+        submitted_activities = submitted_tree[PE.activities]
+
+        extra_activity_ids = [act_id for act_id in submitted_activities if act_id not in template_activities]
+        if extra_activity_ids:
+            raise serializers.ValidationError(f"流程树包含不属于模板的节点: {', '.join(extra_activity_ids)}")
+
+        exclude_task_nodes_id = []
+        for act_id, act in template_activities.items():
+            if act_id not in submitted_activities:
+                if not act.get("optional"):
+                    raise serializers.ValidationError(f"非可选节点[{act_id}]不可跳过")
+                exclude_task_nodes_id.append(act_id)
+
+        try:
+            PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(template_tree, exclude_task_nodes_id)
+        except Exception as e:
+            raise serializers.ValidationError(f"根据模板构建任务流程树失败: {e}")
+
+        if not template_tree.get(PE.activities):
+            raise serializers.ValidationError("任务流程树缺少有效任务节点")
+
+        submitted_constants = submitted_tree.get(PE.constants)
+        if not isinstance(submitted_constants, dict):
+            submitted_constants = {}
+
+        for key, constant in template_tree.get(PE.constants, {}).items():
+            if constant.get("is_meta") and "meta" not in constant:
+                constant["meta"] = deepcopy(constant)
+                if isinstance(constant.get("value"), dict):
+                    default_val = constant["value"].get("default")
+                    if default_val is None:
+                        default_val = constant["value"].get("default_text", "")
+                    if (
+                        constant.get("custom_type") == "text_value_select"
+                        and constant["value"].get("type") == "1"
+                        and isinstance(default_val, str)
+                    ):
+                        default_val = [item.strip() for item in default_val.split(",") if item.strip()]
+                    constant["value"] = default_val
+
+            if constant.get("show_type") == "hide" or constant.get("source_type") == "component_outputs":
+                continue
+
+            submitted_const = submitted_constants.get(key)
+            if isinstance(submitted_const, dict) and "value" in submitted_const:
+                constant["value"] = deepcopy(submitted_const["value"])
+
+        try:
+            validate_web_pipeline_tree(template_tree)
+            validate_executor_proxy(template_tree, username, template_pipeline_tree=origin_template_tree)
+        except PipelineException as e:
+            raise serializers.ValidationError(str(e))
+
+        return template_tree
+
     def validate(self, attrs):
         template_source = attrs.get("template_source")
+        template = attrs.get("template") or getattr(self, "_validated_template", None)
+        project = attrs.get("project")
         if attrs.get("create_method") == TaskCreateMethod.APP_MAKER.value:
             app_maker = self._app_maker
             if (
                 template_source != "project"
-                or attrs.get("project").id != app_maker.project_id
-                or attrs.get("template").id != app_maker.task_template_id
+                or project.id != app_maker.project_id
+                or template.id != app_maker.task_template_id
             ):
                 raise serializers.ValidationError("轻应用关联的项目或流程不匹配")
-        if template_source == "common":
-            template = attrs.get("template")
-            project_id = attrs.get("project").id
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), template)
+        if template_source == "project":
+            if getattr(template, "project_id", None) != project.id:
+                raise serializers.ValidationError("模板与目标项目不匹配")
+        elif template_source == "common":
+            result = CommonTemplate.objects.check_template_project_scope(str(project.id), template)
             if not result["result"]:
                 raise serializers.ValidationError(f"新建任务失败，{result['message']}")
+        else:
+            raise serializers.ValidationError("不支持的模板来源")
+
+        username = getattr(getattr(self.context.get("request"), "user", None), "username", "") or attrs.get(
+            "creator", ""
+        )
+        attrs["pipeline_tree"] = self._build_pipeline_tree_from_template(template, attrs.get("pipeline_tree"), username)
         return attrs
 
     class Meta:
