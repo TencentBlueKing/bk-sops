@@ -12,10 +12,14 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
+from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
+from django.http import JsonResponse
+
+from gcloud.core.utils.sites.open.tenant_tools import set_current_tenant_id
 
 logger = logging.getLogger("root")
 
@@ -75,10 +79,32 @@ class ApiGatewayJWTUserMiddleware:
         if hasattr(request, "user") and request.user.is_authenticated:
             return self.get_response(request)
 
-        jwt_user = (jwt_info.payload.get("user") or {}).copy()
+        payload = getattr(jwt_info, "payload", None) or {}
+        jwt_user = (payload.get("user") or {}).copy()
         jwt_user.setdefault("bk_username", jwt_user.pop("username", None))
-        tenant_id = request.headers.get("X-Bk-Tenant-Id")
+
+        app = getattr(request, "app", None)
+        jwt_app = payload.get("app") or {}
+        app_tenant_mode = getattr(app, "tenant_mode", None) or jwt_app.get("tenant_mode") or ""
+        app_tenant_id = getattr(app, "tenant_id", None) or jwt_app.get("tenant_id") or ""
+        header_tenant_id = (request.headers.get("X-Bk-Tenant-Id") or "").strip()
+
+        if app_tenant_mode == "single":
+            if not app_tenant_id:
+                return JsonResponse({"result": False, "message": "app tenant_id is missing"}, status=403)
+            if header_tenant_id and header_tenant_id != app_tenant_id:
+                return JsonResponse({"result": False, "message": "tenant_id does not match app tenant"}, status=403)
+            tenant_id = app_tenant_id
+        else:
+            tenant_id = header_tenant_id
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                if not tenant_id:
+                    return JsonResponse({"result": False, "message": "X-Bk-Tenant-Id header is required"}, status=403)
+            elif not tenant_id:
+                tenant_id = "default"
+
         jwt_user["tenant_id"] = tenant_id
 
-        request.user = self.get_user(request, gateway_name=jwt_info.gateway_name, **jwt_user)
+        request.user = self.get_user(request, gateway_name=getattr(jwt_info, "gateway_name", None), **jwt_user)
+        set_current_tenant_id(tenant_id or "")
         return self.get_response(request)

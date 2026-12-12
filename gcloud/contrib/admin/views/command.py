@@ -152,7 +152,15 @@ def batch_revoke_task(request):
     if not project_id:
         return JsonResponse({"result": False, "data": [], "message": "操作失败，project_id 不能为空"})
 
-    tasks = TaskFlowInstance.objects.filter(id__in=task_ids, project_id=project_id, is_deleted=False)
+    task_filters = {"id__in": task_ids, "project_id": project_id, "is_deleted": False}
+    tenant_id = None
+    if not getattr(request.user, "is_superuser", False):
+        tenant_id = getattr(request.user, "tenant_id", "")
+        if not tenant_id:
+            return JsonResponse({"result": False, "data": [], "message": "操作失败，租户信息不能为空"})
+        task_filters["project__tenant_id"] = tenant_id
+
+    tasks = TaskFlowInstance.objects.filter(**task_filters)
 
     logger.info(
         "start batch revoke task, task_count={}, tasks={}, project_id={}".format(
@@ -167,8 +175,11 @@ def batch_revoke_task(request):
             # 终止主任务
             force_tasks([task], request.user.username)
             # 终止子任务
-            task_ids = TaskFlowRelation.objects.filter(root_task_id=task.id).values_list("task_id", flat=True)
-            sub_tasks = TaskFlowInstance.objects.filter(id__in=task_ids, project_id=project_id, is_deleted=False)
+            sub_task_ids = TaskFlowRelation.objects.filter(root_task_id=task.id).values_list("task_id", flat=True)
+            sub_task_filters = {"id__in": sub_task_ids, "project_id": project_id, "is_deleted": False}
+            if tenant_id is not None:
+                sub_task_filters["project__tenant_id"] = tenant_id
+            sub_tasks = TaskFlowInstance.objects.filter(**sub_task_filters)
             force_tasks(sub_tasks, request.user.username)
         except Exception as e:
             logger.exception("revoked task failed, err={}".format(e))

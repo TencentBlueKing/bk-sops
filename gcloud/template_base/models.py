@@ -152,7 +152,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
 
         return result
 
-    def import_operation_check(self, template_data):
+    def import_operation_check(self, template_data, extra_filters=None):
 
         template = template_data["template"]
         pipeline_template = template_data["pipeline_template_data"]["template"]
@@ -164,9 +164,10 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             new_template.append({"id": tmpl["id"], "name": pipeline["name"]})
 
         override_template = []
-        existed_templates = self.filter(pk__in=list(template.keys()), is_deleted=False).select_related(
-            "pipeline_template"
-        )
+        existed_filters = {"pk__in": list(template.keys()), "is_deleted": False}
+        if extra_filters:
+            existed_filters.update(extra_filters)
+        existed_templates = self.filter(**existed_filters).select_related("pipeline_template")
         for tmpl in existed_templates:
             override_template.append(
                 {"id": tmpl.id, "name": tmpl.pipeline_template.name, "template_id": tmpl.pipeline_template.template_id}

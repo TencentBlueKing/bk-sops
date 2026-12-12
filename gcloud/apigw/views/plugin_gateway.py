@@ -125,17 +125,21 @@ def get_plugin_gateway_detail(request, plugin_id):
                 err_code.REQUEST_FORBIDDEN_INVALID.code,
             )
         try:
-            _caller_app_code(request)
+            caller_app_code = _caller_app_code(request)
         except PermissionError as e:
             return _error_response(str(e), err_code.REQUEST_FORBIDDEN_INVALID.code)
         try:
-            source_config = PluginGatewaySourceConfig.objects.get(source_key=source_key, is_enabled=True)
+            source_config = PluginGatewayExecutionService._get_source_config(
+                source_key=source_key, caller_app_code=caller_app_code
+            )
         except PluginGatewaySourceConfig.DoesNotExist:
             return _error_response(
                 "plugin gateway source({}) does not exist or is disabled".format(source_key),
                 err_code.CONTENT_NOT_EXIST.code,
                 ERROR_TYPE_SOURCE_UNREACHABLE,
             )
+        except PermissionError as e:
+            return _error_response(str(e), err_code.REQUEST_FORBIDDEN_INVALID.code)
     else:
         operator = _caller_username(request)
 
@@ -181,8 +185,14 @@ def create_plugin_gateway_run(request):
     if not serializer.is_valid():
         return _error_response(serializer.errors, err_code.REQUEST_PARAM_INVALID.code)
 
+    caller_username = _caller_username(request)
+    tenant_id = getattr(request.user, "tenant_id", "")
     payload = dict(serializer.validated_data)
-    payload.setdefault("operator", _caller_username(request))
+    payload["operator"] = caller_username
+    context = dict(payload.get("context") or {})
+    context["operator"] = caller_username
+    payload["context"] = context
+    payload["tenant_id"] = tenant_id
 
     try:
         run, _ = PluginGatewayExecutionService.create_run(

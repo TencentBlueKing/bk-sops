@@ -107,15 +107,25 @@ def serialize_process_data(process):
     return serialize(process)
 
 
+def get_admin_taskflow(request, task_id):
+    queryset = TaskFlowInstance.objects.all()
+    if not getattr(request.user, "is_superuser", False):
+        tenant_id = getattr(request.user, "tenant_id", "")
+        if not tenant_id:
+            raise TaskFlowInstance.DoesNotExist(f"task {task_id} not exist")
+        queryset = queryset.filter(project__tenant_id=tenant_id)
+    return queryset.get(id=task_id)
+
+
 @require_GET
 @iam_intercept(AdminViewViewInterceptor())
 def get_taskflow_v1_detail(request):
     task_id = request.GET.get("task_id")
 
     try:
-        taskflow = TaskFlowInstance.objects.get(id=task_id)
+        taskflow = get_admin_taskflow(request, task_id)
     except TaskFlowInstance.DoesNotExist:
-        return {"result": False, "message": f"task {task_id} not exist"}
+        return JsonResponse({"result": False, "message": f"task {task_id} not exist"})
 
     if taskflow.engine_ver != EngineConfig.ENGINE_VER_V1:
         return JsonResponse(
@@ -157,7 +167,10 @@ def get_taskflow_v1_node_detail(request):
         "ex_data": "",
     }
 
-    taskflow = TaskFlowInstance.objects.get(id=task_id)
+    try:
+        taskflow = get_admin_taskflow(request, task_id)
+    except TaskFlowInstance.DoesNotExist:
+        return JsonResponse({"result": False, "message": f"task {task_id} not exist"})
 
     if taskflow.engine_ver != EngineConfig.ENGINE_VER_V1:
         return JsonResponse(
@@ -261,6 +274,17 @@ def get_taskflow_v1_node_detail(request):
 def get_node_v1_history_log(request):
     node_id = request.GET.get("node_id")
     history_id = request.GET.get("history_id")
+    task_id = request.GET.get("task_id") or request.GET.get("instance_id")
+
+    if not getattr(request.user, "is_superuser", False) or task_id:
+        if not task_id:
+            return JsonResponse({"result": False, "message": "task_id is required"})
+        try:
+            taskflow = get_admin_taskflow(request, task_id)
+        except TaskFlowInstance.DoesNotExist:
+            return JsonResponse({"result": False, "message": f"task {task_id} not exist"})
+        if not taskflow.has_node(node_id):
+            return JsonResponse({"result": False, "message": f"task[{task_id}] does not have node[{node_id}]"})
 
     data = {"log": handle_plain_log(task_service.get_plain_log_for_node(node_id, history_id))}
 
@@ -274,7 +298,10 @@ def upsert_taskflow_v2_context(request):
     context = data.get("context")
     task_id = data.get("task_id")
 
-    taskflow = TaskFlowInstance.objects.get(id=task_id)
+    try:
+        taskflow = get_admin_taskflow(request, task_id)
+    except TaskFlowInstance.DoesNotExist:
+        return JsonResponse({"result": False, "message": f"task {task_id} not exist"})
     runtime = BambooDjangoRuntime()
     context_values = {
         key: ContextValue(key=key, type=ContextValueType.PLAIN, value=value) for key, value in context.items()
