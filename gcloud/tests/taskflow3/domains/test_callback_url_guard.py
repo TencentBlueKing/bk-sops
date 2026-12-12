@@ -22,6 +22,7 @@ from requests import Response
 from gcloud.constants import CallbackStatus
 from gcloud.taskflow3.celery.tasks import task_callback
 from gcloud.taskflow3.domains.callback import TaskCallBacker
+from gcloud.utils.validate import PinnedAddressHTTPAdapter
 
 
 @contextmanager
@@ -38,17 +39,17 @@ class TaskCallBackerUrlGuardTestCase(SimpleTestCase):
             record_filter.return_value.first.return_value = record
             return TaskCallBacker(1), record
 
-    @patch("gcloud.taskflow3.domains.callback.requests.post")
+    @patch("gcloud.utils.validate.requests.Session.request")
     @patch("gcloud.taskflow3.domains.callback.settings", MagicMock())
     @patch("gcloud.taskflow3.domains.callback.redis_lock", acquired_lock)
     @patch("gcloud.taskflow3.domains.callback.OutboundCallbackValidator.validate", return_value=(False, []))
-    def test_rejected_host_is_marked_failed_without_retry(self, _validate, post):
+    def test_rejected_host_is_marked_failed_without_retry(self, _validate, session_request):
         callbacker, record = self.build_callbacker()
 
         result = callbacker._url_callback()
 
         self.assertIsNone(result)
-        post.assert_not_called()
+        session_request.assert_not_called()
         self.assertEqual(record.status, CallbackStatus.FAIL.value)
         self.assertEqual(json.loads(record.extra_info)["callback_error"], "callback_url host is not allowed")
         record.save.assert_called_once()
@@ -61,27 +62,53 @@ class TaskCallBackerUrlGuardTestCase(SimpleTestCase):
     @patch("gcloud.taskflow3.domains.callback.settings", MagicMock())
     @patch("gcloud.taskflow3.domains.callback.redis_lock", acquired_lock)
     @patch("gcloud.utils.validate.socket.getaddrinfo", side_effect=socket.gaierror(socket.EAI_AGAIN, "temporary"))
-    @patch("gcloud.taskflow3.domains.callback.requests.post")
-    def test_dns_failure_is_retried_without_sending(self, post, lookup):
+    @patch("gcloud.utils.validate.requests.Session.request")
+    def test_dns_failure_is_retried_without_sending(self, session_request, lookup):
         callbacker, record = self.build_callbacker()
         with patch("gcloud.taskflow3.celery.tasks.TaskCallBacker", return_value=callbacker):
             with patch.object(task_callback, "apply_async") as enqueue:
                 task_callback(task_id=1)
 
         lookup.assert_called_once()
-        post.assert_not_called()
+        session_request.assert_not_called()
         record.save.assert_not_called()
         self.assertEqual(enqueue.call_args.kwargs["kwargs"]["retry_times"], 1)
 
     @patch("gcloud.taskflow3.domains.callback.settings", MagicMock())
     @patch("gcloud.taskflow3.domains.callback.redis_lock", acquired_lock)
     @patch("gcloud.taskflow3.domains.callback.OutboundCallbackValidator.validate", return_value=(True, []))
-    @patch("gcloud.taskflow3.domains.callback.requests.post")
-    def test_redirect_is_not_success_or_followed(self, post, _validate):
+    @patch("gcloud.utils.validate.requests.Session.request")
+    def test_redirect_is_not_success_or_followed(self, session_request, _validate):
         callbacker, _record = self.build_callbacker()
         response = Response()
         response.status_code = 302
-        post.return_value = response
+        session_request.return_value = response
 
         self.assertFalse(callbacker.callback())
-        self.assertIs(post.call_args.kwargs["allow_redirects"], False)
+        self.assertIs(session_request.call_args.kwargs["allow_redirects"], False)
+
+    @override_settings(
+        ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK=True,
+        ALLOWED_OUTBOUND_CALLBACK_DOMAINS="callback.example.net",
+    )
+    @patch("gcloud.taskflow3.domains.callback.settings", MagicMock())
+    @patch("gcloud.taskflow3.domains.callback.redis_lock", acquired_lock)
+    @patch("gcloud.utils.validate.socket.getaddrinfo", return_value=[(0, 0, 0, "", ("93.184.216.34", 0))])
+    def test_callback_pins_resolved_ip_with_single_dns_lookup(self, lookup):
+        callbacker, _record = self.build_callbacker()
+        mounted_adapters = []
+
+        def fake_request(session_self, *args, **kwargs):
+            mounted_adapters.append(session_self.adapters.get("https://"))
+            response = Response()
+            response.status_code = 200
+            return response
+
+        with patch("gcloud.utils.validate.requests.Session.request", autospec=True, side_effect=fake_request):
+            self.assertTrue(callbacker.callback())
+
+        lookup.assert_called_once()
+        self.assertEqual(len(mounted_adapters), 1)
+        self.assertIsInstance(mounted_adapters[0], PinnedAddressHTTPAdapter)
+        self.assertEqual(mounted_adapters[0].resolved_ip, "93.184.216.34")
+        self.assertEqual(mounted_adapters[0].original_hostname, "callback.example.net")

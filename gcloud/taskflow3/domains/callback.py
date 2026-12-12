@@ -13,7 +13,6 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 
-import requests
 from bamboo_engine import states
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -25,7 +24,7 @@ from gcloud.constants import CallbackStatus
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowRelation
 from gcloud.utils.redis_lock import redis_lock
-from gcloud.utils.validate import OutboundCallbackValidator
+from gcloud.utils.validate import OutboundCallbackValidator, OutboundRequestValidationError, safe_outbound_request
 
 logger = logging.getLogger("root")
 
@@ -99,9 +98,25 @@ class TaskCallBacker:
                 logger.error(f"[TaskCallBacker _url_callback] get lock error: {err}")
                 return None
             url = self.record.url
-            # Let DNS failures propagate to the existing Celery retry path.
-            valid_url, _allowed_domains = OutboundCallbackValidator.validate(url, raise_on_dns_error=True)
-            if not valid_url:
+            callback_version = self.record_extra_info.get("callback_version")
+            payload_kwargs = (
+                {"json": self.extra_info}
+                if callback_version == TaskCallBackRecord.CALLBACK_VERSION_V2
+                else {"data": self.extra_info}
+            )
+            try:
+                # Let DNS failures propagate to the existing Celery retry path.
+                response = safe_outbound_request(
+                    method="POST",
+                    url=url,
+                    validator=lambda target_url: OutboundCallbackValidator.validate(
+                        target_url, raise_on_dns_error=True
+                    ),
+                    max_redirects=0,
+                    timeout=10,
+                    **payload_kwargs,
+                )
+            except OutboundRequestValidationError:
                 # 白名单拦截是确定结果，重试不会成功：直接记为失败并写明原因，返回 None 停止重试
                 logger.error("[TaskCallBacker _url_callback] task_id=%s host is not allowed", self.task_id)
                 self.update_record(
@@ -112,11 +127,6 @@ class TaskCallBacker:
                     callback_time=timezone.now(),
                 )
                 return None
-            callback_version = self.record_extra_info.get("callback_version")
-            if callback_version == TaskCallBackRecord.CALLBACK_VERSION_V2:
-                response = requests.post(url, json=self.extra_info, timeout=10, allow_redirects=False)
-            else:
-                response = requests.post(url, data=self.extra_info, timeout=10, allow_redirects=False)
             if 200 <= response.status_code < 300:
                 return True
             logger.warning("Task callback failed: task_id=%s status_code=%s", self.task_id, response.status_code)

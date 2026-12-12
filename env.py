@@ -35,6 +35,13 @@ def _get_int_env(name, default):
         return default
 
 
+def _get_bool_env(name, default):
+    value = os.getenv(name)
+    if value in (None, ""):
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
 # 蓝鲸监控自定义上报配置
 BK_MONITOR_REPORT_ENABLE = int(os.getenv("MONITOR_REPORT_ENABLE", 0)) == 1
 BK_MONITOR_REPORT_URL = os.getenv("MONITOR_REPORT_URL")
@@ -97,7 +104,7 @@ ENABLE_MULTI_TENANT_MODE = (
 
 # 系统默认管理员用户名（支持随机化）
 # 未配置时默认 "bk_admin"
-BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME",  "bk_admin")
+BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME", "bk_admin")
 
 # 网关管理员（使用系统管理员作为默认值）
 BK_APIGW_MANAGER_MAINTAINERS = os.getenv("BK_APIGW_MANAGER_MAINTAINERS", BK_ADMIN_USERNAME).split(",")
@@ -294,6 +301,10 @@ BKPAAS_USER_URL = os.getenv("BKPAAS_USER_URL")
 # 允许的HTTP插件域名
 ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = bool(int(os.getenv("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", 1)))
 ALLOWED_HTTP_PLUGIN_DOMAINS = os.getenv("ALLOWED_HTTP_PLUGIN_DOMAINS", "")
+# HTTP 插件与远程下拉数据源 TLS 证书校验开关，默认开启；内网自签名环境可通过 0/false 关闭
+HTTP_PLUGIN_VERIFY_SSL = _get_bool_env("BKAPP_HTTP_PLUGIN_VERIFY_SSL", True)
+# HTTP 插件与远程下拉数据源最大重定向跳数，0 表示禁止跟随重定向
+HTTP_PLUGIN_MAX_REDIRECTS = max(0, _get_int_env("BKAPP_HTTP_PLUGIN_MAX_REDIRECTS", 3))
 
 # 任务回调、模板 webhook、AI 群通知的出站地址白名单，与 HTTP 插件白名单分开配置
 ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = bool(int(os.getenv("BKAPP_ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", 1)))
