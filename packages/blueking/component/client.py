@@ -22,7 +22,7 @@ import requests
 import ujson as json
 
 from . import collections, conf
-from .utils import get_signature
+from .utils import dump_masked, get_signature, mask_headers, mask_url_query
 
 # shutdown urllib3's warning
 try:
@@ -119,8 +119,16 @@ class BaseComponentClient(object):
         # determine whether access test environment of third-party system
         headers = kwargs.pop("headers", {})
         self._pre_process_headers(method, headers, params, data)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Calling %s %s with params=%s, data=%s, headers=%s",
+                method,
+                mask_url_query(url),
+                dump_masked(params),
+                dump_masked(data),
+                mask_headers(headers),
+            )
         params, data = self.merge_params_data_with_common_args(method, params, data, enable_app_secret=True)
-        logger.debug("Calling %s %s with params=%s, data=%s, headers=%s", method, url, params, data, headers)
         return requests.request(method, url, params=params, data=data, verify=False, headers=headers, **kwargs)
 
     def __getattr__(self, key):
@@ -154,7 +162,15 @@ class ComponentClientWithSignature(BaseComponentClient):
         params.update({"bk_timestamp": int(time.time()), "bk_nonce": random.randint(1, 2147483647)})
         params["bk_signature"] = get_signature(method, url_path, self.app_secret, params=params, data=data)
 
-        logger.debug("Calling %s %s with params=%s, data=%s", method, url, params, data)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Calling %s %s with params=%s, data=%s, headers=%s",
+                method,
+                mask_url_query(url),
+                dump_masked(params),
+                dump_masked(data),
+                mask_headers(headers),
+            )
         return requests.request(method, url, params=params, data=data, verify=False, headers=headers, **kwargs)
 
 

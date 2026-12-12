@@ -13,7 +13,9 @@ specific language governing permissions and limitations under the License.
 
 import json
 import time
+from types import SimpleNamespace
 
+from bamboo_engine import states as bamboo_engine_states
 from cryptography.fernet import Fernet
 from django.test import RequestFactory, SimpleTestCase
 from mock import MagicMock, patch
@@ -63,3 +65,95 @@ class NodeCallbackV4LogTestCase(SimpleTestCase):
             response = node_callback(request, token)
 
         self.assertEqual(response.status_code, 400)
+
+    def test_schedule_not_found_does_not_enqueue_retry_when_v2_node_is_terminal(self):
+        callback_key = Fernet.generate_key()
+        token = Fernet(callback_key).encrypt(b"2:node_id:node_version").decode()
+        request = RequestFactory().post(
+            "/taskflow/api/v4/nodes/callback/{}/".format(token),
+            data=json.dumps({"status": 3}),
+            content_type="application/json",
+        )
+        dispatcher = MagicMock()
+        dispatcher.dispatch.return_value = {
+            "result": False,
+            "message": "Schedule matching query does not exist.",
+            "code": 3599999,
+        }
+        trace_context = MagicMock()
+
+        for terminal_state in (
+            bamboo_engine_states.FINISHED,
+            bamboo_engine_states.FAILED,
+            bamboo_engine_states.REVOKED,
+        ):
+            with self.subTest(terminal_state=terminal_state):
+                runtime = MagicMock()
+                runtime.get_state_or_none.return_value = SimpleNamespace(name=terminal_state, version="node_version")
+                with self.settings(CALLBACK_KEY=callback_key):
+                    with patch("gcloud.taskflow3.apis.django.v4.node_callback.env.NODE_CALLBACK_RETRY_TIMES", 1):
+                        with patch("gcloud.taskflow3.apis.django.v4.node_callback.time.sleep"):
+                            with patch(
+                                "gcloud.taskflow3.apis.django.v4.node_callback.NodeCommandDispatcher",
+                                return_value=dispatcher,
+                            ):
+                                with patch(
+                                    "gcloud.taskflow3.apis.django.v4.node_callback.start_trace",
+                                    return_value=trace_context,
+                                ):
+                                    with patch(
+                                        "gcloud.taskflow3.apis.django.v4.node_callback.BambooDjangoRuntime",
+                                        return_value=runtime,
+                                    ):
+                                        with patch(
+                                            "gcloud.taskflow3.apis.django.v4.node_callback."
+                                            "async_node_callback_retry.apply_async"
+                                        ) as mock_retry:
+                                            response = node_callback(request, token)
+
+                self.assertEqual(response.status_code, 200)
+                mock_retry.assert_not_called()
+
+    def test_schedule_not_found_enqueues_retry_when_v2_node_is_running(self):
+        callback_key = Fernet.generate_key()
+        token = Fernet(callback_key).encrypt(b"2:node_id:node_version").decode()
+        request = RequestFactory().post(
+            "/taskflow/api/v4/nodes/callback/{}/".format(token),
+            data=json.dumps({"status": 3}),
+            content_type="application/json",
+        )
+        dispatcher = MagicMock()
+        dispatcher.dispatch.return_value = {
+            "result": False,
+            "message": "Schedule matching query does not exist.",
+            "code": 3599999,
+        }
+        runtime = MagicMock()
+        runtime.get_state_or_none.return_value = SimpleNamespace(
+            name=bamboo_engine_states.RUNNING, version="node_version"
+        )
+        trace_context = MagicMock()
+
+        with self.settings(CALLBACK_KEY=callback_key):
+            with patch("gcloud.taskflow3.apis.django.v4.node_callback.env.NODE_CALLBACK_RETRY_TIMES", 1):
+                with patch("gcloud.taskflow3.apis.django.v4.node_callback.time.sleep"):
+                    with patch(
+                        "gcloud.taskflow3.apis.django.v4.node_callback.NodeCommandDispatcher",
+                        return_value=dispatcher,
+                    ):
+                        with patch(
+                            "gcloud.taskflow3.apis.django.v4.node_callback.start_trace",
+                            return_value=trace_context,
+                        ):
+                            with patch(
+                                "gcloud.taskflow3.apis.django.v4.node_callback.BambooDjangoRuntime",
+                                return_value=runtime,
+                            ):
+                                with patch(
+                                    "gcloud.taskflow3.apis.django.v4.node_callback."
+                                    "async_node_callback_retry.apply_async"
+                                ) as mock_retry:
+                                    response = node_callback(request, token)
+
+        self.assertEqual(response.status_code, 200)
+        mock_retry.assert_called_once()

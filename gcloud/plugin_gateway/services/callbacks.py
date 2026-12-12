@@ -14,13 +14,19 @@ specific language governing permissions and limitations under the License.
 import logging
 import time
 
-import requests
 import ujson as json
+from django.conf import settings
 from django.utils import timezone
 from requests import RequestException
 
-from gcloud.plugin_gateway.models import PluginGatewayRun
+from gcloud.plugin_gateway.models import PluginGatewayRun, PluginGatewaySourceConfig
 from gcloud.utils import crypto
+from gcloud.utils.validate import (
+    OutboundRequestValidationError,
+    get_url_hostname,
+    host_resolves_to_safe_ips,
+    safe_outbound_request,
+)
 
 logger = logging.getLogger("root")
 
@@ -80,11 +86,19 @@ class PluginGatewayCallbackService:
         }
         callback_headers = {"X-Callback-Token": crypto.decrypt(run.callback_token)}
 
+        source_config = (
+            PluginGatewaySourceConfig.objects.filter(source_key=run.source_key)
+            .only("callback_domain_allow_list")
+            .first()
+        )
+        allowed_domains = (source_config.callback_domain_allow_list or []) if source_config is not None else None
+
         delivered = cls._post_with_retries(
             open_plugin_run_id=open_plugin_run_id,
             callback_url=run.callback_url,
             payload=callback_payload,
             headers=callback_headers,
+            allowed_domains=allowed_domains,
         )
 
         if delivered:
@@ -92,14 +106,50 @@ class PluginGatewayCallbackService:
             run.save(update_fields=["callback_delivered_at", "update_time"])
         return delivered
 
+    @staticmethod
+    def _validate_callback_url(url, allowed_domains=None):
+        hostname = get_url_hostname(url)
+        if not hostname:
+            return False, list(allowed_domains or [])
+        if allowed_domains is not None and hostname not in allowed_domains:
+            return False, list(allowed_domains)
+        allow_private = getattr(settings, "ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP", False)
+        if not host_resolves_to_safe_ips(hostname, allow_private=allow_private, raise_on_dns_error=True):
+            return False, list(allowed_domains or [])
+        return True, []
+
     @classmethod
-    def _post_with_retries(cls, open_plugin_run_id, callback_url, payload, headers):
+    def _post_with_retries(cls, open_plugin_run_id, callback_url, payload, headers, allowed_domains=None):
+        def _validator(target_url):
+            return cls._validate_callback_url(target_url, allowed_domains=allowed_domains)
+
         for attempt in range(1, cls.MAX_CALLBACK_RETRIES + 1):
             try:
-                response = requests.post(callback_url, json=payload, headers=headers, timeout=10)
+                response = safe_outbound_request(
+                    method="POST",
+                    url=callback_url,
+                    validator=_validator,
+                    max_redirects=0,
+                    json=payload,
+                    headers=headers,
+                    timeout=10,
+                )
+                if 300 <= response.status_code < 400:
+                    logger.warning(
+                        "[plugin_gateway] callback redirects are not allowed, run_id=%s status_code=%s",
+                        open_plugin_run_id,
+                        response.status_code,
+                    )
+                    return False
                 response.raise_for_status()
                 return True
-            except RequestException as e:
+            except OutboundRequestValidationError:
+                logger.error(
+                    "[plugin_gateway] callback url is not allowed, run_id=%s",
+                    open_plugin_run_id,
+                )
+                return False
+            except (RequestException, OSError) as e:
                 if attempt == cls.MAX_CALLBACK_RETRIES:
                     logger.exception(
                         "[plugin_gateway] callback request failed after retries, run_id=%s callback_url=%s error=%s",

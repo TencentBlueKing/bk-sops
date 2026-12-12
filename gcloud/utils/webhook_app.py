@@ -11,11 +11,15 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
+
 from webhook.apps import WebhookConfig
 from webhook.requester import Requester
 from webhook.requester.base import RequestResult
 
-from gcloud.utils.validate import OutboundCallbackValidator
+from gcloud.utils.validate import OutboundCallbackValidator, OutboundRequestValidationError, safe_outbound_request
+
+logger = logging.getLogger("root")
 
 
 class SopsWebhookRequester(Requester):
@@ -23,14 +27,27 @@ class SopsWebhookRequester(Requester):
         super().__init__({**config, "allow_redirects": False})
 
     def request(self, *args, **kwargs):
-        valid_url, _allowed_domains = OutboundCallbackValidator.validate(self.request_config["url"])
-        if not valid_url:
+        request_config = dict(self.request_config)
+        method = request_config.pop("method", "GET")
+        url = request_config.pop("url", "")
+        request_config.pop("allow_redirects", None)
+        try:
+            response = safe_outbound_request(
+                method=method,
+                url=url,
+                validator=OutboundCallbackValidator.validate,
+                max_redirects=0,
+                **request_config,
+            )
+        except OutboundRequestValidationError:
             return RequestResult(result=False, exe_data="webhook host is not allowed")
+        except Exception as e:
+            logger.exception("[SopsWebhookRequester.request error] %s", e)
+            return RequestResult(result=False, exe_data=str(e))
 
-        result = super().request(*args, **kwargs)
-        if result.response is not None and 300 <= result.response.status_code < 400:
-            return RequestResult(result=False, response=result.response, exe_data="webhook redirects are not allowed")
-        return result
+        if response is not None and 300 <= response.status_code < 400:
+            return RequestResult(result=False, response=response, exe_data="webhook redirects are not allowed")
+        return RequestResult(result=True, response=response)
 
 
 class SopsWebhookConfig(WebhookConfig):
