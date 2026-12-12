@@ -21,11 +21,14 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.core import constants as pipeline_constants
 from pipeline.engine import states as pipeline_states
 from pipeline.engine.utils import calculate_elapsed_time
+from pipeline.exceptions import PipelineException
 
 from gcloud.constants import TaskExtraStatus
 from gcloud.utils.dates import format_datetime
 
 logger = logging.getLogger("root")
+
+RESERVED_EXECUTOR_PROXY_KEY = "__executor_proxy"
 
 
 def _format_status_time(status_tree):
@@ -85,9 +88,9 @@ def find_nodes_from_pipeline_tree(
     for act_id, act in pipeline_tree[pipeline_constants.PE.activities].items():
         if act["type"] == pipeline_constants.PE.SubProcess:
             # 非独立子流程继续递归查找
-            child_node_infos_gby_code: typing.Dict[str, typing.List[typing.Dict[str, typing.Any]]] = (
-                find_nodes_from_pipeline_tree(act[pipeline_constants.PE.pipeline], codes)
-            )
+            child_node_infos_gby_code: typing.Dict[
+                str, typing.List[typing.Dict[str, typing.Any]]
+            ] = find_nodes_from_pipeline_tree(act[pipeline_constants.PE.pipeline], codes)
             # 子树查找结果同父流程合并
             for code in codes:
                 node_infos_gby_code[code].extend(child_node_infos_gby_code.get(code) or [])
@@ -173,3 +176,100 @@ def parse_node_timeout_configs(pipeline_tree: dict) -> list:
                 continue
             configs.append({"action": action, "node_id": act_id, "timeout": timeout_seconds})
     return {"result": True, "data": configs, "message": ""}
+
+
+def validate_executor_proxy(
+    pipeline_tree: Optional[dict],
+    username: str,
+    template_pipeline_tree: Optional[dict] = None,
+) -> None:
+    """
+    校验流程树中节点的 executor_proxy 配置与内部保留字段。
+
+    规则：
+    1. 节点 component.data 与 component.inputs 中不允许直接携带 __executor_proxy。
+    2. 节点 executor_proxy 仅允许为空、等于当前操作人 username，或与模板原配置一致（且节点类型与插件 code 未变更）。
+    """
+    if not isinstance(pipeline_tree, dict):
+        return
+
+    activities = pipeline_tree.get(pipeline_constants.PE.activities)
+    if not isinstance(activities, dict):
+        return
+
+    template_activities = (
+        template_pipeline_tree.get(pipeline_constants.PE.activities)
+        if isinstance(template_pipeline_tree, dict)
+        else None
+    )
+    if not isinstance(template_activities, dict):
+        template_activities = {}
+
+    for act_id, act in activities.items():
+        if not isinstance(act, dict):
+            continue
+
+        component = act.get(pipeline_constants.PE.component)
+        if isinstance(component, dict):
+            comp_data = component.get("data")
+            comp_inputs = component.get("inputs")
+            if (isinstance(comp_data, dict) and RESERVED_EXECUTOR_PROXY_KEY in comp_data) or (
+                isinstance(comp_inputs, dict) and RESERVED_EXECUTOR_PROXY_KEY in comp_inputs
+            ):
+                raise PipelineException(
+                    _("节点[ID: {act_id}]参数包含内部保留字段 {key}").format(act_id=act_id, key=RESERVED_EXECUTOR_PROXY_KEY)
+                )
+
+        template_act = template_activities.get(act_id)
+        executor_proxy = act.get("executor_proxy")
+        if executor_proxy:
+            if not isinstance(executor_proxy, str):
+                raise PipelineException(_("节点[ID: {act_id}]执行代理人格式不正确").format(act_id=act_id))
+            if executor_proxy != username:
+                template_proxy = template_act.get("executor_proxy") if isinstance(template_act, dict) else None
+                if not isinstance(template_act, dict) or executor_proxy != template_proxy:
+                    raise PipelineException(_("节点[ID: {act_id}]执行代理人仅可设置为本人或保持模板原有配置").format(act_id=act_id))
+                act_code = component.get(pipeline_constants.PE.code) if isinstance(component, dict) else None
+                template_component = template_act.get(pipeline_constants.PE.component)
+                template_code = (
+                    template_component.get(pipeline_constants.PE.code) if isinstance(template_component, dict) else None
+                )
+                if (
+                    act.get(pipeline_constants.PE.type) != template_act.get(pipeline_constants.PE.type)
+                    or act_code != template_code
+                ):
+                    raise PipelineException(_("节点[ID: {act_id}]组件配置已变更，执行代理人仅可设置为本人").format(act_id=act_id))
+
+        if act.get(pipeline_constants.PE.type) == pipeline_constants.PE.SubProcess and isinstance(
+            act.get(pipeline_constants.PE.pipeline), dict
+        ):
+            template_sub_pipeline = (
+                template_act.get(pipeline_constants.PE.pipeline) if isinstance(template_act, dict) else None
+            )
+            validate_executor_proxy(
+                act[pipeline_constants.PE.pipeline],
+                username,
+                template_pipeline_tree=template_sub_pipeline,
+            )
+
+        if isinstance(component, dict):
+            comp_data = component.get("data")
+            if isinstance(comp_data, dict):
+                subproc_field = comp_data.get("subprocess")
+                if isinstance(subproc_field, dict):
+                    subproc_value = subproc_field.get("value")
+                    if isinstance(subproc_value, dict) and isinstance(
+                        subproc_value.get(pipeline_constants.PE.pipeline), dict
+                    ):
+                        template_sub_pipeline = None
+                        if isinstance(template_act, dict):
+                            tmpl_comp = template_act.get(pipeline_constants.PE.component)
+                            if isinstance(tmpl_comp, dict) and isinstance(tmpl_comp.get("data"), dict):
+                                tmpl_subproc = tmpl_comp["data"].get("subprocess")
+                                if isinstance(tmpl_subproc, dict) and isinstance(tmpl_subproc.get("value"), dict):
+                                    template_sub_pipeline = tmpl_subproc["value"].get(pipeline_constants.PE.pipeline)
+                        validate_executor_proxy(
+                            subproc_value[pipeline_constants.PE.pipeline],
+                            username,
+                            template_pipeline_tree=template_sub_pipeline,
+                        )

@@ -85,26 +85,48 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
 
     @ensure_return_is_dict
     def retry_v1(self, operator: str, **kwargs) -> dict:
-        return task_service.retry_activity(act_id=self.node_id, inputs=kwargs["inputs"])
+        inputs = dict(kwargs["inputs"]) if isinstance(kwargs.get("inputs"), dict) else kwargs.get("inputs")
+        if isinstance(inputs, dict):
+            inputs.pop("__executor_proxy", None)
+        return task_service.retry_activity(act_id=self.node_id, inputs=inputs)
 
     @ensure_return_is_dict
     def retry_v2(self, operator: str, **kwargs) -> dict:
-        # 重试时确保不会丢失节点配置的执行代理人信息
+        # 重试时校验节点执行代理人与参数变更状态，避免丢失或误用内部保留字段
         runtime = BambooDjangoRuntime()
         api_result = bamboo_engine_api.get_data(runtime=runtime, node_id=self.node_id)
         if not api_result.result:
             return api_result
-        if "__executor_proxy" in api_result.data["inputs"] and kwargs["inputs"]:
-            kwargs["inputs"]["__executor_proxy"] = api_result.data["inputs"]["__executor_proxy"]["value"]
-        if kwargs["inputs"]:
-            render_keys = kwargs["inputs"].get("_escape_render_keys", [])
-            for k, v in api_result.data["inputs"].items():
-                if v.get("need_render") is False and k not in render_keys:
+
+        raw_inputs = kwargs.get("inputs")
+        inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+        inputs.pop("__executor_proxy", None)
+
+        orig_inputs = api_result.data.get("inputs") or {}
+        orig_proxy_entry = orig_inputs.get("__executor_proxy")
+        orig_proxy = orig_proxy_entry.get("value") if isinstance(orig_proxy_entry, dict) else None
+
+        if inputs and orig_proxy:
+            internal_keys = {"__executor_proxy", "_escape_render_keys", "_loop", "_inner_loop"}
+            orig_param_values = {
+                k: v.get("value") if isinstance(v, dict) else v
+                for k, v in orig_inputs.items()
+                if k not in internal_keys
+            }
+            submitted_param_values = {k: v for k, v in inputs.items() if k not in internal_keys}
+            inputs_modified = submitted_param_values != orig_param_values
+            if operator == orig_proxy or not inputs_modified:
+                inputs["__executor_proxy"] = orig_proxy
+
+        if inputs:
+            render_keys = list(inputs.get("_escape_render_keys", []))
+            for k, v in orig_inputs.items():
+                if isinstance(v, dict) and v.get("need_render") is False and k in inputs and k not in render_keys:
                     render_keys.append(k)
             if render_keys:
-                kwargs["inputs"]["_escape_render_keys"] = render_keys
+                inputs["_escape_render_keys"] = render_keys
         # 数据为空的情况传入 None, v2 engine api 不认为 {} 是空数据
-        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=kwargs["inputs"] or None)
+        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=inputs or None)
 
     @ensure_return_is_dict
     def skip_v1(self, operator: str, **kwargs) -> dict:

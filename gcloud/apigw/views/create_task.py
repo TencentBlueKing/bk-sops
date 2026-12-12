@@ -44,6 +44,7 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import CreateTaskInterceptor
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance, TimeoutNodeConfig
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_pipeline_node_name
@@ -193,6 +194,13 @@ def create_task(request, template_id, project_id):
             message = "[API] create_task get invalid pipeline_tree: %s" % str(e)
             logger.exception(message)
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
+
+        try:
+            validate_executor_proxy(pipeline_tree, request.user.username, template_pipeline_tree=tmpl.pipeline_tree)
+        except PipelineException as e:
+            message = "[API] create_task get invalid executor_proxy: %s" % str(e)
+            logger.warning(message)
+            return {"result": False, "message": str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
         pipeline_instance_kwargs["pipeline_tree"] = pipeline_tree
 

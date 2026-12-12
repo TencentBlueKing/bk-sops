@@ -19,6 +19,7 @@ from pipeline.exceptions import PipelineException
 from pipeline.models import PipelineTemplate, TemplateRelationship
 
 from gcloud.constants import TEMPLATE_NODE_NAME_MAX_LENGTH
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
 from pipeline_web.core.models import NodeInTemplate
@@ -58,6 +59,7 @@ class TemplateManager:
 
         try:
             validate_web_pipeline_tree(pipeline_tree)
+            validate_executor_proxy(pipeline_tree, creator)
         except PipelineException as e:
             message = _(f"保存流程失败: 流程树合法性校验失败, 请检查流程. 失败原因: {e} | create_pipeline")
             logger.error(message)
@@ -171,8 +173,12 @@ class TemplateManager:
 
         if pipeline_tree:
             standardize_pipeline_node_name(pipeline_tree)
+            old_pipeline_tree = getattr(pipeline_template, "data", None)
+            if not isinstance(old_pipeline_tree, dict):
+                old_pipeline_tree = None
             try:
                 validate_web_pipeline_tree(pipeline_tree)
+                validate_executor_proxy(pipeline_tree, editor, template_pipeline_tree=old_pipeline_tree)
             except PipelineException as e:
                 message = _(f"保存流程失败: 流程树合法性校验失败, 请检查流程. 失败原因: {e} | update_pipeline")
                 logger.error(message)
