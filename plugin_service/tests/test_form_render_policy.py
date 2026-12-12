@@ -15,6 +15,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
 
+from plugin_service import env as plugin_service_env
 from plugin_service.api import _apply_plugin_form_render_policy
 
 SAMPLE_RENDERFORM = "(function () { $.atoms.demo_plugin = [{ tag_code: 'name', type: 'input' }]; })();"
@@ -31,6 +32,17 @@ class PluginFormRenderPolicyHelperTestCase(SimpleTestCase):
             "inputs": SAMPLE_INPUTS,
             "forms": {"renderform": SAMPLE_RENDERFORM},
         }
+
+    def test_default_mode_is_declarative_only(self):
+        self.assertEqual(plugin_service_env.PLUGIN_SERVICE_RENDERFORM_MODE, "declarative_only")
+        data = self._build_detail_data()
+        with patch("plugin_service.api.env.PLUGIN_SERVICE_RENDERFORM_MODE", ""), patch(
+            "plugin_service.api.env.PLUGIN_SERVICE_RENDERFORM_ALLOWLIST", frozenset({"demo_plugin"})
+        ):
+            result = _apply_plugin_form_render_policy("demo_plugin", data)
+
+        self.assertEqual(result["forms"]["renderform"], "")
+        self.assertEqual(result["inputs"], SAMPLE_INPUTS)
 
     def test_allowlist_mode_clears_renderform_when_plugin_not_allowlisted(self):
         data = self._build_detail_data()

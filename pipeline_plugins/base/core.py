@@ -64,6 +64,8 @@ class BasePluginService(Service):
 
     # 是否启用插件 Span 追踪，子类可以覆盖
     enable_plugin_span = True
+    # 是否允许节点入参中的 biz_cc_id 不同于任务所属业务，仅跨业务插件覆盖为 True
+    allow_cross_biz = False
 
     def _get_trace_context(self, data, parent_data):
         """
@@ -367,6 +369,8 @@ class BasePluginService(Service):
 
     def _is_cross_biz_service(self):
         """判断当前插件服务是否属于允许跨业务执行的插件白名单"""
+        if getattr(self, "allow_cross_biz", False):
+            return True
         for code in CROSS_BIZ_PLUGIN_CODES:
             for comp_cls in ComponentLibrary.components.get(code, {}).values():
                 bound_service = getattr(comp_cls, "bound_service", None)
@@ -389,9 +393,9 @@ class BasePluginService(Service):
             return True
 
         if str(node_biz_cc_id).strip() != str(task_biz_cc_id).strip():
-            message = _("节点业务 ID({node_biz_cc_id})与任务所属业务 ID({task_biz_cc_id})不一致，请检查节点配置").format(
-                node_biz_cc_id=node_biz_cc_id, task_biz_cc_id=task_biz_cc_id
-            )
+            message = _(
+                "节点业务 ID({node_biz_cc_id})与任务所属业务 ID({task_biz_cc_id})不一致，请检查节点配置"
+            ).format(node_biz_cc_id=node_biz_cc_id, task_biz_cc_id=task_biz_cc_id)
             logger.error("[%s] %s", _camel_to_snake(self.__class__.__name__), message)
             data.set_outputs("ex_data", str(message))
             return False

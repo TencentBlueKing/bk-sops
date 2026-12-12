@@ -30,6 +30,7 @@ job_handle_api_error = partial(handle_api_error, __group_name__)
 
 
 class BaseAllBizJobFastPushFileService(JobScheduleService, GetJobTargetServerMixin):
+    allow_cross_biz = True
     biz_scope_type = JobBizScopeType.BIZ_SET.value
 
     def inputs_format(self):
@@ -74,8 +75,12 @@ class BaseAllBizJobFastPushFileService(JobScheduleService, GetJobTargetServerMix
                         property_schemas={
                             "bk_cloud_id": StringItemSchema(description=_("管控区域ID, 默认为0")),
                             "job_ip_list": StringItemSchema(description=_("待分发机器 IP，多IP请使用;分隔")),
-                            "job_target_path": StringItemSchema(description=_("分发目标绝对路径，(可用[FILESRCIP]代替源IP)")),
-                            "job_target_account": StringItemSchema(description=_("执行账户，输入在蓝鲸作业平台上注册的账户名")),
+                            "job_target_path": StringItemSchema(
+                                description=_("分发目标绝对路径，(可用[FILESRCIP]代替源IP)")
+                            ),
+                            "job_target_account": StringItemSchema(
+                                description=_("执行账户，输入在蓝鲸作业平台上注册的账户名")
+                            ),
                         },
                     ),
                 ),

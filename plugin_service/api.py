@@ -58,14 +58,14 @@ SYSTEM_TENANT_ID = "system"
 
 
 def _apply_plugin_form_render_policy(plugin_code, data):
-    """第三方插件默认使用声明式 inputs 渲染表单，白名单内插件保留自定义 renderform 兼容"""
+    """第三方插件默认按声明式 inputs 渲染表单，支持通过配置切换为白名单或兼容模式"""
     if not isinstance(data, dict):
         return data
     forms = data.get("forms")
     if not isinstance(forms, dict) or "renderform" not in forms:
         return data
 
-    mode = (env.PLUGIN_SERVICE_RENDERFORM_MODE or "allowlist").strip().lower()
+    mode = (env.PLUGIN_SERVICE_RENDERFORM_MODE or "declarative_only").strip().lower()
     if mode == "compat":
         return data
 

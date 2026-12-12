@@ -471,8 +471,8 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
 
     def test_periodic_task_handle_serializer_validates_executor_proxy(self):
         template_tree = _build_two_node_tree(act1_proxy="bob")
-        template = SimpleNamespace(pipeline_tree=template_tree, version="v1")
-        request = SimpleNamespace(user=SimpleNamespace(username="alice"))
+        template = SimpleNamespace(pipeline_template_id="pt1", pipeline_tree=template_tree, version="v1")
+        request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="t1"))
 
         bad_tree = _build_two_node_tree(act1_proxy="charlie")
         serializer = SimpleNamespace(
@@ -494,7 +494,13 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
             with self.assertRaises(APIException):
                 PeriodicTaskViewSet._handle_serializer(request, serializer)
 
-        serializer.validated_data["pipeline_tree"] = copy.deepcopy(template_tree)
+        # Component modification on non-proxy node is discarded; visible constant update is applied
+        modified_tree = copy.deepcopy(template_tree)
+        modified_tree["activities"]["act_2"]["component"]["code"] = "other_plugin"
+        modified_tree["activities"]["act_2"]["component"]["data"]["bk_timing"]["value"] = "999"
+        modified_tree["constants"]["${visible_var}"]["value"] = "new_val"
+        modified_tree["constants"]["${hidden_var}"]["value"] = "changed_hidden"
+        serializer.validated_data["pipeline_tree"] = modified_tree
         with patch(
             "gcloud.core.apis.drf.viewsets.periodic_task.TaskTemplate.objects.filter",
             return_value=SimpleNamespace(first=lambda: template),
@@ -503,6 +509,202 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
         ):
             result = PeriodicTaskViewSet._handle_serializer(request, serializer)
         self.assertEqual(result.validated_data["template"], template)
+        rebuilt = result.validated_data["pipeline_tree"]
+        self.assertEqual(rebuilt["activities"]["act_2"]["component"]["code"], "sleep_timer")
+        self.assertEqual(rebuilt["activities"]["act_2"]["component"]["data"]["bk_timing"]["value"], "5")
+        self.assertEqual(rebuilt["constants"]["${visible_var}"]["value"], "new_val")
+        self.assertEqual(rebuilt["constants"]["${hidden_var}"]["value"], "default_hidden")
+
+        # Extra activity not in template is rejected
+        extra_tree = copy.deepcopy(template_tree)
+        extra_tree["activities"]["act_extra"] = copy.deepcopy(extra_tree["activities"]["act_2"])
+        extra_tree["activities"]["act_extra"]["id"] = "act_extra"
+        serializer.validated_data["pipeline_tree"] = extra_tree
+        with patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.TaskTemplate.objects.filter",
+            return_value=SimpleNamespace(first=lambda: template),
+        ), patch("gcloud.core.apis.drf.viewsets.periodic_task.replace_template_id"), patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.validate_web_pipeline_tree"
+        ):
+            with self.assertRaises(APIException):
+                PeriodicTaskViewSet._handle_serializer(request, serializer)
+
+    def test_periodic_task_common_template_applies_tenant_filter(self):
+        template_tree = _build_two_node_tree()
+        template = SimpleNamespace(pipeline_template_id="pt_common", pipeline_tree=template_tree, version="v1")
+        request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="tenant-a"))
+        serializer = SimpleNamespace(
+            instance=None,
+            validated_data={
+                "template_source": "common",
+                "template_id": 9,
+                "project": SimpleNamespace(id=10),
+                "pipeline_tree": copy.deepcopy(template_tree),
+                "name": "common_ptask",
+            },
+        )
+        with patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.CommonTemplate.objects.filter",
+            return_value=SimpleNamespace(first=lambda: template),
+        ) as mock_filter, patch("gcloud.core.apis.drf.viewsets.periodic_task.replace_template_id"), patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.validate_web_pipeline_tree"
+        ):
+            PeriodicTaskViewSet._handle_serializer(request, serializer)
+
+        mock_filter.assert_called_once_with(id=9, tenant_id="tenant-a", is_deleted=False)
+
+    def test_apigw_create_template_validates_template_executor_proxy(self):
+        from gcloud.apigw.views.create_template import create_template
+
+        raw_view = create_template
+        while hasattr(raw_view, "__wrapped__"):
+            raw_view = raw_view.__wrapped__
+
+        tree = _build_two_node_tree()
+        req_other = SimpleNamespace(
+            body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": "bob"}).encode("utf-8"),
+            project=SimpleNamespace(id=10),
+            user=SimpleNamespace(username="alice", tenant_id="t1"),
+        )
+        with patch("gcloud.apigw.views.create_template.draw_pipeline"):
+            resp_other = raw_view(req_other, project_id=10)
+        self.assertFalse(resp_other["result"])
+        self.assertEqual(resp_other["code"], err_code.REQUEST_PARAM_INVALID.code)
+
+        req_bad_type = SimpleNamespace(
+            body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": ["alice"]}).encode("utf-8"),
+            project=SimpleNamespace(id=10),
+            user=SimpleNamespace(username="alice", tenant_id="t1"),
+        )
+        with patch("gcloud.apigw.views.create_template.draw_pipeline"):
+            resp_bad_type = raw_view(req_bad_type, project_id=10)
+        self.assertFalse(resp_bad_type["result"])
+        self.assertEqual(resp_bad_type["code"], err_code.REQUEST_PARAM_INVALID.code)
+
+        req_self = SimpleNamespace(
+            body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": "alice"}).encode("utf-8"),
+            project=SimpleNamespace(id=10),
+            user=SimpleNamespace(username="alice", tenant_id="t1"),
+        )
+        fake_pt = SimpleNamespace(template_id="pt-1")
+        fake_tmpl = SimpleNamespace(
+            id=101,
+            project_id=10,
+            pipeline_template_id="pt-1",
+            name="t1",
+            category="Default",
+            creator="alice",
+            create_time=None,
+            edit_time=None,
+            editor="alice",
+            pipeline_tree=tree,
+        )
+        with patch("gcloud.apigw.views.create_template.draw_pipeline"), patch(
+            "gcloud.apigw.views.create_template.transaction.atomic"
+        ), patch(
+            "gcloud.apigw.views.create_template.TemplateManager.create_pipeline",
+            return_value={"result": True, "data": fake_pt, "message": ""},
+        ), patch(
+            "gcloud.apigw.views.create_template.TaskTemplate.objects.create",
+            return_value=fake_tmpl,
+        ) as mock_create, patch(
+            "gcloud.apigw.views.create_template.post_template_save_commit.send"
+        ):
+            resp_self = raw_view(req_self, project_id=10)
+        self.assertTrue(resp_self["result"], msg=resp_self)
+        self.assertEqual(mock_create.call_args.kwargs["executor_proxy"], "alice")
+
+    def test_apigw_create_task_rebuilds_pipeline_tree_from_template(self):
+        template_tree = _build_two_node_tree(act1_optional=False, act2_optional=True)
+        submitted_tree = copy.deepcopy(template_tree)
+        submitted_tree["activities"]["act_1"]["component"]["code"] = "other_plugin"
+        submitted_tree["activities"]["act_1"]["component"]["data"]["bk_timing"]["value"] = "999"
+        submitted_tree["activities"].pop("act_2")
+        submitted_tree["constants"]["${visible_var}"]["value"] = "from_tree"
+        submitted_tree["constants"]["${hidden_var}"]["value"] = "changed_hidden"
+
+        tmpl = SimpleNamespace(
+            id=1,
+            pipeline_template_id="pt1",
+            pipeline_tree=template_tree,
+            category="Default",
+            get_pipeline_tree_by_version=lambda: copy.deepcopy(template_tree),
+        )
+        request = SimpleNamespace(
+            body=json.dumps(
+                {
+                    "name": "api_task",
+                    "pipeline_tree": submitted_tree,
+                    "constants": {"${visible_var}": "from_constants"},
+                }
+            ).encode("utf-8"),
+            project=SimpleNamespace(id=10, bk_biz_id=100),
+            user=SimpleNamespace(username="alice", tenant_id="t1"),
+            app=SimpleNamespace(bk_app_code="app_code"),
+        )
+        raw_view = create_task
+        while hasattr(raw_view, "__wrapped__"):
+            raw_view = raw_view.__wrapped__
+
+        captured = {}
+
+        def _fake_create_pipeline_instance(template, **kwargs):
+            captured["pipeline_tree"] = kwargs["pipeline_tree"]
+            return SimpleNamespace(id=55)
+
+        fake_task = SimpleNamespace(
+            id=88,
+            url="/task/88/",
+            flow_type="common",
+            pipeline_tree={},
+            pipeline_instance=SimpleNamespace(instance_id="p-88", execution_data={}),
+        )
+        with patch(
+            "gcloud.apigw.views.create_task.TaskTemplate.objects.select_related",
+            return_value=SimpleNamespace(get=lambda **kwargs: tmpl),
+        ), patch("gcloud.apigw.views.create_task.jsonschema.validate"), patch(
+            "gcloud.apigw.views.create_task.TaskFlowInstance.objects.create_pipeline_instance",
+            side_effect=_fake_create_pipeline_instance,
+        ), patch(
+            "gcloud.apigw.views.create_task.TaskFlowInstance.objects.create",
+            return_value=fake_task,
+        ), patch(
+            "gcloud.apigw.views.create_task.EngineConfig.objects.get_engine_ver",
+            return_value=2,
+        ), patch(
+            "gcloud.apigw.views.create_task.AutoRetryNodeStrategyCreator.batch_create_strategy"
+        ), patch(
+            "gcloud.apigw.views.create_task.TimeoutNodeConfig.objects.batch_create_node_timeout_config"
+        ), patch(
+            "gcloud.apigw.views.create_task.bk_audit_add_event_on_commit"
+        ):
+            resp = raw_view(request, template_id=1, project_id=10)
+
+        self.assertTrue(resp["result"], msg=resp)
+        rebuilt = captured["pipeline_tree"]
+        self.assertEqual(list(rebuilt["activities"].keys()), ["act_1"])
+        self.assertEqual(rebuilt["activities"]["act_1"]["component"]["code"], "sleep_timer")
+        self.assertEqual(rebuilt["activities"]["act_1"]["component"]["data"]["bk_timing"]["value"], "${visible_var}")
+        self.assertEqual(rebuilt["constants"]["${visible_var}"]["value"], "from_constants")
+        self.assertEqual(rebuilt["constants"]["${hidden_var}"]["value"], "default_hidden")
+
+        # Extra activity not present in template is rejected
+        extra_tree = copy.deepcopy(template_tree)
+        extra_tree["activities"]["act_extra"] = copy.deepcopy(extra_tree["activities"]["act_2"])
+        extra_tree["activities"]["act_extra"]["id"] = "act_extra"
+        req_extra = SimpleNamespace(
+            body=json.dumps({"name": "api_task", "pipeline_tree": extra_tree}).encode("utf-8"),
+            project=SimpleNamespace(id=10, bk_biz_id=100),
+            user=SimpleNamespace(username="alice", tenant_id="t1"),
+            app=SimpleNamespace(bk_app_code="app_code"),
+        )
+        with patch(
+            "gcloud.apigw.views.create_task.TaskTemplate.objects.select_related",
+            return_value=SimpleNamespace(get=lambda **kwargs: tmpl),
+        ), patch("gcloud.apigw.views.create_task.jsonschema.validate"):
+            resp_extra = raw_view(req_extra, template_id=1, project_id=10)
+        self.assertFalse(resp_extra["result"])
+        self.assertEqual(resp_extra["code"], err_code.REQUEST_PARAM_INVALID.code)
 
     def test_fast_create_task_rejects_invalid_executor_proxy(self):
         bad_tree = _build_two_node_tree(act1_proxy="bob")

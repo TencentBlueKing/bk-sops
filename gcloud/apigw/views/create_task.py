@@ -10,8 +10,6 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import copy
-
 import jsonschema
 import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
@@ -44,7 +42,7 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import CreateTaskInterceptor
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance, TimeoutNodeConfig
-from gcloud.taskflow3.utils import validate_executor_proxy
+from gcloud.taskflow3.utils import build_pipeline_tree_from_template
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_pipeline_node_name
@@ -152,55 +150,25 @@ def create_task(request, template_id, project_id):
 
     if create_with_tree:
         try:
-            pipeline_tree = params["pipeline_tree"]
-            params_constants = params["constants"]
-            for key, constant in pipeline_tree["constants"].items():
-                if not constant.get("is_meta", False):
-                    if key in params_constants:
-                        constant["value"] = params_constants[key]
-                    continue
-                # 补全 meta
-                if "meta" not in constant:
-                    constant["meta"] = copy.deepcopy(constant)
-                # 调用方传了参：以传入值为准
-                if key in params_constants:
-                    constant["value"] = params_constants[key]
-                else:
-                    # 未传参：回退到默认值；constant["value"] 可能是下拉框元数据 dict，也可能是字符串/列表等已合法值
-                    if isinstance(constant.get("value"), dict):
-                        if set(constant["value"].keys()) == {
-                            "value",
-                            "text",
-                            "text_not_selected",
-                            "value_not_selected",
-                        }:
-                            constant["value"] = constant["value"]["value"]
-                            continue
-                        default_val = constant["value"].get("default")
-                        if default_val is None:
-                            default_val = constant["value"].get("default_text", "")
+            pipeline_tree = build_pipeline_tree_from_template(
+                tmpl,
+                params["pipeline_tree"],
+                request.user.username,
+                extra_constants=params["constants"],
+                validate_web_tree=False,
+            )
+        except PipelineException as e:
+            message = "[API] create_task get invalid pipeline_tree: %s" % str(e)
+            logger.warning(message)
+            return {"result": False, "message": str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
-                        if (
-                            constant.get("custom_type") == "text_value_select"
-                            and constant["value"].get("type") == "1"
-                            and isinstance(default_val, str)
-                        ):
-                            default_val = [item.strip() for item in default_val.split(",") if item.strip()]
-
-                        constant["value"] = default_val
+        try:
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
         except Exception as e:
             message = "[API] create_task get invalid pipeline_tree: %s" % str(e)
             logger.exception(message)
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
-
-        try:
-            validate_executor_proxy(pipeline_tree, request.user.username, template_pipeline_tree=tmpl.pipeline_tree)
-        except PipelineException as e:
-            message = "[API] create_task get invalid executor_proxy: %s" % str(e)
-            logger.warning(message)
-            return {"result": False, "message": str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
         pipeline_instance_kwargs["pipeline_tree"] = pipeline_tree
 

@@ -143,6 +143,20 @@ def create_template(request, project_id):
     default_flow_type = params.get("default_flow_type", "common")
     template_labels = params.get("template_labels", [])
     executor_proxy = params.get("executor_proxy", "")
+    if executor_proxy is None:
+        executor_proxy = ""
+    if not isinstance(executor_proxy, str):
+        return {
+            "result": False,
+            "message": "executor_proxy must be a string",
+            "code": err_code.REQUEST_PARAM_INVALID.code,
+        }
+    if executor_proxy and executor_proxy != creator:
+        return {
+            "result": False,
+            "message": "executor_proxy can only be set to the current user",
+            "code": err_code.REQUEST_PARAM_INVALID.code,
+        }
 
     logger.info(
         "[API] create_template info, project_id: %s, name: %s, creator: %s",
