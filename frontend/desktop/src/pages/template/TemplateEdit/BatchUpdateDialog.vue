@@ -153,6 +153,7 @@
     import tools from '@/utils/tools.js'
     import i18n from '@/config/i18n/index.js'
     import formSchema from '@/utils/formSchema.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import InputParams from './NodeConfig/InputParams.vue'
     import OutputParams from './NodeConfig/OutputParams.vue'
     import NoData from '@/components/common/base/NoData.vue'
@@ -386,8 +387,7 @@
                         // 输入参数
                         $.atoms[plugin] = {}
                         const renderFrom = forms.renderform
-                        /* eslint-disable-next-line */
-                        eval(renderFrom)
+                        executePluginForm(renderFrom, plugin, this)
                     } else {
                         await this.loadAtomConfig({ atom: plugin, version, classify, name, project_id })
                     }

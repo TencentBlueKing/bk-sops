@@ -27,6 +27,7 @@
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapMutations, mapActions } from 'vuex'
     import atomFilter from '@/utils/atomFilter.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import tools from '@/utils/tools.js'
     import RenderForm from '@/components/common/RenderForm/RenderForm.vue'
     import NoData from '@/components/common/base/NoData.vue'
@@ -303,8 +304,7 @@
                     // 输入参数
                     $.atoms[code] = {}
                     const renderFrom = resp.data.forms.renderform
-                    /* eslint-disable-next-line */
-                    eval(renderFrom)
+                    executePluginForm(renderFrom, code, this)
                     const atomConfig = $.atoms[code]
                     return atomConfig
                 } catch (error) {
