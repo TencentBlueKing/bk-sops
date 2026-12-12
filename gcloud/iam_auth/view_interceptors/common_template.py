@@ -45,9 +45,38 @@ class ParentsInterceptor(CommonTemplateViewInterceptor):
     pass
 
 
+class BatchFormInterceptor(ViewInterceptor):
+    def process(self, request, *args, **kwargs):
+        data = request.data
+        template_list = data["templates"]
+        tenant_id = request.user.tenant_id
+        subject = Subject("user", request.user.username)
+        action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
+        template_ids = [template["id"] for template in template_list]
+        if not template_ids:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, [])
+
+        requested_ids = {str(template_id) for template_id in template_ids}
+        resources_list = res_factory.resources_list_for_common_flows(template_ids, tenant_id)
+        resources_map = {str(resources[0].id): resources for resources in resources_list}
+        if not resources_list or not requested_ids.issubset(resources_map.keys()):
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
+        iam = get_iam_client(tenant_id)
+        iam_request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
+        result = iam.batch_is_allowed(iam_request, resources_list)
+
+        if not result:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
+
+        not_allowed_list = [resources for tid, resources in resources_map.items() if not result.get(tid)]
+
+        if not_allowed_list:
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)
+
+
 class ExportInterceptor(ViewInterceptor):
     def process(self, request, *args, **kwargs):
-
         data = request.data
         tenant_id = request.user.tenant_id
         iam = get_iam_client(tenant_id)
@@ -55,25 +84,23 @@ class ExportInterceptor(ViewInterceptor):
 
         subject = Subject("user", request.user.username)
         action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
+        if not template_id_list:
+            if data.get("is_full"):
+                return
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, [])
+        requested_ids = {str(template_id) for template_id in template_id_list}
         resources_list = res_factory.resources_list_for_common_flows(template_id_list, tenant_id)
+        resources_map = {str(resources[0].id): resources for resources in resources_list}
+        if not resources_list or not requested_ids.issubset(resources_map.keys()):
+            raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
 
-        if not resources_list:
-            return
-
-        resources_map = {}
-        for resources in resources_list:
-            resources_map[resources[0].id] = resources
-
-        request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
-        result = iam.batch_is_allowed(request, resources_list)
+        iam_request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
+        result = iam.batch_is_allowed(iam_request, resources_list)
 
         if not result:
             raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
 
-        not_allowed_list = []
-        for tid, allow in result.items():
-            if not allow:
-                not_allowed_list.append(resources_map[tid])
+        not_allowed_list = [resources for tid, resources in resources_map.items() if not result.get(tid)]
 
         if not_allowed_list:
             raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)
@@ -104,7 +131,7 @@ class ImportInterceptor(ViewInterceptor):
         override = string_to_boolean(request.POST["override"])
         iam = get_iam_client(tenant_id)
 
-        check_info = CommonTemplate.objects.import_operation_check(templates_data)
+        check_info = CommonTemplate.objects.import_operation_check(templates_data, tenant_id=tenant_id)
 
         subject = Subject("user", request.user.username)
 
@@ -130,26 +157,21 @@ class ImportInterceptor(ViewInterceptor):
             # check flow edit permission
             if check_info["override_template"]:
                 tids = [template_info["id"] for template_info in check_info["override_template"]]
+                requested_ids = {str(tid) for tid in tids}
+                edit_action = Action(IAMMeta.COMMON_FLOW_EDIT_ACTION)
 
                 resources_list = res_factory.resources_list_for_common_flows(tids, tenant_id)
+                resources_map = {str(resources[0].id): resources for resources in resources_list}
 
-                if not resources_list:
-                    return
+                if not resources_list or not requested_ids.issubset(resources_map.keys()):
+                    raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, resources_list)
 
-                resources_map = {}
-                for resources in resources_list:
-                    resources_map[resources[0].id] = resources
-
-                edit_action = Action(IAMMeta.COMMON_FLOW_EDIT_ACTION)
                 edit_request = Request(IAMMeta.SYSTEM_ID, subject, edit_action, [], {})
                 result = iam.batch_is_allowed(edit_request, resources_list)
                 if not result:
                     raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, resources_list)
 
-                not_allowed_list = []
-                for tid, allow in result.items():
-                    if not allow:
-                        not_allowed_list.append(resources_map[tid])
+                not_allowed_list = [resources for tid, resources in resources_map.items() if not result.get(tid)]
 
                 if not_allowed_list:
                     raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, not_allowed_list)

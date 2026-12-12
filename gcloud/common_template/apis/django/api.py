@@ -19,13 +19,13 @@ from rest_framework.decorators import api_view
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.common_template import (
+    BatchFormInterceptor,
     CheckBeforeImportInterceptor,
     ExportInterceptor,
     FormInterceptor,
     ImportInterceptor,
     ParentsInterceptor,
 )
-from gcloud.iam_auth.view_interceptors.template import BatchFormInterceptor
 from gcloud.openapi.schema import AnnotationAutoSchema
 from gcloud.template_base.apis.django.api import (
     base_batch_form,
@@ -72,7 +72,7 @@ def form(request):
         "version": "版本号(string)"
     }
     """
-    return base_form(request, CommonTemplate, filters={})
+    return base_form(request, CommonTemplate, filters={"tenant_id": request.user.tenant_id})
 
 
 @swagger_auto_schema(
@@ -108,7 +108,7 @@ def batch_form(request):
         ]
     }
     """
-    return base_batch_form(request, CommonTemplate, {})
+    return base_batch_form(request, CommonTemplate, {"tenant_id": request.user.tenant_id})
 
 
 @swagger_auto_schema(
@@ -134,7 +134,7 @@ def export_templates(request):
     return: DAT 文件
     {}
     """
-    return base_export_templates(request, CommonTemplate, "common")
+    return base_export_templates(request, CommonTemplate, "common", tenant_id=request.user.tenant_id)
 
 
 @swagger_auto_schema(
@@ -161,7 +161,7 @@ def import_templates(request):
         }
     }
     """
-    return base_import_templates(request, CommonTemplate, {})
+    return base_import_templates(request, CommonTemplate, {"tenant_id": request.user.tenant_id})
 
 
 @swagger_auto_schema(
@@ -198,7 +198,7 @@ def check_before_import(request):
         ]
     }
     """
-    return base_check_before_import(request, CommonTemplate, [])
+    return base_check_before_import(request, CommonTemplate, [request.user.tenant_id])
 
 
 @swagger_auto_schema(
@@ -223,4 +223,4 @@ def parents(request):
         "always_use_latest": "是否总是使用最新版本的子流程(bool)"
     }
     """
-    return base_template_parents(request, CommonTemplate, filters={})
+    return base_template_parents(request, CommonTemplate, filters={"tenant_id": request.user.tenant_id})

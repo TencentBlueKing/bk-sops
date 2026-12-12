@@ -11,11 +11,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from gcloud.contrib.admin.permission import IsAdminPermission
+from gcloud.contrib.admin.viewsets.mixins import TenantScopedAdminQuerysetMixin
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.taskflow3.models import TaskFlowInstance
-from gcloud.contrib.admin.permission import IsAdminPermission
 
 
-class AdminTaskFlowInstanceViewSet(TaskFlowInstanceViewSet):
+class AdminTaskFlowInstanceViewSet(TenantScopedAdminQuerysetMixin, TaskFlowInstanceViewSet):
     queryset = TaskFlowInstance.objects.filter(pipeline_instance__isnull=False)
     permission_classes = [IsAdminPermission]
+    admin_tenant_lookup = "project__tenant_id"

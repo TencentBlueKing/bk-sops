@@ -258,6 +258,9 @@ class APITest(TestCase):
             self.assertIsNone(result["data"]["last_execution_id"])
 
     @patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @patch("gcloud.taskflow3.apis.django.api.TaskTemplateViewInterceptor.process")
+    @patch("gcloud.taskflow3.apis.django.api.TaskTemplate.objects.filter")
+    @patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
     @patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.select_related")
     @patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
     @patch("gcloud.iam_auth.view_interceptors.project.allow_or_raise_auth_failed")
@@ -265,7 +268,17 @@ class APITest(TestCase):
         "gcloud.iam_auth.view_interceptors.project.res_factory.resources_for_project",
         MagicMock(return_value=["project"]),
     )
-    def test_last_execution_constants__success(self, _allow_auth, mock_filter, mock_select_related):
+    def test_last_execution_constants__success(
+        self,
+        _allow_auth,
+        mock_filter,
+        mock_select_related,
+        mock_project_filter,
+        mock_template_filter,
+        mock_template_intercept,
+    ):
+        mock_project_filter.return_value.exists.return_value = True
+        mock_template_filter.return_value.exists.return_value = True
         mock_pipeline_instance = MagicMock()
         mock_pipeline_instance.execution_data = {
             "constants": {
@@ -317,15 +330,23 @@ class APITest(TestCase):
         self.assertEqual(mock_filter.call_args.kwargs["project__tenant_id"], request.user.tenant_id)
         mock_select_related.assert_called_once_with("pipeline_instance")
         mock_select_related.return_value.get.assert_called_once_with(id=123)
+        mock_template_intercept.assert_called_once_with(request, project_id=TEST_PROJECT_ID)
 
     @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplateViewInterceptor.process")
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplate.objects.filter")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
     @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
     @mock.patch("gcloud.iam_auth.view_interceptors.project.allow_or_raise_auth_failed", MagicMock())
     @mock.patch(
         "gcloud.iam_auth.view_interceptors.project.res_factory.resources_for_project",
         MagicMock(return_value=["project"]),
     )
-    def test_last_execution_constants__no_history(self, mock_filter):
+    def test_last_execution_constants__no_history(
+        self, mock_filter, mock_project_filter, mock_template_filter, _mock_template_intercept
+    ):
+        mock_project_filter.return_value.exists.return_value = True
+        mock_template_filter.return_value.exists.return_value = True
         mock_filter.return_value.aggregate.return_value = {"max_id": None}
 
         request = MockJsonBodyRequest("GET", {})
@@ -333,6 +354,64 @@ class APITest(TestCase):
         result = api.last_execution_constants(request, project_id=TEST_PROJECT_ID)
 
         self.assertFalse(result["result"])
+
+    @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
+    @mock.patch("gcloud.iam_auth.view_interceptors.project.allow_or_raise_auth_failed", MagicMock())
+    @mock.patch(
+        "gcloud.iam_auth.view_interceptors.project.res_factory.resources_for_project",
+        MagicMock(return_value=["project"]),
+    )
+    def test_last_execution_constants__project_outside_tenant(self, mock_project_filter):
+        mock_project_filter.return_value.exists.return_value = False
+
+        request = MockJsonBodyRequest("GET", {})
+        request.GET = {"template_id": "1", "template_source": "project"}
+        result = api.last_execution_constants(request, project_id=TEST_PROJECT_ID)
+
+        self.assertFalse(result["result"])
+        self.assertEqual(result["code"], err_code.REQUEST_FORBIDDEN_INVALID.code)
+
+    @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskTemplate.objects.filter")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
+    @mock.patch("gcloud.iam_auth.view_interceptors.project.allow_or_raise_auth_failed", MagicMock())
+    @mock.patch(
+        "gcloud.iam_auth.view_interceptors.project.res_factory.resources_for_project",
+        MagicMock(return_value=["project"]),
+    )
+    def test_last_execution_constants__template_not_in_project(self, mock_project_filter, mock_template_filter):
+        mock_project_filter.return_value.exists.return_value = True
+        mock_template_filter.return_value.exists.return_value = False
+
+        request = MockJsonBodyRequest("GET", {})
+        request.GET = {"template_id": "1", "template_source": "project"}
+        result = api.last_execution_constants(request, project_id=TEST_PROJECT_ID)
+
+        self.assertFalse(result["result"])
+        self.assertEqual(result["code"], err_code.CONTENT_NOT_EXIST.code)
+
+    @mock.patch("gcloud.taskflow3.apis.django.api.JsonResponse", MockJsonResponse())
+    @mock.patch("gcloud.taskflow3.apis.django.api.CommonTemplateViewInterceptor.process")
+    @mock.patch("gcloud.taskflow3.apis.django.api.Project.objects.filter")
+    @mock.patch("gcloud.taskflow3.apis.django.api.TaskFlowInstance.objects.filter")
+    @mock.patch("gcloud.iam_auth.view_interceptors.project.allow_or_raise_auth_failed", MagicMock())
+    @mock.patch(
+        "gcloud.iam_auth.view_interceptors.project.res_factory.resources_for_project",
+        MagicMock(return_value=["project"]),
+    )
+    def test_last_execution_constants__common_template_checks_interceptor(
+        self, mock_filter, mock_project_filter, mock_common_intercept
+    ):
+        mock_project_filter.return_value.exists.return_value = True
+        mock_filter.return_value.aggregate.return_value = {"max_id": None}
+
+        request = MockJsonBodyRequest("GET", {})
+        request.GET = {"template_id": "1", "template_source": "common"}
+        result = api.last_execution_constants(request, project_id=TEST_PROJECT_ID)
+
+        self.assertFalse(result["result"])
+        mock_common_intercept.assert_called_once_with(request)
 
     @mock.patch("gcloud.tasktmpl3.apis.django.api.JsonResponse", MockJsonResponse())
     @mock.patch("gcloud.tasktmpl3.apis.django.api.layout_pipeline_tree")

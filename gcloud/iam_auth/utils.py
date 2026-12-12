@@ -119,18 +119,19 @@ def iam_multi_resource_auth_or_raise(username, action, resource_ids, get_resourc
     iam = get_iam_client(tenant_id)
     action = Action(action)
     subject = Subject("user", username)
+    if not resource_ids:
+        raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, [])
+    requested_ids = {str(rid) for rid in resource_ids}
     resource_list = getattr(res_factory, get_resource_func)(resource_ids, tenant_id)
-    if not resource_list:
-        return
-    resource_map = {resource[0].id: resource for resource in resource_list}
+    resource_map = {str(resource[0].id): resource for resource in resource_list}
+    resolved_ids = set(resource_map.keys())
+    if not resource_list or not requested_ids.issubset(resolved_ids):
+        raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resource_list)
     request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
     result = iam.batch_is_allowed(request, resource_list)
     if not result:
         raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resource_list)
-    not_allowed_list = []
-    for tid, allow in result.items():
-        if not allow:
-            not_allowed_list.append(resource_map[tid])
+    not_allowed_list = [resource for tid, resource in resource_map.items() if not result.get(tid)]
 
     if not_allowed_list:
         raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)

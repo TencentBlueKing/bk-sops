@@ -29,7 +29,7 @@ from rest_framework.decorators import api_view
 import env
 from gcloud import err_code
 from gcloud.conf import settings
-from gcloud.constants import PROJECT, TASK_CREATE_METHOD, JobBizScopeType
+from gcloud.constants import COMMON, PROJECT, TASK_CREATE_METHOD, JobBizScopeType
 from gcloud.contrib.analysis.analyse_items import task_flow_instance
 from gcloud.contrib.audit.utils import bk_audit_add_event, bk_audit_add_event_on_commit
 from gcloud.contrib.operate_record.constants import OperateType, RecordType
@@ -42,6 +42,7 @@ from gcloud.iam_auth.exceptions import RawAuthFailedException
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
+from gcloud.iam_auth.view_interceptors.common_template import CommonTemplateViewInterceptor
 from gcloud.iam_auth.view_interceptors.project import ProjectViewInterceptor
 from gcloud.iam_auth.view_interceptors.taskflow import (
     BatchStatusViewInterceptor,
@@ -56,6 +57,7 @@ from gcloud.iam_auth.view_interceptors.taskflow import (
     TaskCloneInpterceptor,
     TaskFuncClaimInterceptor,
 )
+from gcloud.iam_auth.view_interceptors.template import TaskTemplateViewInterceptor
 from gcloud.openapi.schema import AnnotationAutoSchema
 from gcloud.taskflow3.apis.django.validators import (
     BatchStatusValidator,
@@ -84,6 +86,7 @@ from gcloud.taskflow3.domains.execution_preview import (
 )
 from gcloud.taskflow3.models import TaskFlowInstance, TimeoutNodeConfig
 from gcloud.taskflow3.utils import extract_nodes_by_statuses, fetch_node_id__auto_retry_info_map
+from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle, get_task_operation_frequence
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
@@ -574,10 +577,50 @@ def preview_task_tree(request, project_id):
 def last_execution_constants(request, project_id):
     template_id = request.GET.get("template_id")
     template_source = request.GET.get("template_source", PROJECT)
+    tenant_id = request.user.tenant_id
+
+    if template_source not in (PROJECT, COMMON):
+        return JsonResponse(
+            {
+                "result": False,
+                "message": _("无效的模板来源"),
+                "code": err_code.REQUEST_PARAM_INVALID.code,
+                "data": None,
+            }
+        )
+
+    if not Project.objects.filter(id=project_id, tenant_id=tenant_id).exists():
+        return JsonResponse(
+            {
+                "result": False,
+                "message": _("项目不存在或不属于当前租户"),
+                "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                "data": None,
+            }
+        )
+
+    if template_source == PROJECT:
+        if not TaskTemplate.objects.filter(
+            id=template_id,
+            project_id=project_id,
+            project__tenant_id=tenant_id,
+            is_deleted=False,
+        ).exists():
+            return JsonResponse(
+                {
+                    "result": False,
+                    "message": _("流程模板不存在或不属于当前项目"),
+                    "code": err_code.CONTENT_NOT_EXIST.code,
+                    "data": None,
+                }
+            )
+        TaskTemplateViewInterceptor().process(request, project_id=project_id)
+    else:
+        CommonTemplateViewInterceptor().process(request)
 
     last_task_id = TaskFlowInstance.objects.filter(
         project_id=project_id,
-        project__tenant_id=request.user.tenant_id,
+        project__tenant_id=tenant_id,
         template_id=str(template_id),
         template_source=template_source,
         is_deleted=Value(0),
