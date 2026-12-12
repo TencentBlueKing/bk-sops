@@ -53,7 +53,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.periodictask.models import PeriodicTask
-from gcloud.taskflow3.utils import validate_executor_proxy
+from gcloud.taskflow3.utils import build_pipeline_tree_from_template
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.strings import standardize_name
@@ -209,38 +209,52 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
             condition = {"id": template_id, "project": project, "is_deleted": False}
         elif template_source == COMMON:
             model_cls = CommonTemplate
-            condition = {"id": template_id, "is_deleted": False}
+            condition = {"id": template_id, "tenant_id": request.user.tenant_id, "is_deleted": False}
         else:
-            message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_source}]不存在, 请检查配置 | _handle_serializer")
+            message = _(
+                f"周期任务创建失败: 周期任务关联的流程[ID: {template_source}]不存在, 请检查配置 | _handle_serializer"
+            )
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
             template = model_cls.objects.filter(**condition).first()
         except model_cls.DoesNotExist:
-            message = _(f"周期任务创建失败: 周期任务关联的公共流程[ID: {template_id}]不存在, 请检查配置 | _handle_serializer")
-            logger.error(message)
-            raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
-        try:
-            replace_template_id(model_cls, pipeline_tree)
-        except model_cls.DoesNotExist:
-            message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer")
+            template = None
+        if template is None:
+            message = _(
+                f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]不存在, 请检查配置 | _handle_serializer"
+            )
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
-        # XSS handle
         name = standardize_name(name, PERIOD_TASK_NAME_MAX_LENGTH)
         username = request.user.username
+
+        try:
+            pipeline_tree = build_pipeline_tree_from_template(
+                template, pipeline_tree, username, validate_web_tree=False
+            )
+        except PipelineException as e:
+            raise APIException(detail=str(e), code=err_code.REQUEST_PARAM_INVALID.code)
+
+        try:
+            replace_template_id(model_cls, pipeline_tree)
+        except model_cls.DoesNotExist:
+            message = _(
+                f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer"
+            )
+            logger.error(message)
+            raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
         # validate pipeline tree
         try:
             validate_web_pipeline_tree(pipeline_tree)
-            template_pipeline_tree = template.pipeline_tree if template else None
-            validate_executor_proxy(pipeline_tree, username, template_pipeline_tree=template_pipeline_tree)
         except PipelineException as e:
             message = str(e)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
+        serializer.validated_data["pipeline_tree"] = pipeline_tree
         serializer.validated_data["template"] = template
         role = "editor" if serializer.instance else "creator"
         serializer.validated_data[role] = username

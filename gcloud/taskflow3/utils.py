@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 import logging
 import typing
 from collections import defaultdict
+from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
 from django.apps import apps
@@ -25,6 +26,8 @@ from pipeline.exceptions import PipelineException
 
 from gcloud.constants import TaskExtraStatus
 from gcloud.utils.dates import format_datetime
+from pipeline_web.parser.validator import validate_web_pipeline_tree
+from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
 logger = logging.getLogger("root")
 
@@ -88,9 +91,9 @@ def find_nodes_from_pipeline_tree(
     for act_id, act in pipeline_tree[pipeline_constants.PE.activities].items():
         if act["type"] == pipeline_constants.PE.SubProcess:
             # 非独立子流程继续递归查找
-            child_node_infos_gby_code: typing.Dict[
-                str, typing.List[typing.Dict[str, typing.Any]]
-            ] = find_nodes_from_pipeline_tree(act[pipeline_constants.PE.pipeline], codes)
+            child_node_infos_gby_code: typing.Dict[str, typing.List[typing.Dict[str, typing.Any]]] = (
+                find_nodes_from_pipeline_tree(act[pipeline_constants.PE.pipeline], codes)
+            )
             # 子树查找结果同父流程合并
             for code in codes:
                 node_infos_gby_code[code].extend(child_node_infos_gby_code.get(code) or [])
@@ -217,7 +220,9 @@ def validate_executor_proxy(
                 isinstance(comp_inputs, dict) and RESERVED_EXECUTOR_PROXY_KEY in comp_inputs
             ):
                 raise PipelineException(
-                    _("节点[ID: {act_id}]参数包含内部保留字段 {key}").format(act_id=act_id, key=RESERVED_EXECUTOR_PROXY_KEY)
+                    _("节点[ID: {act_id}]参数包含内部保留字段 {key}").format(
+                        act_id=act_id, key=RESERVED_EXECUTOR_PROXY_KEY
+                    )
                 )
 
         template_act = template_activities.get(act_id)
@@ -228,7 +233,9 @@ def validate_executor_proxy(
             if executor_proxy != username:
                 template_proxy = template_act.get("executor_proxy") if isinstance(template_act, dict) else None
                 if not isinstance(template_act, dict) or executor_proxy != template_proxy:
-                    raise PipelineException(_("节点[ID: {act_id}]执行代理人仅可设置为本人或保持模板原有配置").format(act_id=act_id))
+                    raise PipelineException(
+                        _("节点[ID: {act_id}]执行代理人仅可设置为本人或保持模板原有配置").format(act_id=act_id)
+                    )
                 act_code = component.get(pipeline_constants.PE.code) if isinstance(component, dict) else None
                 template_component = template_act.get(pipeline_constants.PE.component)
                 template_code = (
@@ -238,7 +245,9 @@ def validate_executor_proxy(
                     act.get(pipeline_constants.PE.type) != template_act.get(pipeline_constants.PE.type)
                     or act_code != template_code
                 ):
-                    raise PipelineException(_("节点[ID: {act_id}]组件配置已变更，执行代理人仅可设置为本人").format(act_id=act_id))
+                    raise PipelineException(
+                        _("节点[ID: {act_id}]组件配置已变更，执行代理人仅可设置为本人").format(act_id=act_id)
+                    )
 
         if act.get(pipeline_constants.PE.type) == pipeline_constants.PE.SubProcess and isinstance(
             act.get(pipeline_constants.PE.pipeline), dict
@@ -273,3 +282,125 @@ def validate_executor_proxy(
                             username,
                             template_pipeline_tree=template_sub_pipeline,
                         )
+
+
+def build_pipeline_tree_from_template(
+    template,
+    submitted_tree: Optional[dict],
+    username: str,
+    *,
+    extra_constants: Optional[dict] = None,
+    validate_web_tree: bool = True,
+) -> dict:
+    """
+    以已保存模板的流程树为基准重建任务/周期任务执行树。
+
+    仅接受模板中已定义的节点（可选节点允许剔除）以及模板中已定义的可见常量取值，
+    避免客户端提交的树偏离模板结构或节点配置。
+    """
+    if not template or (
+        not getattr(template, "pipeline_template_id", None) and not getattr(template, "pipeline_template", None)
+    ):
+        raise PipelineException(_("关联模板数据异常"))
+
+    try:
+        if callable(getattr(template, "get_pipeline_tree_by_version", None)):
+            origin_template_tree = template.get_pipeline_tree_by_version()
+        else:
+            origin_template_tree = template.pipeline_tree
+    except Exception as e:
+        raise PipelineException(_("获取模板流程树失败: {error}").format(error=e))
+
+    pe = pipeline_constants.PE
+    if (
+        not isinstance(origin_template_tree, dict)
+        or not isinstance(origin_template_tree.get(pe.activities), dict)
+        or not origin_template_tree[pe.activities]
+    ):
+        raise PipelineException(_("模板流程树缺少有效任务节点"))
+
+    if (
+        not isinstance(submitted_tree, dict)
+        or not isinstance(submitted_tree.get(pe.activities), dict)
+        or not submitted_tree[pe.activities]
+    ):
+        raise PipelineException(_("流程树缺少有效任务节点"))
+
+    validate_executor_proxy(submitted_tree, username, template_pipeline_tree=origin_template_tree)
+
+    template_tree = deepcopy(origin_template_tree)
+    template_activities = template_tree[pe.activities]
+    submitted_activities = submitted_tree[pe.activities]
+
+    extra_activity_ids = [act_id for act_id in submitted_activities if act_id not in template_activities]
+    if extra_activity_ids:
+        raise PipelineException(_("流程树包含不属于模板的节点: {nodes}").format(nodes=", ".join(extra_activity_ids)))
+
+    exclude_task_nodes_id = []
+    for act_id, act in template_activities.items():
+        if act_id not in submitted_activities:
+            if not act.get("optional"):
+                raise PipelineException(_("非可选节点[{act_id}]不可跳过").format(act_id=act_id))
+            exclude_task_nodes_id.append(act_id)
+
+    if exclude_task_nodes_id:
+        try:
+            PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(template_tree, exclude_task_nodes_id)
+        except Exception as e:
+            raise PipelineException(_("根据模板构建任务流程树失败: {error}").format(error=e))
+
+    if not template_tree.get(pe.activities):
+        raise PipelineException(_("任务流程树缺少有效任务节点"))
+
+    submitted_constants = submitted_tree.get(pe.constants)
+    if not isinstance(submitted_constants, dict):
+        submitted_constants = {}
+    override_constants = extra_constants if isinstance(extra_constants, dict) else {}
+
+    for key, constant in template_tree.get(pe.constants, {}).items():
+        if not isinstance(constant, dict):
+            continue
+        if constant.get("is_meta") and "meta" not in constant:
+            constant["meta"] = deepcopy(constant)
+            if isinstance(constant.get("value"), dict):
+                if set(constant["value"].keys()) == {
+                    "value",
+                    "text",
+                    "text_not_selected",
+                    "value_not_selected",
+                }:
+                    constant["value"] = constant["value"]["value"]
+                else:
+                    default_val = constant["value"].get("default")
+                    if default_val is None:
+                        default_val = constant["value"].get("default_text", "")
+                    if (
+                        constant.get("custom_type") == "text_value_select"
+                        and constant["value"].get("type") == "1"
+                        and isinstance(default_val, str)
+                    ):
+                        default_val = [item.strip() for item in default_val.split(",") if item.strip()]
+                    constant["value"] = default_val
+
+        if constant.get("show_type") == "hide" or constant.get("source_type") == "component_outputs":
+            continue
+
+        submitted_const = submitted_constants.get(key)
+        if isinstance(submitted_const, dict) and "value" in submitted_const:
+            submitted_val = submitted_const["value"]
+            # 当客户端提交的是未展开的 meta 字典且与模板原始 meta 相同，保留已规范化的默认值
+            if not (
+                constant.get("is_meta")
+                and isinstance(submitted_val, dict)
+                and submitted_val == constant.get("meta", {}).get("value")
+            ):
+                constant["value"] = deepcopy(submitted_val)
+
+        if key in override_constants:
+            constant["value"] = deepcopy(override_constants[key])
+
+    if validate_web_tree:
+        validate_web_pipeline_tree(template_tree)
+    validate_executor_proxy(template_tree, username, template_pipeline_tree=origin_template_tree)
+
+    return template_tree
