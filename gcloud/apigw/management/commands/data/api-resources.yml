@@ -385,7 +385,7 @@ paths:
                     properties:
                       input:
                         type: object
-                        nullable: true
+                        x-nullable: true
                         description: 输入表单描述符；没有原生输入表单时为 null
                         required:
                         - type
@@ -404,17 +404,18 @@ paths:
                           key:
                             type: string
                           data:
-                            oneOf:
+                            description: 表单数据，支持字符串或对象
+                            x-oneOf:
                             - type: string
                             - type: object
                           is_embedded:
                             type: boolean
                           base:
                             type: string
-                            nullable: true
+                            x-nullable: true
                       output:
                         type: object
-                        nullable: true
+                        x-nullable: true
                         description: 输出表单描述符；没有原生输出表单时为 null
                         required:
                         - type
@@ -433,14 +434,15 @@ paths:
                           key:
                             type: string
                           data:
-                            oneOf:
+                            description: 表单数据，支持字符串或对象
+                            x-oneOf:
                             - type: string
                             - type: object
                           is_embedded:
                             type: boolean
                           base:
                             type: string
-                            nullable: true
+                            x-nullable: true
                   form_schema:
                     type: object
                     description: 过渡期兼容的完整 JSON 表单 schema，仍可能存在；新接入应读取 forms
@@ -2194,87 +2196,83 @@ paths:
       description: 获取任务操作记录
       tags:
       - 通用接口
+      produces:
+      - application/json
       responses:
         '200':
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  code:
-                    type: integer
-                    description: 错误码，0 表示成功
-                  data:
-                    type: array
-                    description: result=true 时返回的操作记录列表
-                    items:
+          schema:
+            type: object
+            properties:
+              code:
+                type: integer
+                description: 错误码，0 表示成功
+              data:
+                type: array
+                description: result=true 时返回的操作记录列表
+                items:
+                  type: object
+                  properties:
+                    project_id:
+                      type: integer
+                      description: 项目ID
+                    instance_id:
+                      type: integer
+                      description: 任务实例ID
+                    operator:
+                      type: string
+                      description: 操作人
+                    operate_type:
+                      type: string
+                      description: 操作类型
+                    operate_type_name:
+                      type: string
+                      description: 操作类型中文名
+                    operate_source:
+                      type: string
+                      description: 操作来源
+                    operate_source_name:
+                      type: string
+                      description: 操作来源中文名
+                    node_id:
+                      type: string
+                      description: 任务实例节点ID，为空表示任务级操作
+                    operate_date:
+                      type: string
+                      description: 操作时间
+                    extra_info:
                       type: object
-                      properties:
-                        project_id:
-                          type: integer
-                          description: 项目ID
-                        instance_id:
-                          type: integer
-                          description: 任务实例ID
-                        operator:
-                          type: string
-                          description: 操作人
-                        operate_type:
-                          type: string
-                          description: 操作类型
-                        operate_type_name:
-                          type: string
-                          description: 操作类型中文名
-                        operate_source:
-                          type: string
-                          description: 操作来源
-                        operate_source_name:
-                          type: string
-                          description: 操作来源中文名
-                        node_id:
-                          type: string
-                          description: 任务实例节点ID，为空表示任务级操作
-                        operate_date:
-                          type: string
-                          description: 操作时间
-                        extra_info:
-                          type: object
-                          description: 任务实例节点拓展信息
-                          additionalProperties: true
-                  result:
-                    type: boolean
-                    description: true/false 操作是否成功
-                  message:
-                    type: string
-                    description: result=false 时错误信息
-                  trace_id:
-                    type: string
-                    description: open telemetry trace_id
+                      description: 任务实例节点拓展信息
+                      additionalProperties: true
+              result:
+                type: boolean
+                description: true/false 操作是否成功
+              message:
+                type: string
+                description: result=false 时错误信息
+              trace_id:
+                type: string
+                description: open telemetry trace_id
           description: ''
       parameters:
       - in: path
         name: task_id
-        schema:
-          type: string
+        type: string
         required: true
         description: 任务ID
       - in: path
         name: bk_biz_id
-        schema:
-          type: string
+        type: string
         required: true
         description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
       - in: query
         name: node_id
-        schema:
-          type: string
+        type: string
         required: false
         description: 任务节点ID，不传则返回任务下所有操作记录
       - in: query
         name: scope
-        schema:
-          type: string
-          default: cmdb_biz
+        type: string
+        default: cmdb_biz
         required: false
         description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
           ID，反之代表项目 ID，不传时默认为 cmdb_biz
@@ -2689,7 +2687,7 @@ paths:
                       description: 计划任务状态
                     task_id:
                       type: integer
-                      nullable: true
+                      x-nullable: true
                       description: taskflow 任务 ID
                     task_name:
                       type: string
@@ -2927,66 +2925,62 @@ paths:
       description: 获取节点最近执行记录
       tags:
       - 通用接口
+      produces:
+      - application/json
       responses:
         '200':
-          content:
-            application/json:
-              schema:
+          schema:
+            type: object
+            properties:
+              code:
+                type: integer
+                description: 错误码，0 表示成功
+              data:
                 type: object
                 properties:
-                  code:
+                  execution_time:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        archived_time:
+                          type: string
+                          description: 归档时间
+                        elapsed_time:
+                          type: integer
+                          description: 执行耗时，单位秒
+                    description: 节点最近执行记录列表
+                  total:
                     type: integer
-                    description: 错误码，0 表示成功
-                  data:
-                    type: object
-                    properties:
-                      execution_time:
-                        type: array
-                        items:
-                          type: object
-                          properties:
-                            archived_time:
-                              type: string
-                              description: 归档时间
-                            elapsed_time:
-                              type: integer
-                              description: 执行耗时，单位秒
-                        description: 节点最近执行记录列表
-                      total:
-                        type: integer
-                        description: 节点执行总次数
-                    description: result=true 时返回数据，详情见下面说明
-                  result:
-                    type: boolean
-                    description: true/false 查询成功与否
-                  message:
-                    type: string
-                    description: result=false 时错误信息
+                    description: 节点执行总次数
+                description: result=true 时返回数据，详情见下面说明
+              result:
+                type: boolean
+                description: true/false 查询成功与否
+              message:
+                type: string
+                description: result=false 时错误信息
           description: ''
       parameters:
       - in: path
         name: template_id
-        schema:
-          type: string
+        type: string
         required: true
         description: 流程ID
       - in: path
         name: bk_biz_id
-        schema:
-          type: string
+        type: string
         required: true
         description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
       - in: query
         name: template_node_id
-        schema:
-          type: string
+        type: string
         required: true
         description: 查询节点对应的流程节点 ID
       - in: query
         name: scope
-        schema:
-          type: string
-          default: cmdb_biz
+        type: string
+        default: cmdb_biz
         required: false
         description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
           ID，反之代表项目 ID，不传时默认为 cmdb_biz
