@@ -113,7 +113,7 @@ module.exports = {
             {
                 // 小鲸消息组件共用 Vue3，并让 Webpack 使用 Mermaid 的 ESM 入口。
                 test: /\.(mjs|js)$/,
-                include: ['@blueking/chat-x', '@blueking/chat-helper', 'bkui-vue', 'vue-tippy', 'mermaid'].map(name => path.join(__dirname, '../node_modules', name)),
+                include: /[\\/]node_modules[\\/](?:@blueking[\\/]chat-(?:x|helper)|bkui-vue|vue-tippy|mermaid)[\\/]/,
                 type: 'javascript/auto',
                 resolve: {
                     alias: {
