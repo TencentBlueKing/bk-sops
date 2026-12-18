@@ -125,6 +125,11 @@
         watch: {
             '$route': {
                 handler (val, oldVal) {
+                    if (!oldVal) {
+                        // 首次进入时由 mounted 的 initData 加载项目详情，避免重复请求
+                        this.handleRouteChange(this.project_id)
+                        return
+                    }
                     const prevRouterProjectId = oldVal.params.project_id
                     const id = prevRouterProjectId || prevRouterProjectId === 0 ? Number(prevRouterProjectId) : undefined
                     this.handleRouteChange(id)
