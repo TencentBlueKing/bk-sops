@@ -5,23 +5,25 @@ from django.db.models import CharField, Value
 from django.db.models.functions import Cast, Concat
 from iam import IAM, Action, Request, Resource, Subject
 
+from gcloud.iam_auth.backends import PermissionBackend
 from gcloud.iam_auth.conf import COMMON_FLOW_PROJECT_ACTION_PAIRS, IAMMeta
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError, IAMV4Unavailable
 from gcloud.iam_auth.repository import local_resource_queryset
-from gcloud.iam_auth.types import AuthorizedScope
+from gcloud.iam_auth.types import AuthorizedScope, PermissionCheck
 
 PROJECT_ACTIONS = {v: k for k, v in COMMON_FLOW_PROJECT_ACTION_PAIRS.items()}
 
 
 def client_for(tenant_id):
-    if settings.IAM_VERSION != "v3" or not tenant_id:
-        raise IAMV4ProtocolError("IAM V3 is inactive or missing a tenant")
+    if settings.IAM_VERSION != "v3" or tenant_id != "default":
+        raise IAMV4ProtocolError("IAM V3 requires the single default tenant")
     # BK_IAM_SKIP only controls registration. Never construct DummyIAM.
     return IAM(
         settings.IAM_V3_APP_CODE,
         settings.IAM_V3_APP_SECRET,
         bk_apigateway_url=settings.IAM_V3_GATEWAY,
-        bk_tenant_id=tenant_id,
+        bk_iam_host=settings.IAM_V3_INNER_HOST,
+        bk_paas_host=settings.BK_PAAS_ESB_HOST,
     )
 
 
@@ -57,7 +59,61 @@ def policy_queryset(resource_type, tenant_id):
     return qs, {f"{resource_type}.{name}": field for name, field in keys.items()}
 
 
-class V3Backend:
+class V3Backend(PermissionBackend):
+    local_creator = False
+    project_detail_alternatives = False
+    project_level_records = True
+    task_status_requires_task_view = False
+    common_create_requires_project = True
+    function_list_action = IAMMeta.FUNCTION_VIEW_ACTION
+    management_actions = (IAMMeta.COMMON_FLOW_EDIT_ACTION, IAMMeta.COMMON_FLOW_DELETE_ACTION)
+
+    @staticmethod
+    def transfer_check(task):
+        return PermissionCheck(IAMMeta.FUNCTION_VIEW_ACTION)
+
+    @staticmethod
+    def apply_url(tenant_id, username, *, checks=None, external=None):
+        if external is not None:
+            from gcloud.iam_auth.apply_service import permissions_from_external_payload
+
+            permissions_from_external_payload(external)
+            application = external
+        else:
+            application = application_for(checks)
+        ok, _, url = client_for(tenant_id).get_apply_url(application, bk_username=username)
+        if not ok or not isinstance(url, str) or not url:
+            raise IAMV4Unavailable("IAM V3 apply URL unavailable")
+        return url
+
+    @staticmethod
+    def common_flow_decisions(username, tenant_id, actions, resources_list, project):
+        """V3 batch_is_allowed supports one type only. Evaluate the SDK policy
+        for each pair, without making one network request per template.
+        """
+        from iam.eval.object import ObjectSet
+
+        client = client_for(tenant_id)
+        result = {str(r.id): {} for r, in resources_list}
+        for action in actions:
+            policy = client.make_filter(request_for(username, action), converter_class=PolicyExpression)
+            for (flow,) in resources_list:
+                objects = ObjectSet()
+                objects.add_object(flow.type, dict(flow.attribute, id=str(flow.id)))
+                if action in COMMON_FLOW_PROJECT_ACTION_PAIRS:
+                    objects.add_object(project.type, dict(project.attribute, id=str(project.id)))
+                allowed = bool(policy and policy.eval(objects))
+                decisions = result[str(flow.id)]
+                decisions[action] = allowed
+                if action in COMMON_FLOW_PROJECT_ACTION_PAIRS:
+                    # Keep the UI contract. These flags describe this specific pair only.
+                    decisions[COMMON_FLOW_PROJECT_ACTION_PAIRS[action]] = allowed
+        if any(action in COMMON_FLOW_PROJECT_ACTION_PAIRS for action in actions):
+            visible = client.is_allowed(request_for(username, IAMMeta.PROJECT_VIEW_ACTION, [project]))
+            for row in result.values():
+                row[IAMMeta.PROJECT_VIEW_ACTION] = visible
+        return result
+
     def __init__(self, client=None):
         self.client = client or client_for
 
@@ -106,7 +162,7 @@ class V3Backend:
         )
         return {rid: decisions.get(rid, False) for rid in ids}
 
-    def scope(self, username, tenant_id, action, resource_type, project_id, resource_ids):
+    def scope(self, username, tenant_id, action, resource_type, include_creator, project_id, resource_ids):
         qs, keys = policy_queryset(resource_type, tenant_id)
         if project_id is not None:
             qs = qs.filter(project_id=project_id)
@@ -125,17 +181,9 @@ class V3Backend:
         return AuthorizedScope(values={}, querysets={resource_type: qs})
 
 
-def apply_url(tenant_id, application):
-    ok, _, url = client_for(tenant_id).get_apply_url(application)
-    if not ok or not isinstance(url, str) or not url:
-        raise IAMV4Unavailable("IAM V3 apply URL unavailable")
-    return url
-
-
 def application_for(checks):
     """Translate UI actions back to the V3 single, multi-resource action."""
     from gcloud.iam_auth.presentation import serialize_missing_permissions
-    from gcloud.iam_auth.types import PermissionCheck
 
     translated = []
     for check in checks:
@@ -161,31 +209,3 @@ class PolicyExpression:
         from iam.eval.expression import make_expression
 
         return make_expression(policy)
-
-
-def common_flow_decisions(username, tenant_id, actions, resources_list, project):
-    """V3 batch_is_allowed supports one type only. Evaluate the SDK policy
-    for each pair, without making one network request per template.
-    """
-    from iam.eval.object import ObjectSet
-
-    client = client_for(tenant_id)
-    result = {str(r.id): {} for r, in resources_list}
-    for action in actions:
-        policy = client.make_filter(request_for(username, action), converter_class=PolicyExpression)
-        for (flow,) in resources_list:
-            objects = ObjectSet()
-            objects.add_object(flow.type, dict(flow.attribute, id=str(flow.id)))
-            if action in COMMON_FLOW_PROJECT_ACTION_PAIRS:
-                objects.add_object(project.type, dict(project.attribute, id=str(project.id)))
-            allowed = bool(policy and policy.eval(objects))
-            decisions = result[str(flow.id)]
-            decisions[action] = allowed
-            if action in COMMON_FLOW_PROJECT_ACTION_PAIRS:
-                # Keep the UI contract. These flags describe this specific pair only.
-                decisions[COMMON_FLOW_PROJECT_ACTION_PAIRS[action]] = allowed
-    if any(action in COMMON_FLOW_PROJECT_ACTION_PAIRS for action in actions):
-        visible = client.is_allowed(request_for(username, IAMMeta.PROJECT_VIEW_ACTION, [project]))
-        for row in result.values():
-            row[IAMMeta.PROJECT_VIEW_ACTION] = visible
-    return result

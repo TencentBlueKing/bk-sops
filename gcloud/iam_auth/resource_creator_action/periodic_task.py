@@ -14,11 +14,11 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 from gcloud.iam_auth import IAMMeta
-from gcloud.iam_auth.resource_creator_action.utils import record_creation
+from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit
 from gcloud.periodictask.models import PeriodicTask
 
 
 @receiver(post_save, sender=PeriodicTask)
 def periodic_task_resource_creator_action_handler(sender, instance, created, **kwargs):
     if created and not kwargs.get("raw"):
-        record_creation(instance, IAMMeta.PERIODIC_TASK_RESOURCE)
+        grant_on_commit(instance, IAMMeta.PERIODIC_TASK_RESOURCE)

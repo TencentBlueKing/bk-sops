@@ -446,7 +446,7 @@
             async queryCommonTplCreateTaskPerm () {
                 try {
                     this.commonTplCreateTaskPermLoading = true
-                    const bkSops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
+                    const [bkSops] = this.permissionMeta.system
                     const res = await this.queryUserPermission({
                         action: 'common_flow_create_task',
                         resources: [

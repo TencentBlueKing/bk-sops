@@ -43,7 +43,7 @@ def validate_list_response(data, object_name):
     return rows
 
 
-def _sync_system(tenant_id, desired):
+def _sync_system(tenant_id, desired, create_only=False):
     current = _api_request(
         RetrieveSystemResource(),
         {"tenant_id": tenant_id, "system_id": desired["id"]},
@@ -58,6 +58,8 @@ def _sync_system(tenant_id, desired):
         if not isinstance(data, dict) or data.get("id") != desired["id"]:
             raise IAMV4ProtocolError("system API response does not match the requested system")
         return "created"
+    if create_only:
+        raise IAMV4ProtocolError("IAM V4 system appeared during initialization, retry the read-only check")
     if not isinstance(current, dict) or current.get("id") != desired["id"]:
         raise IAMV4ProtocolError("system retrieve API returned an invalid response")
     payload = {key: desired[key] for key in ("name", "description", "clients", "callback_url")}
@@ -187,27 +189,35 @@ def ensure_switch_model(tenant_id):
     params = {"tenant_id": tenant_id, "system_id": system_id}
     current = _api_request(RetrieveSystemResource(), params, allow_not_found=True)
     if current is None:
-        return register_base_model(tenant_id)
+        return register_base_model(tenant_id, create_only=True)
     if not isinstance(current, dict) or current.get("id") != system_id:
         raise IAMV4ProtocolError("invalid IAM V4 system")
     model, roles = load_models()
-    for resource, expected, label in (
-        (ListResourceTypeResource, model["resource_types"], "resource type"),
-        (ListActionResource, model["actions"], "action"),
-        (ListRoleResource, roles, "role"),
+    system = model["system"]
+    clients = current.get("clients")
+    if not isinstance(clients, list) or not all(client in clients for client in system["clients"]):
+        raise IAMV4ProtocolError("IAM V4 system clients do not include this application")
+    if current.get("callback_url") != system["callback_url"] or not system["callback_url"]:
+        raise IAMV4ProtocolError("IAM V4 callback_url mismatch")
+    for resource, expected, label, binding in (
+        (ListResourceTypeResource, model["resource_types"], "resource type", lambda row: row.get("ancestors")),
+        (ListActionResource, model["actions"], "action", lambda row: row.get("resource_type_id") or ""),
+        (ListRoleResource, roles, "role", _role_action_bindings),
     ):
         rows = validate_list_response(_api_request(resource(), dict(params, page=1, page_size=100)), label)
-        if any(item["id"] not in rows for item in expected):
-            raise IAMV4ProtocolError(f"incomplete IAM V4 {label} list, check migration before switching")
+        for item in expected:
+            actual = rows.get(item["id"])
+            if actual is None or binding(actual) != binding(item):
+                raise IAMV4ProtocolError(f"IAM V4 {label} missing or binding mismatch: {item['id']}")
 
 
-def register_base_model(tenant_id):
+def register_base_model(tenant_id, create_only=False):
     """Register the complete V4 model exclusively through the IAM API gateway."""
 
     model, roles = load_models()
     validate_models(model, roles)
     system = model["system"]
-    system_status = _sync_system(tenant_id, system)
+    system_status = _sync_system(tenant_id, system, create_only=create_only)
     resource_types = model["resource_types"]
     _sync_resource_types(tenant_id, settings.BK_IAM_SYSTEM_ID, resource_types)
     actions = model["actions"]

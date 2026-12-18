@@ -16,16 +16,16 @@ from django.dispatch import receiver
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
-from gcloud.iam_auth.resource_creator_action.utils import record_creation
+from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit
 
 
 @receiver(post_save, sender=CommonTemplate)
 def common_flow_resource_creator_action_handler(sender, instance, created, **kwargs):
     if created and not kwargs.get("raw"):
-        record_creation(instance, IAMMeta.COMMON_FLOW_RESOURCE)
+        grant_on_commit(instance, IAMMeta.COMMON_FLOW_RESOURCE)
 
 
 @receiver(batch_create, sender=CommonTemplate)
 def common_flow_batch_resource_creator_action_handler(sender, instance, creator, **kwargs):
     for item in instance:
-        record_creation(item, IAMMeta.COMMON_FLOW_RESOURCE)
+        grant_on_commit(item, IAMMeta.COMMON_FLOW_RESOURCE)

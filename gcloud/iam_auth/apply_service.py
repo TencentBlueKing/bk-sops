@@ -3,6 +3,7 @@ from collections import OrderedDict
 from django.conf import settings
 
 from gcloud.iam_auth.api_v4.resources import GenerateApplyURLResource
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.client import _api_request
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, COMMON_FLOW_PROJECT_ACTION_PAIRS
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
@@ -68,36 +69,45 @@ def checks_from_permission_payload(application, tenant_id):
         if not isinstance(action, dict):
             raise IAMV4ProtocolError("permission action is invalid")
         action_id = action.get("id")
-        expected_type = ACTION_RESOURCE_TYPES.get(action_id)
         if action_id not in ACTION_RESOURCE_TYPES:
             raise IAMV4ProtocolError("unknown action id")
         related_types = action.get("related_resource_types", [])
         if not isinstance(related_types, list):
             raise IAMV4ProtocolError("related resource types must be a list")
-        submitted_resources = []
+        # 7.2 sends both types under one common-flow action. Normalize to
+        # the same two typed checks as the current UI before resolving IDs.
+        paired = (
+            COMMON_FLOW_PROJECT_ACTION_PAIRS.get(action_id) if backend_class().common_create_requires_project else None
+        )
+        resources_by_action = {action_id: []}
         for related in related_types:
-            if not isinstance(related, dict) or related.get("type") != expected_type:
+            if not isinstance(related, dict):
+                raise IAMV4ProtocolError("invalid related resource type")
+            target = paired if paired and related.get("type") == "project" else action_id
+            kind = ACTION_RESOURCE_TYPES[target]
+            if not kind or related.get("type") != kind:
                 raise IAMV4ProtocolError("action resource type mismatch")
+            submitted = resources_by_action.setdefault(target, [])
             instances = related.get("instances", [])
             if not isinstance(instances, list):
                 raise IAMV4ProtocolError("resource instances must be a list")
             for chain in instances:
-                if not isinstance(chain, list) or not chain or not isinstance(chain[-1], dict):
+                if (
+                    not isinstance(chain, list)
+                    or not chain
+                    or not isinstance(chain[-1], dict)
+                    or chain[-1].get("type", kind) != kind
+                ):
                     raise IAMV4ProtocolError("resource instance chain is invalid")
-                submitted_resources.append(chain[-1])
-        if expected_type is None:
-            if submitted_resources:
-                raise IAMV4ProtocolError("system action must not contain resources")
-            checks.append(PermissionCheck(action_id))
-        elif not submitted_resources:
-            # IAM V4 permits an apply request without fixed instances; the
-            # applicant selects the resource scope on the IAM page.
-            checks.append(PermissionCheck(action_id))
-        else:
-            checks.extend(
-                PermissionCheck(action_id, _resource_from_id(expected_type, item.get("id"), tenant_id))
-                for item in submitted_resources
-            )
+                submitted.append(chain[-1])
+        for target, resources in resources_by_action.items():
+            if not resources:
+                checks.append(PermissionCheck(target))
+            else:
+                checks.extend(
+                    PermissionCheck(target, _resource_from_id(ACTION_RESOURCE_TYPES[target], item.get("id"), tenant_id))
+                    for item in resources
+                )
     if not checks:
         raise IAMV4ProtocolError("permission payload is empty")
     return checks
@@ -193,37 +203,24 @@ class ApplyService:
             raise IAMV4ProtocolError("at least one permission is required")
         return permissions
 
-    def generate_external_url(self, tenant_id, application):
+    def generate_external_url(self, tenant_id, application, username=None):
         validate_identity("apply-url", tenant_id)
-        system_id, permissions = permissions_from_external_payload(application)
-        if settings.IAM_VERSION == "v3":
-            from gcloud.iam_auth.v3 import apply_url
+        return backend_class().apply_url(tenant_id, username or settings.SYSTEM_USE_API_ACCOUNT, external=application)
 
-            return apply_url(tenant_id, application)
-        data = _api_request(
-            GenerateApplyURLResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "permissions": permissions},
-        )
-        url = data.get("url") if isinstance(data, dict) else None
-        if not isinstance(url, str) or not url:
-            raise IAMV4ProtocolError("apply URL response missing data.url")
-        return url
-
-    def generate_url(self, tenant_id, checks):
+    def generate_url(self, tenant_id, checks, username=None):
         validate_identity("apply-url", tenant_id)
-        if settings.IAM_VERSION == "v3":
-            from gcloud.iam_auth.v3 import application_for, apply_url
+        return backend_class().apply_url(tenant_id, username or settings.SYSTEM_USE_API_ACCOUNT, checks=checks)
 
-            return apply_url(tenant_id, application_for(checks))
-        data = _api_request(
-            GenerateApplyURLResource(),
-            {
-                "tenant_id": tenant_id,
-                "system_id": settings.BK_IAM_SYSTEM_ID,
-                "permissions": self.build_permissions(checks, tenant_id),
-            },
-        )
-        url = data.get("url") if isinstance(data, dict) else None
-        if not isinstance(url, str) or not url:
-            raise IAMV4ProtocolError("apply URL response missing data.url")
-        return url
+
+def v4_apply_url(tenant_id, *, checks=None, external=None):
+    if external is not None:
+        system_id, permissions = permissions_from_external_payload(external)
+    else:
+        system_id, permissions = settings.BK_IAM_SYSTEM_ID, ApplyService().build_permissions(checks, tenant_id)
+    data = _api_request(
+        GenerateApplyURLResource(), {"tenant_id": tenant_id, "system_id": system_id, "permissions": permissions}
+    )
+    url = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(url, str) or not url:
+        raise IAMV4ProtocolError("apply URL response missing data.url")
+    return url

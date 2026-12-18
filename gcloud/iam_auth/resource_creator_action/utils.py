@@ -15,51 +15,40 @@ import logging
 from django.conf import settings
 from django.db import transaction
 
-from bksops_iam_migrations.models import PendingCreatorGrant
 from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.repository import local_resource_queryset
 
 logger = logging.getLogger(__name__)
 
 
-def deliver(grant):
+def _grant_creator(resource_type, resource_id, tenant_id, project_id):
     from gcloud.iam_auth.v3 import client_for
 
-    resource = local_resource_queryset(grant.resource_type, grant.tenant_id).filter(pk=grant.resource_id).first()
-    # Do not re-grant deleted, moved or transferred resources.
-    if resource and resource.creator == grant.creator and getattr(resource, "project_id", None) == grant.project_id:
-        payload = resource_creator_action_params(resource, grant.resource_type, grant.project_id is not None)
-        ok, _ = client_for(grant.tenant_id).grant_resource_creator_actions(payload)
-        if not ok:
-            raise RuntimeError("IAM V3 creator grant failed")
-    grant.delete()
-
-
-def deliver_after_commit(grant):
     try:
-        deliver(grant)
+        obj = local_resource_queryset(resource_type, tenant_id).filter(pk=resource_id).first()
+        if not obj or not obj.creator or getattr(obj, "project_id", None) != project_id:
+            return
+        data = resource_creator_action_params(obj, resource_type, project_id is not None)
+        ok, _ = client_for(tenant_id).grant_resource_creator_actions(data, bk_username=obj.creator)
+        if not ok:
+            logger.error("IAM V3 creator grant failed for %s/%s", resource_type, resource_id)
     except Exception:
-        logger.exception("IAM V3 creator grant %s pending retry", grant.pk)
+        logger.exception("IAM V3 creator grant failed for %s/%s", resource_type, resource_id)
 
 
-def record_creation(instance, resource_type):
-    if settings.ENABLE_MULTI_TENANT_MODE or not settings.IAM_SWITCH_ENABLED:
+def grant_on_commit(instance, resource_type):
+    """Grant only newly created V3 resources, using their final owner after commit."""
+    if settings.IAM_VERSION != "v3" or not instance.pk:
         return
-    if resource_type in (IAMMeta.FLOW_RESOURCE, IAMMeta.COMMON_FLOW_RESOURCE) and not instance.pipeline_template_id:
+    project_id = getattr(instance, "project_id", None)
+    if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
+        tenant_id = instance.tenant_id
+    elif project_id:
+        tenant_id = instance.project.tenant_id
+    else:
         return
-    if resource_type != IAMMeta.COMMON_FLOW_RESOURCE and not instance.project_id:
-        return
-    if not instance.pk or not instance.creator:
-        return
-    tenant_id = instance.tenant_id if resource_type == IAMMeta.COMMON_FLOW_RESOURCE else instance.project.tenant_id
-    grant, created = PendingCreatorGrant.objects.get_or_create(
-        tenant_id=tenant_id,
-        resource_type=resource_type,
-        resource_id=instance.pk,
-        defaults={"creator": instance.creator, "project_id": getattr(instance, "project_id", None)},
-    )
-    if created and settings.IAM_VERSION == "v3":
-        transaction.on_commit(lambda: deliver_after_commit(grant))
+    resource_id = instance.pk
+    transaction.on_commit(lambda: _grant_creator(resource_type, resource_id, tenant_id, project_id))
 
 
 def resource_creator_action_params(instance, resource_type, with_ancestors=False):

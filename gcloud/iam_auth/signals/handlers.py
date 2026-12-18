@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.conf import settings
 from django.core.cache import cache
 from django.dispatch import receiver
 
@@ -21,8 +22,9 @@ from gcloud.iam_auth.tasks import register_grant_resource_creator_task
 
 @receiver(user_enter)
 def user_enter_handler(username, **kwargs):
+    if settings.IAM_VERSION != "v3":
+        return
     tenant_id = get_current_tenant_id()
     key = f"iam:v3:creator:{tenant_id}:{username}"
     if not cache.get(key):
         register_grant_resource_creator_task.delay(username=username, tenant_id=tenant_id)
-        cache.set(key, True, 3600)

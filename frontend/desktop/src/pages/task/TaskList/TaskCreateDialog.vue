@@ -439,7 +439,7 @@
             async checkCommonTplPermission (template) {
                 try {
                     this.permissionLoading = true
-                    const bkSops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
+                    const [bkSops] = this.permissionMeta.system
                     const data = {
                         action: this.entrance === 'taskflow' ? 'common_flow_create_task' : 'common_flow_create_periodic_task',
                         resources: [

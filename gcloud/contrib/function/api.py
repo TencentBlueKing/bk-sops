@@ -16,7 +16,8 @@ from gcloud.contrib.function.serializers import (
     FunctionTaskClaimantTransferRequestSerializer,
     FunctionTaskClaimantTransferResponse,
 )
-from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
+from gcloud.iam_auth import IAMMeta, PermissionService
+from gcloud.iam_auth.backends import backend_class
 
 logger = logging.getLogger("root")
 
@@ -50,10 +51,7 @@ class FunctionTaskClaimantTransferView(APIView):
             PermissionService().require(
                 username,
                 request.user.tenant_id,
-                PermissionCheck(
-                    IAMMeta.TASK_CLAIM_ACTION,
-                    res_factory.resources_for_task_obj(function_task.task)[0],
-                ),
+                backend_class().transfer_check(function_task.task),
             )
             if function_task.claimant != username:
                 raise ValidationError("only current claimant can transfer task")

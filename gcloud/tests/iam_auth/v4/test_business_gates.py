@@ -324,7 +324,7 @@ class TenantBoundaryDatabaseTest(TestCase):
         self.assertIsNone(scope.queryset(IAMMeta.TASK_RESOURCE))
         client.direct_auth_by_resources.assert_not_called()
 
-    @mock.patch("gcloud.iam_auth.scope_resolver.IAMV4Client")
+    @mock.patch("gcloud.iam_auth.v4.IAMV4Client")
     def test_appmaker_capabilities_accept_project_scoped_child_actions(self, client_class):
         Project.objects.create(name="tenant-one-b", creator="bob", bk_biz_id=91003, tenant_id="t1")
         client = client_class.return_value

@@ -15,10 +15,10 @@ from django.dispatch import receiver
 
 from gcloud.contrib.appmaker.models import AppMaker
 from gcloud.iam_auth import IAMMeta
-from gcloud.iam_auth.resource_creator_action.utils import record_creation
+from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit
 
 
 @receiver(post_save, sender=AppMaker)
 def mini_app_resource_creator_action_handler(sender, instance, created, **kwargs):
     if created and not kwargs.get("raw"):
-        record_creation(instance, IAMMeta.MINI_APP_RESOURCE)
+        grant_on_commit(instance, IAMMeta.MINI_APP_RESOURCE)

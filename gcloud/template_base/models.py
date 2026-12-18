@@ -15,7 +15,7 @@ from collections import defaultdict
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import models
+from django.db import models, transaction
 from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import SubprocessExpiredError
 from pipeline.models import PipelineTemplate, TemplateCurrentVersion, TemplateRelationship
@@ -176,6 +176,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         result = {"can_override": True, "new_template": new_template, "override_template": override_template}
         return result
 
+    @transaction.atomic
     def _perform_import(self, template_data, check_info, override, defaults_getter, operator):
         template = template_data["template"]
         tid_to_reuse = {}

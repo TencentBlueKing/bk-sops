@@ -45,7 +45,7 @@ class FunctionViewInterceptor(ViewInterceptor):
             elif valid_task_ids:
                 scope_kwargs["resource_ids"] = task_ids
         resolver = ScopeResolver()
-        if resolver.require_legacy_function_view(request.user.username, tenant_id):
+        if resolver.require_global_function_view(request.user.username, tenant_id):
             request._function_project_ids = None
             request._function_task_ids = None
             return

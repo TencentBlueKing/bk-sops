@@ -28,8 +28,13 @@ def validate_settings():
             raise ImproperlyConfigured("IAM V3 compatibility requires BKPAAS_MULTI_TENANT_MODE=false")
         if not all((settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, settings.BK_IAM_SYSTEM_ID)):
             raise ImproperlyConfigured("missing IAM V3 credentials or system ID")
-        if not settings.IAM_V3_GATEWAY.startswith(("https://", "http://")):
-            raise ImproperlyConfigured("configure BK_API_URL_TMPL or BK_IAM_APIGW_HOST for IAM V3")
+        endpoints = (
+            [settings.IAM_V3_GATEWAY]
+            if settings.IAM_V3_GATEWAY
+            else [settings.IAM_V3_INNER_HOST, settings.BK_PAAS_ESB_HOST]
+        )
+        if not all(endpoint and endpoint.startswith(("https://", "http://")) for endpoint in endpoints):
+            raise ImproperlyConfigured("configure the V3 gateway or both IAM and ESB endpoints")
         return
 
     chunk_size = settings.IAM_V4_BATCH_AUTH_CHUNK_SIZE
@@ -64,7 +69,6 @@ class IamAuthConfig(AppConfig):
 
     def ready(self):
         validate_settings()
-        if settings.IAM_SWITCH_ENABLED and not settings.ENABLE_MULTI_TENANT_MODE:
-            from gcloud.iam_auth.resource_creator_action import common_flow, flow, mini_app, periodic_task  # noqa
         if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.resource_creator_action import common_flow, flow, mini_app, periodic_task  # noqa
             from gcloud.iam_auth.signals.handlers import user_enter_handler  # noqa

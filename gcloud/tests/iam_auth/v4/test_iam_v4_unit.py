@@ -428,7 +428,7 @@ class ServiceAndApplyTest(SimpleTestCase):
             PermissionCheck("project_common_create_task", resource("project", "2")),
         ]
         parse_checks.return_value = checks
-        service_cls.return_value.is_allowed.side_effect = [True, False]
+        service_cls.return_value.require_all.side_effect = IAMPermissionDenied([checks[1]])
         request = RequestFactory().post(
             "/iam/api/is_allow/",
             data=json.dumps({"action": "common_flow_create_task", "resources": []}),
@@ -441,7 +441,7 @@ class ServiceAndApplyTest(SimpleTestCase):
 
         self.assertTrue(response_data["result"])
         self.assertFalse(response_data["data"]["is_allow"])
-        self.assertEqual(service_cls.return_value.is_allowed.call_count, 2)
+        service_cls.return_value.require_all.assert_called_once_with("alice", "t1", checks)
 
     @mock.patch("gcloud.iam_auth.apply_service._resource_from_id")
     def test_simple_payload_expands_common_flow_task_to_two_permission_checks(self, load_resource):
@@ -874,7 +874,7 @@ class ExternalPermissionApplyTest(SimpleTestCase):
         request = RequestFactory().post(
             "/iam/api/apply_perms_url/", data=json.dumps(payload), content_type="application/json"
         )
-        request.user = SimpleNamespace(tenant_id="t1")
+        request.user = SimpleNamespace(username="alice", tenant_id="t1")
         response = iam_api.apply_perms_url(request)
         self.assertTrue(json.loads(response.content)["result"])
 

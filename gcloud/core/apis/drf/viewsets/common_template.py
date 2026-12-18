@@ -15,7 +15,6 @@ import logging
 
 import django_filters
 import ujson as json
-from django.conf import settings
 from django.db import transaction
 from django.db.models import BooleanField, ExpressionWrapper, Q
 from drf_yasg.utils import swagger_auto_schema
@@ -46,6 +45,7 @@ from gcloud.core.apis.drf.serilaziers.common_template import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.models import Action
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
 from gcloud.taskflow3.models import TaskConfig
@@ -192,9 +192,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
             obj["is_collected"] = 1 if obj["id"] in collection_template_ids else 0
             obj["collection_id"] = collection_id_template_id_map.get(obj["id"], -1)
             if obj["id"] in templates:
-                obj["auth_actions"].append(IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION)
-                if settings.IAM_VERSION == "v3":
-                    obj["auth_actions"].append(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION)
+                obj["auth_actions"].extend(backend_class().common_create_actions())
         return self.get_paginated_response(data) if page is not None else Response(data)
 
     @staticmethod
