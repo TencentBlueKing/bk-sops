@@ -69,6 +69,7 @@ from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
+from gcloud.taskflow3.domains.task_count import get_task_count
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance, TaskFlowRelation, TimeoutNodeConfig
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
@@ -380,7 +381,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     @action(methods=["GET"], detail=False)
     def task_count(self, request, *args, **kwargs):
         queryset = self._get_queryset(request)
-        return Response({"count": queryset.count()})
+        return Response({"count": get_task_count(request, queryset)})
 
     @staticmethod
     def _inject_template_related_info(request, data):

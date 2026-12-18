@@ -1307,6 +1307,7 @@ const en = {
     '职能化统计': 'Helper Team',
     '非职能化': 'Non Helper-Team',
     '总计': 'Total',
+    '总数统计中...': 'Counting tasks...',
     '总数': 'Total',
     '业务名称': 'Business name',
     '数量': 'Amount',
