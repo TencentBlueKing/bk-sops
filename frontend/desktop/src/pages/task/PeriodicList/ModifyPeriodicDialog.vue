@@ -834,7 +834,7 @@
                         this.hasNoCreatePerm = !auth_actions.includes(this.flowPermission.create)
                         return
                     }
-                    const bkSops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
+                    const [bkSops] = this.permissionMeta.system
                     const data = {
                         action: this.flowPermission.create,
                         resources: [

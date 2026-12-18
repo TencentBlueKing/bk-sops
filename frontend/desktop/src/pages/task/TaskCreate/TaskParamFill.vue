@@ -273,7 +273,7 @@
             async queryCommonTplCreateTaskPerm () {
                 try {
                     this.commonTplCreateTaskPermLoading = true
-                    const bkSops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
+                    const [bkSops] = this.permissionMeta.system
                     const data = {
                         action: this.nextStepPerm[0],
                         resources: [

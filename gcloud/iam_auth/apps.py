@@ -19,7 +19,23 @@ from gcloud.iam_auth.domains import build_iam_v4_api_url
 
 
 def validate_settings():
-    """Validate IAM V4 configuration without making a network request."""
+    """Validate the selected IAM configuration without making a network request."""
+
+    if settings.IAM_VERSION not in {"v3", "v4"}:
+        raise ImproperlyConfigured("BKAPP_IAM_VERSION must be v3 or v4")
+    if settings.IAM_VERSION == "v3":
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            raise ImproperlyConfigured("IAM V3 compatibility requires BKPAAS_MULTI_TENANT_MODE=false")
+        if not all((settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, settings.BK_IAM_SYSTEM_ID)):
+            raise ImproperlyConfigured("missing IAM V3 credentials or system ID")
+        endpoints = (
+            [settings.IAM_V3_GATEWAY]
+            if settings.IAM_V3_GATEWAY
+            else [settings.IAM_V3_INNER_HOST, settings.BK_PAAS_ESB_HOST]
+        )
+        if not all(endpoint and endpoint.startswith(("https://", "http://")) for endpoint in endpoints):
+            raise ImproperlyConfigured("configure the V3 gateway or both IAM and ESB endpoints")
+        return
 
     chunk_size = settings.IAM_V4_BATCH_AUTH_CHUNK_SIZE
     if not isinstance(chunk_size, int) or chunk_size < 1 or chunk_size > 20:
@@ -52,5 +68,7 @@ class IamAuthConfig(AppConfig):
     name = "gcloud.iam_auth"
 
     def ready(self):
-        # V4-only 首期不注册 V3 creator grant signal / Celery grant 链路。
         validate_settings()
+        if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.resource_creator_action import common_flow, flow, mini_app, periodic_task  # noqa
+            from gcloud.iam_auth.signals.handlers import user_enter_handler  # noqa

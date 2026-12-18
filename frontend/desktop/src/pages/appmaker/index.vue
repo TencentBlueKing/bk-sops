@@ -213,7 +213,7 @@
                     await this.$store.dispatch('getPermissionMeta')
                 }
                 const { actions, system } = this.$store.state.permissionMeta
-                const bksops = system.find(item => item.id === 'bk_sops')
+                const [bksops] = system
                 const actionMeta = actions.find(item => item.id === action)
                 if (!bksops || !actionMeta) {
                     return

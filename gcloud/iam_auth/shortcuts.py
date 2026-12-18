@@ -1,8 +1,4 @@
-"""Compatibility entry points backed exclusively by IAM V4.
-
-The public function name is retained to limit churn in older business modules;
-it no longer constructs or calls ``iam.IAM`` / the IAM V3 API client.
-"""
+"""Legacy request interface shared by both IAM versions."""
 
 from django.db.models import Q
 
@@ -29,7 +25,7 @@ def _resource_for_action(action_id, resources):
     return resource
 
 
-class IAMV4PermissionAdapter:
+class PermissionAdapter:
     def __init__(self, tenant_id):
         self.tenant_id = tenant_id
         self.service = PermissionService()
@@ -97,7 +93,7 @@ class IAMV4PermissionAdapter:
 
 
 def get_iam_client(tenant_id):
-    return IAMV4PermissionAdapter(tenant_id)
+    return PermissionAdapter(tenant_id)
 
 
 def allow_or_raise_auth_failed(iam, system, subject, action, resources, cache=False):

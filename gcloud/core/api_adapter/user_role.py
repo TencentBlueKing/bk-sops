@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 import logging
 
 from gcloud.iam_auth import IAMMeta, get_iam_client
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.models import Action, Request, Subject
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 
@@ -28,6 +29,8 @@ def is_user_functor(request):
     username = request.user.username
     if not username:
         return False
+    if backend_class().function_list_action == IAMMeta.FUNCTION_VIEW_ACTION:
+        return is_user_role(username, IAMMeta.FUNCTION_VIEW_ACTION, request.user.tenant_id)
     try:
         return (
             ScopeResolver()

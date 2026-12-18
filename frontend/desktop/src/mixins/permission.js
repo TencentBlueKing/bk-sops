@@ -60,7 +60,7 @@ const permission = {
          */
         applyForPermission (reqPermission = [], curPermission = [], resourceData = {}) {
             const { actions, resources, system } = this.$store.state.permissionMeta
-            const bksops = system.find(item => item.id === 'bk_sops')
+            const [bksops] = system
             const { id: systemId, name: systemName } = bksops
             const pairedActions = {
                 common_flow_create_task: 'project_common_create_task',

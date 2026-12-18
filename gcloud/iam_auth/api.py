@@ -20,7 +20,8 @@ from rest_framework.decorators import api_view
 
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, conf
 from gcloud.iam_auth.apply_service import ApplyService, checks_from_permission_payload, checks_from_simple_payload
-from gcloud.iam_auth.exceptions import IAMResourceNotFound, IAMV4ProtocolError
+from gcloud.iam_auth.backends import backend_class
+from gcloud.iam_auth.exceptions import IAMPermissionDenied, IAMResourceNotFound, IAMV4ProtocolError
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 from gcloud.openapi.schema import AnnotationAutoSchema
 from gcloud.shortcuts.http import standard_response
@@ -28,7 +29,13 @@ from gcloud.shortcuts.http import standard_response
 
 def meta_info(request):
     return standard_response(
-        result=True, data={"system": conf.SYSTEM_INFO, "resources": conf.RESOURCES, "actions": conf.ACTIONS}
+        result=True,
+        data={
+            "system": conf.SYSTEM_INFO,
+            "resources": conf.RESOURCES,
+            "actions": conf.ACTIONS,
+            "common_create_requires_project": backend_class().common_create_requires_project,
+        },
     )
 
 
@@ -39,10 +46,10 @@ def apply_perms_url(request):
     tenant_id = request.user.tenant_id
     try:
         if isinstance(application, dict) and application.get("system_id") not in (None, settings.BK_IAM_SYSTEM_ID):
-            url = ApplyService().generate_external_url(tenant_id, application)
+            url = ApplyService().generate_external_url(tenant_id, application, request.user.username)
         else:
             checks = checks_from_permission_payload(application, tenant_id)
-            url = ApplyService().generate_url(tenant_id, checks)
+            url = ApplyService().generate_url(tenant_id, checks, request.user.username)
     except (KeyError, TypeError, ValueError, IAMResourceNotFound, IAMV4ProtocolError) as error:
         return standard_response(False, str(error), {"url": None})
     return standard_response(True, "success", {"url": url})
@@ -58,7 +65,10 @@ def is_allow(request):
     try:
         checks = checks_from_simple_payload(data["action"], data.get("resources", []), tenant_id)
         service = PermissionService()
-        is_allowed = all(service.is_allowed(request.user.username, tenant_id, check) for check in checks)
+        service.require_all(request.user.username, tenant_id, checks)
+        is_allowed = True
+    except IAMPermissionDenied:
+        is_allowed = False
     except (KeyError, TypeError, ValueError, IAMResourceNotFound, IAMV4ProtocolError) as error:
         return standard_response(False, str(error))
 
@@ -99,9 +109,5 @@ def _has_common_flow_management_permission(username, tenant_id):
     resolver = ScopeResolver()
     return any(
         resolver.authorized_scope(username, tenant_id, action_id).exists(IAMMeta.COMMON_FLOW_RESOURCE)
-        for action_id in (
-            IAMMeta.COMMON_FLOW_VIEW_ACTION,
-            IAMMeta.COMMON_FLOW_EDIT_ACTION,
-            IAMMeta.COMMON_FLOW_DELETE_ACTION,
-        )
+        for action_id in backend_class().management_actions
     )

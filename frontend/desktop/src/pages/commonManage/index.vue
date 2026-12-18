@@ -59,7 +59,7 @@
              */
             showPermissionApplyPage () {
                 const { actions, resources, system } = this.permissionMeta
-                const bksops = system.find(item => item.id === 'bk_sops')
+                const [bksops] = system
                 const { id: systemId, name: systemName } = bksops
                 const actionsData = this.assembleActionsData(['common_flow_create'], [], {}, actions, resources, systemId, systemName)
 

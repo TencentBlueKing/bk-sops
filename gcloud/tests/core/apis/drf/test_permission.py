@@ -3,7 +3,7 @@ from copy import copy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from gcloud.core.apis.drf.viewsets.appmaker import AppmakerListViewSet, AppmakerPermission
 from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
@@ -16,6 +16,7 @@ from gcloud.iam_auth.types import AuthorizedScope
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
 
 
+@override_settings(IAM_VERSION="v4")
 class IamPermissionTestCase(SimpleTestCase):
     def test_object_resource_factory_receives_request_tenant_id(self):
         resource_func = MagicMock(return_value=["resource"])
@@ -40,7 +41,7 @@ class IamPermissionTestCase(SimpleTestCase):
             resources=["resource"],
         )
 
-    @patch("gcloud.core.apis.drf.viewsets.project.PermissionService")
+    @patch("gcloud.iam_auth.policies.PermissionService")
     def test_project_detail_allows_project_common_create_task_permission(self, permission_service):
         permission_service.return_value.allowed_actions.return_value = {
             IAMMeta.PROJECT_VIEW_ACTION: False,
@@ -56,7 +57,7 @@ class IamPermissionTestCase(SimpleTestCase):
         self.assertTrue(ProjectPermission().has_object_permission(request, SimpleNamespace(action="retrieve"), project))
         permission_service.return_value.allowed_actions.assert_called_once()
 
-    @patch("gcloud.core.apis.drf.viewsets.project.PermissionService")
+    @patch("gcloud.iam_auth.policies.PermissionService")
     def test_project_detail_denial_still_requests_project_view(self, permission_service):
         permission_service.return_value.allowed_actions.return_value = {
             IAMMeta.PROJECT_VIEW_ACTION: False,
@@ -75,7 +76,7 @@ class IamPermissionTestCase(SimpleTestCase):
         self.assertEqual(context.exception.missing_permissions[0].action_id, IAMMeta.PROJECT_VIEW_ACTION)
 
     @patch("gcloud.taskflow3.models.TaskFlowInstance.objects.filter")
-    @patch("gcloud.core.apis.drf.viewsets.project.PermissionService")
+    @patch("gcloud.iam_auth.policies.PermissionService")
     def test_project_detail_allows_reexecute_task_view_permission(self, permission_service, task_filter):
         permission_service.return_value.allowed_actions.return_value = {
             IAMMeta.PROJECT_VIEW_ACTION: False,
@@ -110,8 +111,9 @@ class IamPermissionTestCase(SimpleTestCase):
         self.assertEqual(tenant_resources[0].attribute, {"name": "project-a"})
 
 
+@override_settings(IAM_VERSION="v4")
 class CommonTemplatePermissionInjectionTestCase(SimpleTestCase):
-    @patch("gcloud.iam_auth.utils.PermissionService")
+    @patch("gcloud.iam_auth.service.PermissionService")
     @patch("gcloud.iam_auth.utils.get_resources_allowed_actions_for_user")
     @patch("gcloud.iam_auth.utils.res_factory.resources_for_project")
     @patch("gcloud.iam_auth.utils.res_factory.resources_list_for_common_flows")

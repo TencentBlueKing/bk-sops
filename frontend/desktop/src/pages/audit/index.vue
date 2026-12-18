@@ -59,7 +59,7 @@
              */
             showPermissionApplyPage () {
                 const action = 'audit_view'
-                const bksops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
+                const [bksops] = this.permissionMeta.system
                 const name = this.permissionMeta.actions.find(item => item.id === action).name
                 const { id: systemId, name: systemName } = bksops
                 const permissions = {

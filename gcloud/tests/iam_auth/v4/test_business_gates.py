@@ -3,7 +3,7 @@ from unittest import mock
 
 import ujson as json
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django_celery_beat.models import CrontabSchedule
 from django_celery_beat.models import PeriodicTask as CeleryPeriodicTask
 from pipeline.models import Snapshot
@@ -39,6 +39,7 @@ def request_for(tenant_id, data=None):
     )
 
 
+@override_settings(IAM_VERSION="v4")
 class TenantBoundaryDatabaseTest(TestCase):
     def setUp(self):
         self.project_t1 = Project.objects.create(name="tenant-one", creator="alice", bk_biz_id=91001, tenant_id="t1")
@@ -323,7 +324,7 @@ class TenantBoundaryDatabaseTest(TestCase):
         self.assertIsNone(scope.queryset(IAMMeta.TASK_RESOURCE))
         client.direct_auth_by_resources.assert_not_called()
 
-    @mock.patch("gcloud.iam_auth.scope_resolver.IAMV4Client")
+    @mock.patch("gcloud.iam_auth.v4.IAMV4Client")
     def test_appmaker_capabilities_accept_project_scoped_child_actions(self, client_class):
         Project.objects.create(name="tenant-one-b", creator="bob", bk_biz_id=91003, tenant_id="t1")
         client = client_class.return_value
