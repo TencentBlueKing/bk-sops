@@ -61,7 +61,7 @@ test('slow count never blocks paging, lookahead does not skip or display a row',
     assert.equal(vm.rows.length, 100)
     assert.equal(vm.pagination.current, 1)
     assert.equal(counts.length, 1)
-    vm.countUpdatedAt -= 31000
+    vm.countExpiresAt -= 31000
     await vm.onPageChange(2)
     assert.equal(counts.length, 2)
 })
@@ -77,17 +77,106 @@ test('ignore late count after filter change and force refresh on deletion', asyn
     assert.equal(vm.pageInfo.count, 123)
 })
 
-test('list overrides stale counts on both sides of a page boundary', async () => {
-    const { vm } = setup(30)
+test('returning from the last page cannot resurrect a stale extra page', async () => {
+    const { vm, counts } = setup(30)
     await vm.reloadTasks()
-    vm.totalCount = 15
-    assert.deepEqual(vm.pageInfo, { count: 16, exact: false })
-    vm.totalCount = 31
+    counts[0].resolve({ count: 31 })
+    await Vue.nextTick()
     await vm.onPageChange(2)
     assert.deepEqual(vm.pageInfo, { count: 30, exact: true })
+    assert.equal(counts[1].params.count_cache, 'refresh')
+    await vm.onPageChange(1)
+    assert.deepEqual(vm.pageInfo, { count: 30, exact: true })
+    assert.equal(counts.length, 2)
+})
+
+test('late stale count is corrected even when the refresh still disagrees', async () => {
+    const { vm, counts } = setup(30)
+    await vm.reloadTasks()
+    await vm.onPageChange(2)
+    counts[0].resolve({ count: 31 })
+    await Vue.nextTick()
+    assert.equal(counts[1].params.count_cache, 'refresh')
+    counts[1].resolve({ count: 31 })
+    await Vue.nextTick()
+    await vm.onPageChange(1)
+    assert.equal(counts.length, 2)
+    assert.deepEqual(vm.pageInfo, { count: 30, exact: true })
+})
+
+test('going back before the slow count returns preserves last page evidence', async () => {
+    const { vm, counts } = setup(30)
+    await vm.reloadTasks()
+    await vm.onPageChange(2)
+    await vm.onPageChange(1)
+    counts[0].resolve({ count: 31 })
+    await Vue.nextTick()
+    assert.deepEqual(vm.pageInfo, { count: 30, exact: true })
+    assert.equal(counts[1].params.count_cache, 'refresh')
+    counts[1].resolve({ count: 30 })
+    await Vue.nextTick()
+    assert.equal(vm.pageInfo.count, 30)
+})
+
+test('under-count triggers one refresh and keeps the next page available', async () => {
+    const { vm, counts } = setup(31)
+    await vm.reloadTasks()
+    counts[0].resolve({ count: 30 })
+    await Vue.nextTick()
+    await vm.onPageChange(2)
+    assert.deepEqual(vm.pageInfo, { count: 31, exact: false })
+    assert.equal(counts[1].params.count_cache, 'refresh')
+    counts[1].resolve({ count: 31 })
+    await Vue.nextTick()
+    assert.deepEqual(vm.pageInfo, { count: 31, exact: true })
     await vm.onPageChange(3)
-    assert.equal(vm.pageInfo.exact, false)
+    assert.equal(vm.rows[0].id, 31)
+    assert.equal(counts.length, 2)
+})
+
+test('empty last page recovers, and a far out-of-range link has bounded retries', async () => {
+    const { vm, counts, requests } = setup(30)
+    await vm.reloadTasks()
+    counts[0].resolve({ count: 31 })
+    await Vue.nextTick()
+    await vm.onPageChange(3)
+    assert.equal(vm.pagination.current, 2)
+    assert.equal(vm.rows[0].id, 16)
+    assert.deepEqual(vm.pageInfo, { count: 30, exact: true })
+    assert.equal(counts[1].params.count_cache, 'refresh')
+    await vm.onPageChange(100)
+    assert.equal(vm.pagination.current, 1)
+    assert.deepEqual(requests.slice(-3).map(r => r.offset), [1485, 1470, 0])
+    assert.equal(vm.rows[0].id, 1)
+})
+
+test('cache reuse is limited by the remaining Redis lifetime', async () => {
+    const { vm, counts } = setup()
+    await vm.reloadTasks()
+    counts[0].resolve({ count: 1531, cache_ttl_ms: 0 })
+    await Vue.nextTick()
+    await vm.onPageChange(2)
+    assert.equal(counts.length, 2)
+})
+
+test('failed filter clears old actions and rows, retry loads the new selection', async t => {
+    t.mock.method(console, 'warn', () => {})
+    const { vm, counts } = setup()
+    await vm.reloadTasks()
+    vm.executeStatus = { 1: { text: 'created' } }
+    vm.loadTaskList = async () => { throw new Error('timeout') }
+    const pending = vm.reloadTasks()
     assert.equal(vm.rows.length, 0)
+    assert.deepEqual(vm.executeStatus, {})
+    await pending
+    counts[1].resolve({ count: 500 })
+    await Vue.nextTick()
+    assert.equal(vm.listFailed, true)
+    assert.equal(vm.pageInfo.count, 0)
+    vm.loadTaskList = () => ({ results: [{ id: 501 }] })
+    await vm.reloadTasks(true)
+    assert.equal(vm.listFailed, false)
+    assert.deepEqual(vm.rows.map(row => row.id), [501])
 })
 
 test('old list cannot replace a new one, empty filter has no next page', async () => {
@@ -119,11 +208,14 @@ test('a failed page request keeps the last successful page and rows', async t =>
     const { vm } = setup()
     await vm.reloadTasks()
     await vm.onPageChange(2)
-    const warn = console.warn
-    t.after(() => { console.warn = warn })
-    console.warn = () => {}
+    t.mock.method(console, 'warn', () => {})
     vm.loadTaskList = async () => { throw new Error('timeout') }
+    const requested = []
+    vm.updateUrl = () => requested.push([vm.pagination.current, vm.pagination.limit])
     await vm.onPageLimitChange(50)
+    // bk-pagination synchronizes its internal limit and emits limit-change again.
+    await vm.onPageLimitChange('15')
+    assert.deepEqual(requested, [[1, 50], [2, 15]])
     assert.equal(vm.pagination.current, 2)
     assert.equal(vm.pagination.limit, 15)
     assert.equal(vm.rows[0].id, 16)

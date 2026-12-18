@@ -24,12 +24,17 @@ COUNT_TTL = 30
 CACHE_PARAMS = {"project__id", "create_method", "is_child_taskflow", "limit", "offset", "count_cache"}
 
 
+def _cached_result(redis, key, value):
+    # 只向启用了缓存的调用方返回剩余有效期，避免前端从命中时刻再缓存完整的 30 秒。
+    return {"count": int(value), "cache_ttl_ms": max(0, redis.pttl(key))}
+
+
 def get_task_count(request, queryset):
     params = request.query_params
     mode = params.get("count_cache")
     redis = getattr(settings, "redis_inst", None)
     if redis is None or mode not in ("use", "refresh") or not params.get("project__id") or set(params) - CACHE_PARAMS:
-        return queryset.count()
+        return {"count": queryset.count()}
 
     filters = {k: values for k, values in params.lists() if k not in {"limit", "offset", "count_cache"}}
     scope = [getattr(request.user, "tenant_id", None), request.user.username, filters]
@@ -40,19 +45,19 @@ def get_task_count(request, queryset):
         if mode == "use":
             cached = redis.get(key)
             if cached is not None:
-                return int(cached)
+                return _cached_result(redis, key, cached)
 
         # 同一筛选条件只让一个请求统计。删除后也在锁内刷新，避免先前的慢查询覆盖新值。
         with redis.lock(f"{key}:lock", timeout=30, blocking_timeout=6):
             if mode == "use":
                 cached = redis.get(key)
                 if cached is not None:
-                    return int(cached)
+                    return _cached_result(redis, key, cached)
             count = queryset.count()
             redis.set(key, count, ex=COUNT_TTL)
     except RedisError:
         # 缓存不可用或锁超时仍返回精确总数，写入/解锁失败不重复执行慢查询。
         logger.warning("Task count cache unavailable", exc_info=True)
         if count is None:
-            return queryset.count()
-    return count
+            return {"count": queryset.count()}
+    return {"count": count}

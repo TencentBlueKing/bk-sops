@@ -381,7 +381,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     @action(methods=["GET"], detail=False)
     def task_count(self, request, *args, **kwargs):
         queryset = self._get_queryset(request)
-        return Response({"count": get_task_count(request, queryset)})
+        return Response(get_task_count(request, queryset))
 
     @staticmethod
     def _inject_template_related_info(request, data):

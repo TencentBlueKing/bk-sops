@@ -158,7 +158,12 @@
                                 </bk-table-setting-content>
                             </bk-table-column>
                             <div class="empty-data" slot="empty">
+                                <div v-if="listFailed" role="alert">
+                                    {{ $t('任务列表加载失败') }}
+                                    <bk-button :text="true" @click="reloadTasks(true)">{{ $t('重试') }}</bk-button>
+                                </div>
                                 <NoData
+                                    v-else
                                     :type="searchSelectValue.length ? 'search-empty' : 'empty'"
                                     :message="searchSelectValue.length ? $t('搜索结果为空') : ''"
                                     @searchClear="searchSelectValue = []">

@@ -31,10 +31,23 @@ class TaskCountTest(SimpleTestCase):
         self.queryset = Mock()
         self.queryset.count.return_value = 0
 
-    def count(self, params="project__id=1&count_cache=use"):
+    def result(self, params="project__id=1&count_cache=use"):
         request = SimpleNamespace(query_params=QueryDict(params), user=self.user)
         with self.settings(redis_inst=self.redis):
             return get_task_count(request, self.queryset)
+
+    def count(self, params="project__id=1&count_cache=use"):
+        return self.result(params)["count"]
+
+    def test_only_cache_hits_report_remaining_lifetime(self):
+        self.assertEqual(self.result("project__id=1"), {"count": 0})
+        self.assertEqual(self.result(), {"count": 0})
+        (key,) = self.redis.keys()
+        self.redis.pexpire(key, 4500)
+        hit = self.result()
+        self.assertEqual(hit["count"], 0)
+        self.assertTrue(0 < hit["cache_ttl_ms"] <= 4500)
+        self.assertEqual(self.queryset.count.call_count, 2)
 
     def test_reuse_zero_across_pages_and_refresh(self):
         self.assertEqual(self.count(), 0)
