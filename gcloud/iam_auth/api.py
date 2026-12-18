@@ -20,7 +20,7 @@ from rest_framework.decorators import api_view
 
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, conf
 from gcloud.iam_auth.apply_service import ApplyService, checks_from_permission_payload, checks_from_simple_payload
-from gcloud.iam_auth.exceptions import IAMResourceNotFound, IAMV4ProtocolError
+from gcloud.iam_auth.exceptions import IAMPermissionDenied, IAMResourceNotFound, IAMV4ProtocolError
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 from gcloud.openapi.schema import AnnotationAutoSchema
 from gcloud.shortcuts.http import standard_response
@@ -28,7 +28,13 @@ from gcloud.shortcuts.http import standard_response
 
 def meta_info(request):
     return standard_response(
-        result=True, data={"system": conf.SYSTEM_INFO, "resources": conf.RESOURCES, "actions": conf.ACTIONS}
+        result=True,
+        data={
+            "system": conf.SYSTEM_INFO,
+            "resources": conf.RESOURCES,
+            "actions": conf.ACTIONS,
+            "common_create_requires_project": settings.IAM_VERSION == "v3",
+        },
     )
 
 
@@ -58,7 +64,13 @@ def is_allow(request):
     try:
         checks = checks_from_simple_payload(data["action"], data.get("resources", []), tenant_id)
         service = PermissionService()
-        is_allowed = all(service.is_allowed(request.user.username, tenant_id, check) for check in checks)
+        if settings.IAM_VERSION == "v3":
+            service.require_all(request.user.username, tenant_id, checks)
+            is_allowed = True
+        else:
+            is_allowed = all(service.is_allowed(request.user.username, tenant_id, check) for check in checks)
+    except IAMPermissionDenied:
+        is_allowed = False
     except (KeyError, TypeError, ValueError, IAMResourceNotFound, IAMV4ProtocolError) as error:
         return standard_response(False, str(error))
 

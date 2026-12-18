@@ -3,7 +3,7 @@ from copy import copy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from gcloud.core.apis.drf.viewsets.appmaker import AppmakerListViewSet, AppmakerPermission
 from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
@@ -110,6 +110,7 @@ class IamPermissionTestCase(SimpleTestCase):
         self.assertEqual(tenant_resources[0].attribute, {"name": "project-a"})
 
 
+@override_settings(IAM_VERSION="v4")
 class CommonTemplatePermissionInjectionTestCase(SimpleTestCase):
     @patch("gcloud.iam_auth.utils.PermissionService")
     @patch("gcloud.iam_auth.utils.get_resources_allowed_actions_for_user")

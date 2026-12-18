@@ -1,6 +1,7 @@
 from functools import reduce
 from operator import or_
 
+from django.conf import settings
 from django.db.models import Q
 
 from gcloud.iam_auth.client import IAMV4Client
@@ -16,7 +17,18 @@ from gcloud.iam_auth.types import AuthorizedScope
 
 class ScopeResolver:
     def __init__(self, client=None):
-        self.client = client or IAMV4Client()
+        self.client = client if settings.IAM_VERSION == "v3" else client or IAMV4Client()
+
+    def require_legacy_function_view(self, username, tenant_id):
+        """V3 grants the functionalization list globally, without a V4 project action."""
+        if settings.IAM_VERSION != "v3":
+            return False
+        from gcloud.iam_auth.conf import IAMMeta
+        from gcloud.iam_auth.service import PermissionService
+        from gcloud.iam_auth.types import PermissionCheck
+
+        PermissionService().require(username, tenant_id, PermissionCheck(IAMMeta.FUNCTION_VIEW_ACTION))
+        return True
 
     def authorized_scope(
         self, username, tenant_id, action_id, include_creator=True, project_id=None, resource_ids=None
@@ -27,6 +39,10 @@ class ScopeResolver:
         target_type = ACTION_RESOURCE_TYPES[action_id]
         if target_type is None:
             raise IAMV4ProtocolError("authorized scope requires a resource action")
+        if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.v3 import V3Backend
+
+            return V3Backend(self.client).scope(username, tenant_id, action_id, target_type, project_id, resource_ids)
         if RESOURCES_BY_ID[target_type]["parent_id"] == "project":
             return self._project_child_scope(
                 username, tenant_id, action_id, target_type, include_creator, project_id, resource_ids

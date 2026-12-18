@@ -14,7 +14,7 @@ specific language governing permissions and limitations under the License.
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 
 from gcloud.core.apis.drf.permission import IamPermission
@@ -46,6 +46,7 @@ class VerifyWebhookConfigurationPermissionTestCase(TestCase):
         self.assertNotEqual(info.iam_action, IAMMeta.PROJECT_VIEW_ACTION)
 
 
+@override_settings(IAM_VERSION="v4")
 class TaskTemplateCreatorPermissionTestCase(TestCase):
     def test_creator_object_permission_does_not_depend_on_remote_grant(self):
         request = SimpleNamespace(user=SimpleNamespace(username="creator"))

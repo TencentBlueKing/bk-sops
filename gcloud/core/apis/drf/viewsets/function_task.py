@@ -76,6 +76,8 @@ class FunctionTaskViewSet(GcloudListViewSet):
                 candidates = candidates.filter(task_id=params["task_id"])
             scope_kwargs["resource_ids"] = candidates.values_list("task_id", flat=True)
         resolver = ScopeResolver()
+        if resolver.require_legacy_function_view(self.request.user.username, self.request.user.tenant_id):
+            return queryset
         project_scope = resolver.authorized_scope(
             self.request.user.username,
             self.request.user.tenant_id,

@@ -11,7 +11,14 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.conf import settings
+
 from gcloud.iam_auth.conf import IAMMeta
+
+
+def local_creator_matches(username, creator):
+    return settings.IAM_VERSION == "v4" and bool(username) and username == creator
+
 
 # Keep the creator semantics declared by the last IAM V3
 # ``upsert_resource_creator_actions`` migration. System actions are not
@@ -64,7 +71,7 @@ def creator_action_allowed(username, action_id, resource):
     """Whether a locally built resource grants this action to its creator."""
     if resource is None or action_id not in CREATOR_ACTIONS_BY_RESOURCE.get(resource.type, set()):
         return False
-    return (resource.attribute or {}).get("iam_resource_owner") == username
+    return local_creator_matches(username, (resource.attribute or {}).get("iam_resource_owner"))
 
 
 def has_creator_action(resource_type, action_id):
@@ -73,6 +80,8 @@ def has_creator_action(resource_type, action_id):
 
 def get_flow_creator_ids(username, tenant_id, template_ids, project_id=None):
     """Return tenant-scoped project flow IDs created by the current user."""
+    if settings.IAM_VERSION != "v4":
+        return set()
     from gcloud.tasktmpl3.models import TaskTemplate
 
     filters = {
@@ -94,6 +103,8 @@ def is_flow_creator(username, tenant_id, template_id, project_id=None):
 
 def get_task_creator_ids(username, tenant_id, task_ids):
     """Return tenant-scoped task IDs created by the current user."""
+    if settings.IAM_VERSION != "v4":
+        return set()
     from gcloud.taskflow3.models import TaskFlowInstance
 
     return {

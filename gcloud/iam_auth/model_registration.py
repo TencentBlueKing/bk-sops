@@ -181,6 +181,26 @@ def register_roles(tenant_id):
     return {"roles": len(roles)}
 
 
+def ensure_switch_model(tenant_id):
+    """Only initialize a missing system. Never synchronize over an imported model."""
+    system_id = settings.BK_IAM_SYSTEM_ID
+    params = {"tenant_id": tenant_id, "system_id": system_id}
+    current = _api_request(RetrieveSystemResource(), params, allow_not_found=True)
+    if current is None:
+        return register_base_model(tenant_id)
+    if not isinstance(current, dict) or current.get("id") != system_id:
+        raise IAMV4ProtocolError("invalid IAM V4 system")
+    model, roles = load_models()
+    for resource, expected, label in (
+        (ListResourceTypeResource, model["resource_types"], "resource type"),
+        (ListActionResource, model["actions"], "action"),
+        (ListRoleResource, roles, "role"),
+    ):
+        rows = validate_list_response(_api_request(resource(), dict(params, page=1, page_size=100)), label)
+        if any(item["id"] not in rows for item in expected):
+            raise IAMV4ProtocolError(f"incomplete IAM V4 {label} list, check migration before switching")
+
+
 def register_base_model(tenant_id):
     """Register the complete V4 model exclusively through the IAM API gateway."""
 

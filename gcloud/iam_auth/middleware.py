@@ -1,5 +1,7 @@
+from django.conf import settings
 from django.http import JsonResponse
 from django.utils.deprecation import MiddlewareMixin
+from iam.exceptions import AuthAPIError
 
 from gcloud.iam_auth.exceptions import (
     AuthFailedException,
@@ -55,11 +57,11 @@ class IAMPermissionDeniedMiddleware(MiddlewareMixin):
                 },
                 status=499,
             )
-        if isinstance(exception, (IAMV4Unavailable, IAMV4ProtocolError)):
+        if isinstance(exception, (IAMV4Unavailable, IAMV4ProtocolError, AuthAPIError)):
             return JsonResponse(
                 {
                     "result": False,
-                    "code": "IAM_V4_UNAVAILABLE",
+                    "code": "IAM_V3_UNAVAILABLE" if settings.IAM_VERSION == "v3" else "IAM_V4_UNAVAILABLE",
                     "message": "IAM service unavailable",
                     "request_id": get_request_id(request, exception),
                 },

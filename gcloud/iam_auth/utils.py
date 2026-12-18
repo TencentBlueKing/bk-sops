@@ -12,6 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
+from django.conf import settings
+
 from gcloud.core.models import Project
 from gcloud.iam_auth.constants import HTTP_AUTH_FORBIDDEN_CODE
 from gcloud.iam_auth.exceptions import AuthFailedException, MultiAuthFailedException, RawAuthFailedException
@@ -178,6 +180,10 @@ def get_common_flow_allowed_actions_for_user_and_project(username, actions, comm
     project_resources = res_factory.resources_for_project(project_id, tenant_id)
     if not project_resources:
         return {}
+    if settings.IAM_VERSION == "v3":
+        from gcloud.iam_auth.v3 import common_flow_decisions
+
+        return common_flow_decisions(username, tenant_id, actions, resources_list, project_resources[0])
     result = get_resources_allowed_actions_for_user(
         username,
         IAMMeta.SYSTEM_ID,

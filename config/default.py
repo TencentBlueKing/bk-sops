@@ -262,7 +262,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.17"
+STATIC_VERSION = "3.35.18"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 APIGW_DOCS_VERSION = STATIC_VERSION + "+" + str(DEPLOY_DATETIME)
 
@@ -414,7 +414,13 @@ DEFAULT_BK_API_VER = "v2"
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
 # IAM V4 仅复用平台已有配置，不要求额外注入 IAM V4 环境变量。
-BK_IAM_SYSTEM_ID = BK_APP_CODE
+# An explicit version selects the migration window. Existing V4 deployments
+# without the switch retain the historical model registration behaviour.
+IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
+IAM_SWITCH_ENABLED = "BKAPP_IAM_VERSION" in os.environ
+BK_IAM_SYSTEM_ID = os.getenv("BKAPP_BK_IAM_SYSTEM_ID", BK_APP_CODE) if IAM_VERSION == "v3" else BK_APP_CODE
+IAM_V3_APP_CODE = os.getenv("BKAPP_SOPS_IAM_APP_CODE", BK_APP_CODE)
+IAM_V3_APP_SECRET = os.getenv("BKAPP_SOPS_IAM_APP_SECRET_KEY", BK_APP_SECRET)
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
 BK_IAM_V4_API_URL = ""
@@ -1007,6 +1013,7 @@ PLUGIN_DISTRIBUTOR_NAME = env.PLUGIN_DISTRIBUTOR_NAME or APP_CODE
 BK_IAM_APIGATEWAY_STAGE = os.getenv("BK_IAM_APIGATEWAY_STAGE", "prod")
 BK_IAM_APIGATEWAY_URL = env.BK_APIGW_URL_TMPL.format(api_name="bk-iam").rstrip("/") + "/"
 BK_IAM_APIGATEWAY_URL = urljoin(BK_IAM_APIGATEWAY_URL, BK_IAM_APIGATEWAY_STAGE)
+IAM_V3_GATEWAY = os.getenv("BK_IAM_APIGW_HOST") or BK_IAM_APIGATEWAY_URL
 
 # 节点日志持久化时间
 LOG_PERSISTENT_DAYS = env.BK_NODE_LOG_PERSISTENT_DAYS

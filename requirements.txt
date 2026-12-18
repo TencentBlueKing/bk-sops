@@ -43,6 +43,9 @@ bk-monitor-report==1.2.2
 # version log
 django-versionlog==1.8.1
 
+# IAM V3 adapter (tenant-aware gateway client)
+bk-iam==2.0.3
+
 # API gateway client used by IAM V4
 bk-resource==0.4.11
 

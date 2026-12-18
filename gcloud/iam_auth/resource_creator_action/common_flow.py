@@ -10,25 +10,22 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from django.dispatch import receiver
 from django.db.models.signals import post_save
+from django.dispatch import receiver
 
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
-from gcloud.iam_auth.resource_creator_action.utils import (
-    register_grant_resource_creator_actions,
-    register_batch_grant_resource_creator_actions,
-)
+from gcloud.iam_auth.resource_creator_action.utils import record_creation
 
 
 @receiver(post_save, sender=CommonTemplate)
 def common_flow_resource_creator_action_handler(sender, instance, created, **kwargs):
-    register_grant_resource_creator_actions(instance, IAMMeta.COMMON_FLOW_RESOURCE)
+    if created and not kwargs.get("raw"):
+        record_creation(instance, IAMMeta.COMMON_FLOW_RESOURCE)
 
 
 @receiver(batch_create, sender=CommonTemplate)
 def common_flow_batch_resource_creator_action_handler(sender, instance, creator, **kwargs):
-    if isinstance(instance, list):
-        #  batch register
-        register_batch_grant_resource_creator_actions(instance, IAMMeta.COMMON_FLOW_RESOURCE, creator)
+    for item in instance:
+        record_creation(item, IAMMeta.COMMON_FLOW_RESOURCE)

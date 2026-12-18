@@ -1,3 +1,5 @@
+from django.conf import settings
+
 from gcloud.iam_auth.client import IAMV4Client
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, RESOURCES_BY_ID
 from gcloud.iam_auth.creator import creator_action_allowed
@@ -63,7 +65,13 @@ def validate_checks(checks, tenant_id):
 
 class PermissionService:
     def __init__(self, client=None):
-        self.client = client or IAMV4Client()
+        self.v3 = None
+        if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.v3 import V3Backend
+
+            self.v3 = V3Backend(client)
+        else:
+            self.client = client or IAMV4Client()
 
     def is_allowed(self, username, tenant_id, check):
         validate_identity(username, tenant_id)
@@ -71,6 +79,8 @@ class PermissionService:
         return self._is_allowed_validated(username, tenant_id, check)
 
     def _is_allowed_validated(self, username, tenant_id, check):
+        if self.v3:
+            return self.v3.allowed(username, tenant_id, check)
         if creator_action_allowed(username, check.action_id, check.resource):
             return True
         subject = Subject("user", username)
@@ -111,7 +121,10 @@ class PermissionService:
     def require_all(self, username, tenant_id, checks):
         validate_identity(username, tenant_id)
         checks = validate_checks(checks, tenant_id)
-        missing = [check for check in checks if not self._is_allowed_validated(username, tenant_id, check)]
+        if self.v3:
+            missing = self.v3.missing(username, tenant_id, checks)
+        else:
+            missing = [check for check in checks if not self._is_allowed_validated(username, tenant_id, check)]
         if missing:
             raise IAMPermissionDenied(missing)
 
@@ -119,6 +132,10 @@ class PermissionService:
         validate_identity(username, tenant_id)
         action_ids = list(action_ids)
         validate_checks([PermissionCheck(action_id, resource) for action_id in action_ids], tenant_id)
+        if self.v3:
+            return {
+                action: self.v3.allowed(username, tenant_id, PermissionCheck(action, resource)) for action in action_ids
+            }
         creator_actions = {
             action_id for action_id in action_ids if creator_action_allowed(username, action_id, resource)
         }
@@ -139,6 +156,8 @@ class PermissionService:
         validate_identity(username, tenant_id)
         resources = list(resources)
         validate_checks([PermissionCheck(action_id, resource) for resource in resources], tenant_id)
+        if self.v3:
+            return self.v3.allowed_resources(username, tenant_id, action_id, resources)
         creator_resource_ids = {
             str(resource.id) for resource in resources if creator_action_allowed(username, action_id, resource)
         }
@@ -166,6 +185,11 @@ class PermissionService:
                 validate_check(PermissionCheck(action_id, resource))
         validate_local_resources(resources, tenant_id)
         result = {str(resource.id): {} for resource in resources}
+        if self.v3:
+            for action_id in action_ids:
+                for rid, allowed in self.v3.allowed_resources(username, tenant_id, action_id, resources).items():
+                    result[rid][action_id] = allowed
+            return result
         subject = Subject("user", username)
         for action_id in action_ids:
             creator_ids = {

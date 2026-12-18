@@ -196,6 +196,10 @@ class ApplyService:
     def generate_external_url(self, tenant_id, application):
         validate_identity("apply-url", tenant_id)
         system_id, permissions = permissions_from_external_payload(application)
+        if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.v3 import apply_url
+
+            return apply_url(tenant_id, application)
         data = _api_request(
             GenerateApplyURLResource(),
             {"tenant_id": tenant_id, "system_id": system_id, "permissions": permissions},
@@ -207,6 +211,10 @@ class ApplyService:
 
     def generate_url(self, tenant_id, checks):
         validate_identity("apply-url", tenant_id)
+        if settings.IAM_VERSION == "v3":
+            from gcloud.iam_auth.v3 import application_for, apply_url
+
+            return apply_url(tenant_id, application_for(checks))
         data = _api_request(
             GenerateApplyURLResource(),
             {

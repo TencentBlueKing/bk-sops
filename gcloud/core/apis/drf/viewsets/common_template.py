@@ -15,6 +15,7 @@ import logging
 
 import django_filters
 import ujson as json
+from django.conf import settings
 from django.db import transaction
 from django.db.models import BooleanField, ExpressionWrapper, Q
 from drf_yasg.utils import swagger_auto_schema
@@ -192,6 +193,8 @@ class CommonTemplateViewSet(GcloudModelViewSet):
             obj["collection_id"] = collection_id_template_id_map.get(obj["id"], -1)
             if obj["id"] in templates:
                 obj["auth_actions"].append(IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION)
+                if settings.IAM_VERSION == "v3":
+                    obj["auth_actions"].append(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION)
         return self.get_paginated_response(data) if page is not None else Response(data)
 
     @staticmethod

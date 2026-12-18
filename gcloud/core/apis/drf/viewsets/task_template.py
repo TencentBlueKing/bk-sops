@@ -50,6 +50,7 @@ from gcloud.core.apis.drf.serilaziers.task_template import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudCommonMixin, GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.label.models import Label, TemplateLabelRelation
 from gcloud.taskflow3.models import TaskConfig, TaskTemplate
 from gcloud.tasktmpl3.signals import post_template_save_commit
@@ -101,7 +102,7 @@ class TaskTemplatePermission(IamPermission):
 
     def has_object_permission(self, request, view, obj):
         """Keep the V3 creator semantics without calling the removed V3 grant SDK."""
-        if request.user.username == obj.pipeline_template.creator:
+        if local_creator_matches(request.user.username, obj.pipeline_template.creator):
             return True
         return super().has_object_permission(request, view, obj)
 
@@ -171,7 +172,9 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         data_list = [serializer_data] if not isinstance(queryset_data, Iterable) else serializer_data
 
         for data, instance in zip(data_list, instances):
-            if hasattr(instance, "pipeline_template") and request.user.username == instance.pipeline_template.creator:
+            if hasattr(instance, "pipeline_template") and local_creator_matches(
+                request.user.username, instance.pipeline_template.creator
+            ):
                 data["auth_actions"] = all_actions
 
         return auth_result

@@ -97,6 +97,7 @@ class PreReleaseTest(unittest.TestCase):
     callback_key = "A" * 43 + "="
     commands = [
         "migrate",
+        "prepare_iam_switch",
         "createcachetable",
         "update_component_models",
         "update_variable_models",

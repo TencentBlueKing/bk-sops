@@ -8,7 +8,7 @@ from unittest import mock
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.test import RequestFactory, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 if not settings.configured:
     settings.configure(
@@ -132,7 +132,8 @@ class MetadataAndModelTest(unittest.TestCase):
             validate_models(model, mutated)
 
 
-class SettingsValidationTest(unittest.TestCase):
+@override_settings(IAM_VERSION="v4")
+class SettingsValidationTest(SimpleTestCase):
     @override_settings(RUN_MODE="PRODUCT", BK_IAM_V4_API_URL="", BK_API_URL_TMPL="")
     def test_product_startup_requires_resolvable_v4_endpoint(self):
         with self.assertRaises(ImproperlyConfigured):
@@ -387,7 +388,8 @@ class ClientAndResourceTest(unittest.TestCase):
         self.assertNotIn("must-not-be-logged", output)
 
 
-class ServiceAndApplyTest(unittest.TestCase):
+@override_settings(IAM_VERSION="v4")
+class ServiceAndApplyTest(SimpleTestCase):
     @mock.patch("gcloud.core.api_adapter.user_role.ScopeResolver")
     def test_functor_entry_uses_project_scoped_function_task_action(self, resolver_cls):
         resolver_cls.return_value.authorized_scope.return_value = AuthorizedScope({"project": {"2"}})
@@ -817,7 +819,8 @@ class ServiceAndApplyTest(unittest.TestCase):
             load_resource_for_request(request, "task", "1")
 
 
-class ExternalPermissionApplyTest(unittest.TestCase):
+@override_settings(IAM_VERSION="v4")
+class ExternalPermissionApplyTest(SimpleTestCase):
     def test_upstream_permission_payload_raises_even_with_non_499_code(self):
         from gcloud.iam_auth.exceptions import RawAuthFailedException
         from gcloud.iam_auth.utils import check_and_raise_raw_auth_fail_exception
