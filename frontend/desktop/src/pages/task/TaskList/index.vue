@@ -158,7 +158,12 @@
                                 </bk-table-setting-content>
                             </bk-table-column>
                             <div class="empty-data" slot="empty">
+                                <div v-if="listFailed" role="alert">
+                                    {{ $t('任务列表加载失败') }}
+                                    <bk-button :text="true" @click="reloadTasks(true)">{{ $t('重试') }}</bk-button>
+                                </div>
                                 <NoData
+                                    v-else
                                     :type="searchSelectValue.length ? 'search-empty' : 'empty'"
                                     :message="searchSelectValue.length ? $t('搜索结果为空') : ''"
                                     @searchClear="searchSelectValue = []">
@@ -166,16 +171,20 @@
                             </div>
                         </bk-table>
                         <div
-                            v-if="countLoading || listLoading || pagination.count"
+                            v-if="listLoading || pageInfo.count"
                             class="bk-table-pagination-wrapper"
-                            v-bkloading="{ isLoading: countLoading || listLoading, zIndex: 100 }">
+                            v-bkloading="{ isLoading: listLoading, zIndex: 100 }">
+                            <span v-if="countLoading && !pageInfo.exact" class="count-pending" role="status">
+                                {{ $t('总数统计中...') }}
+                            </span>
                             <bk-pagination
                                 size="small"
                                 v-bind="pagination"
                                 :location="'left'"
                                 :align="'right'"
                                 :show-limit="true"
-                                :show-total-count="true"
+                                :count="pageInfo.count"
+                                :show-total-count="pageInfo.exact"
                                 @change="onPageChange"
                                 @limit-change="onPageLimitChange">
                             </bk-pagination>
@@ -197,7 +206,7 @@
     import Skeleton from '@/components/skeleton/index.vue'
     import permission from '@/mixins/permission.js'
     import task from '@/mixins/task.js'
-    import CancelRequest from '@/api/cancelRequest.js'
+    import pagination from './pagination.js'
 
     const TASK_STATUS_LIST = [
         { id: 'nonExecution', name: i18n.t('未执行') },
@@ -317,7 +326,7 @@
             NoData,
             SearchSelect
         },
-        mixins: [permission, task],
+        mixins: [permission, task, pagination],
         props: {
             project_id: {
                 type: [String, Number],
@@ -378,11 +387,8 @@
             }, [])
             return {
                 firstLoading: true,
-                listLoading: false,
-                countLoading: false,
                 searchStr: '',
                 executeStatus: {}, // 任务执行状态
-                totalPage: 1,
                 shapeShow: false,
                 businessInfoLoading: true, // 模板分类信息 loading
                 taskBasicInfoLoading: true,
@@ -404,7 +410,6 @@
                 },
                 pagination: {
                     current: Number(page),
-                    count: 0,
                     limit: Number(limit),
                     'limit-list': [15, 30, 50, 100]
                 },
@@ -469,66 +474,6 @@
             ...mapMutations('taskList/', [
                 'setTaskListData'
             ]),
-            async getTaskList () {
-                // 空字符串需要转换为undefined，undefined数据在axios请求发送过程中会被删除
-                this.listLoading = true
-                this.executeStatus = {}
-                try {
-                    const params = this.getQuery()
-                    params.without_count = true
-                    const source = new CancelRequest()
-                    const taskListData = await this.loadTaskList({
-                        params,
-                        config: { cancelToken: source.token }
-                    })
-                    const list = taskListData.results
-                    // 设置level初始值
-                    list.forEach(item => {
-                        item.level = 0
-                    })
-
-                    const result = await this.setListHaveChild(list)
-                    // mixins getExecuteStatus
-                    this.getExecuteStatus('executeStatus', result)
-                    this.setTaskListData(result)
-                    // 当存在默认打开的子流程时，需手动打开
-                    if (this.initOpenTask.length) {
-                        const task = result.find(item => item.id === Number(this.initOpenTask[0]))
-                        task && await this.getCurProcessChdProcess(task)
-                        this.initOpenTask = []
-                        return
-                    }
-                } catch (e) {
-                    this.listLoading = e.message === 'cancelled'
-                    console.log(e)
-                } finally {
-                    this.listLoading = false
-                }
-            },
-            async getTaskCount () {
-                this.countLoading = true
-                try {
-                    const params = this.getQuery()
-                    const source = new CancelRequest('task-count')
-                    const resp = await this.loadTaskCount({
-                        params,
-                        config: { cancelToken: source.token }
-                    })
-                    this.pagination.count = resp.count
-                    this.totalCount = resp.count
-                    const totalPage = Math.ceil(this.pagination.count / this.pagination.limit)
-                    if (!totalPage) {
-                        this.totalPage = 1
-                    } else {
-                        this.totalPage = totalPage
-                    }
-                } catch (error) {
-                    this.countLoading = error.message === 'cancelled'
-                    console.warn(error)
-                } finally {
-                    this.countLoading = false
-                }
-            },
             getQuery () {
                 const { start_time, create_time, finish_time, creator, executor, statusSync, taskName, task_id, template_id, create_method, recorded_executor_proxy } = this.requestData
                 let pipeline_instance__is_started
@@ -647,7 +592,9 @@
                             root_task_id: row.id,
                             project_id: this.project_id
                         }
+                        const version = this.listVersion
                         const res = await this.getTaskHasSubTaskList(params)
+                        if (version !== this.listVersion) return
                         const { tasks, relations } = res.data
                         for (const key in relations) {
                             taskIds.push({
@@ -814,15 +761,11 @@
                     const resp = await this.deleteTask(taskId)
                     if (resp.result === false) return
                     // 最后一页最后一条删除后，往前翻一页
-                    if (
-                        this.pagination.current > 1
-                        && this.totalPage === this.pagination.current
-                        && this.pagination.count - (this.totalPage - 1) * this.pagination.limit === 1
-                    ) {
+                    if (this.pagination.current > 1 && this.pageResult?.size === 1 && !this.pageResult.hasNext) {
                         this.pagination.current -= 1
+                        this.updateUrl()
                     }
-                    this.getTaskList()
-                    this.getTaskCount()
+                    this.reloadTasks(true)
                     this.$bkMessage({
                         message: i18n.t('任务') + i18n.t('删除成功！'),
                         theme: 'success'
@@ -986,19 +929,6 @@
             getRowClassName ({ row }) {
                 return this.selectedTaskId === row.id ? 'selected-row' : row.is_child_taskflow ? 'expand-row' : ''
             },
-            onPageChange (page) {
-                this.pagination.current = page
-                this.updateUrl()
-                this.getTaskList()
-                this.getTaskCount()
-            },
-            onPageLimitChange (val) {
-                this.pagination.limit = val
-                this.pagination.current = 1
-                this.updateUrl()
-                this.getTaskList()
-                this.getTaskCount()
-            },
             updateUrl () {
                 const { current, limit } = this.pagination
                 const { start_time, create_time, finish_time, creator, executor, statusSync, taskName, task_id, template_id, create_method, recorded_executor_proxy } = this.requestData
@@ -1051,8 +981,7 @@
             },
             async getData () {
                 Promise.all([
-                    this.getTaskList(),
-                    this.getTaskCount(),
+                    this.reloadTasks(),
                     this.getCreateMethod(),
                     this.getBizBaseInfo()
                 ]).catch(e => {
@@ -1088,18 +1017,17 @@
                     this.crtCreateMethodTab = 'all'
                 }
                 this.requestData = data
-                this.pagination.current = 1
                 // 当拉取创建方式列表时，不需要更新任务列表
                 if (this.isInitCreateMethod) {
                     this.isInitCreateMethod = false
                     return
                 }
+                this.pagination.current = 1
                 // 搜索时，清空 createInfo、templateId、templateSource 筛选条件
                 this.createInfo = ''
                 this.templateSource = ''
                 this.updateUrl()
-                this.getTaskList()
-                this.getTaskCount()
+                this.reloadTasks()
             }
         }
     }
@@ -1231,6 +1159,13 @@
     ::v-deep .cell .task-id {
         margin-left: 16px;
     }
+}
+.count-pending {
+    float: left;
+    margin-right: 12px;
+    font-size: 12px;
+    color: #989dab;
+    line-height: 30px;
 }
 .bk-table-pagination-wrapper {
     height: 64px;

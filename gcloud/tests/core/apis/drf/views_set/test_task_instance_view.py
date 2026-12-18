@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import datetime
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
 
 import factory
@@ -23,6 +24,7 @@ from django_test_toolkit.mixins.account import SuperUserMixin
 from django_test_toolkit.mixins.blueking import LoginExemptMixin, StandardResponseAssertionMixin
 from django_test_toolkit.mixins.drf import DrfPermissionExemptMixin
 from django_test_toolkit.testcases import ToolkitApiTestCase
+from fakeredis import FakeRedis
 from mock import patch
 from pipeline.eri.models import State
 from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot
@@ -75,6 +77,24 @@ class TestTaskInstanceView(
             template_id=self.pipeline_template.id,
             engine_ver=2,
         )
+
+    def test_task_count_cache_is_opt_in_and_refreshable(self):
+        redis = FakeRedis()
+        url = self.task_url + "task_count/"
+        params = {"project__id": self.test_project.id, "is_child_taskflow": "false"}
+
+        def count(**extra):
+            response = self.client.get(url, {**params, **extra})
+            self.assertTrue(response.data["result"])
+            return response.data["data"]["count"]
+
+        with self.settings(redis_inst=redis), patch.object(redis, "lock", return_value=Lock()):
+            self.assertEqual(count(count_cache="use", limit=15, offset=0), 1)
+            TaskFlowInstance.objects.filter(pk=self.taskflow_instance.pk).update(is_deleted=True)
+            self.assertEqual(count(count_cache="use", limit=30, offset=30), 1)
+            self.assertEqual(count(), 0)
+            self.assertEqual(count(count_cache="refresh"), 0)
+            self.assertEqual(count(count_cache="use"), 0)
 
     def test_filter_failed_task_list(self):
         query_params = {
