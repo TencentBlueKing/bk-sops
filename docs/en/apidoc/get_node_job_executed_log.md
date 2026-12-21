@@ -6,6 +6,8 @@ Logs are requested from JOB as the current user. The user needs permission to vi
 
 File distribution nodes may create several JOB instances. Logs are combined in instance order. When `target_ip` is provided, only matching steps are included. If no instance matches the IP or any query fails, the request fails and `logs` is empty.
 
+If the CMDB business set lookup times out or fails, the API returns `result=false` and an empty `logs` string without querying JOB.
+
 #### Interface Parameters
 
 | Field          | Type       | Required | Description             |

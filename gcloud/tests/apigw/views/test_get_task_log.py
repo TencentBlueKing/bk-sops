@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import ujson as json
+from bkapi_client_core.exceptions import HTTPResponseError, ReadTimeout
 from django.conf import settings
 from mock import MagicMock, patch
 
@@ -218,6 +219,28 @@ class GetNodeJobExecutedLogAPITest(APITest):
         result = json.loads(self.client.get(url, params, HTTP_BK_USERNAME="tester").content)
         self.assertFalse(result["result"])
         get_log.assert_called_once()
+
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    @patch(TASKINSTANCE_GET)
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_execution_data_for_node")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_client_by_username")
+    def test_biz_set_request_error_returns_empty_logs(self, job_client, has_biz_set, execution, get_task, get_project):
+        inputs = {"all_biz_job_config": {"all_biz_cc_id": "456"}, "biz_cc_id": 456}
+        execution.return_value = (MagicMock(inputs=inputs, outputs={"job_inst_id": 7}), None)
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_BIZ_CC_ID)
+        headers = {"HTTP_BK_USERNAME": "tester", "HTTP_X_BK_TENANT_ID": "tenant-a"}
+        for error in (ReadTimeout("CMDB timeout"), HTTPResponseError(response=MagicMock(status_code=503))):
+            with self.subTest(error=type(error).__name__):
+                has_biz_set.reset_mock()
+                has_biz_set.side_effect = error
+                response = self.client.get(url, {"node_id": TEST_NODE_ID}, **headers)
+                has_biz_set.assert_called_once_with("tenant-a", 456)
+                job_client.assert_not_called()
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    json.loads(response.content), {"result": False, "message": "get biz set info failed", "logs": ""}
+                )
 
     @patch("gcloud.apigw.views.get_node_job_executed_log.BambooDjangoRuntime")
     @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")

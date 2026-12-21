@@ -17,6 +17,7 @@ from apigw_manager.apigw.decorators import apigw_require
 from bamboo_engine import exceptions as bamboo_exceptions
 from blueapps.account.decorators import login_exempt
 from pipeline.eri.runtime import BambooDjangoRuntime
+from requests.exceptions import RequestException
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -100,7 +101,7 @@ def fetch_node_job_executed_log(
     if job_scope_type is None:
         try:
             bk_biz_id, job_scope_type = _get_job_scope(tenant_id, execution_data.inputs or {}, bk_biz_id)
-        except (APIError, ValueError, TypeError):
+        except (APIError, RequestException, ValueError, TypeError):
             node_logger.exception("get biz set info failed for node %s", node_id)
             return {"result": False, "message": "get biz set info failed", "logs": ""}
 
