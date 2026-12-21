@@ -65,6 +65,22 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         self.assertEqual(self.fetch("job_fast_push_file"), {"result": False, "message": "denied", "logs": ""})
 
     @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
+    def test_scope_without_component_code(self, has_biz_set):
+        self.node.outputs = {"job_inst_id": 7}
+        self.node.inputs = {"biz_cc_id": 8}
+        self.assertTrue(self.fetch(None)["result"])
+        self.assertEqual(self.get_job_instance_log.call_args[0][4:7], (8, None, "biz"))
+        has_biz_set.assert_not_called()
+
+        self.node.inputs["all_biz_job_config"] = {"all_biz_cc_id": "21"}
+        for exists, scope in [(True, "biz_set"), (False, "biz")]:
+            with self.subTest(scope=scope):
+                has_biz_set.return_value = exists
+                self.assertTrue(self.fetch(None)["result"])
+                has_biz_set.assert_called_with("tenant-a", 21)
+                self.assertEqual(self.get_job_instance_log.call_args[0][4:7], ("21", None, scope))
+
+    @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
     def test_biz_set_respects_tenant_and_explicit_scope(self, has_biz_set):
         self.node.outputs = {"job_inst_id": 7}
         self.node.inputs = {"all_biz_job_config": {"all_biz_cc_id": "21"}}
@@ -78,7 +94,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         self.node.inputs = {"all_biz_cc_id": 32}
         self.assertTrue(self.fetch("all_biz_job_fast_push_file", job_scope_type="biz_set")["result"])
         has_biz_set.assert_not_called()
-        self.assertEqual(self.get_job_instance_log.call_args[0][4:7], (32, None, "biz_set"))
+        self.assertEqual(self.get_job_instance_log.call_args[0][4:7], (5, None, "biz_set"))
 
     @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
     def test_biz_set_lookup_failure_stops_before_job(self, has_biz_set):

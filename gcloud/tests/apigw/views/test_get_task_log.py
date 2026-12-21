@@ -197,6 +197,56 @@ class GetNodeJobExecutedLogAPITest(APITest):
         self.assertEqual(data["message"], "denied")
         self.assertEqual(data["logs"], "")
 
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    @patch(TASKINSTANCE_GET)
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_execution_data_for_node")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_job_instance_log")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_client_by_username")
+    def test_external_legacy_component_uses_node_output(self, client, get_log, execution, get_task, get_project):
+        node = MagicMock(inputs={"biz_cc_id": 789}, outputs={"job_inst_id": 7})
+        execution.return_value = (node, None)
+        get_log.return_value = {"result": True, "data": "log"}
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_BIZ_CC_ID)
+        params = {"node_id": TEST_NODE_ID, "component_code": "job_execute_task_v2"}
+        result = json.loads(self.client.get(url, params, HTTP_BK_USERNAME="tester").content)
+        self.assertTrue(result["result"], result)
+        self.assertEqual(result["logs"], "log")
+        self.assertEqual(get_log.call_args[0][3:7], (7, 789, None, "biz"))
+        client.assert_called_once_with("tester", stage=settings.BK_APIGW_STAGE_NAME)
+
+        node.outputs = {}
+        result = json.loads(self.client.get(url, params, HTTP_BK_USERNAME="tester").content)
+        self.assertFalse(result["result"])
+        get_log.assert_called_once()
+
+    @patch("gcloud.apigw.views.get_node_job_executed_log.BambooDjangoRuntime")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_job_instance_log")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_client_by_username")
+    def test_inner_job_log_preserves_requested_scope(self, client, get_log, has_biz_set, runtime):
+        node = MagicMock(outputs={"job_inst_id": 7})
+        runtime.return_value.get_execution_data.return_value = node
+        get_log.return_value = {"result": True, "data": "log"}
+        url = "/apigw/inner/get_node_job_executed_log/"
+        headers = {"HTTP_BK_USERNAME": "tester", "HTTP_X_BK_TENANT_ID": "tenant-a"}
+        for inputs, extra, scope in [
+            ({"biz_cc_id": 456}, {"job_scope_type": "biz_set"}, "biz_set"),
+            ({"all_biz_cc_id": 456}, {"component_code": "all_biz_execute_job_plan"}, "biz"),
+        ]:
+            with self.subTest(inputs=inputs):
+                node.inputs = inputs
+                params = {"node_id": TEST_NODE_ID, "bk_biz_id": 123, **extra}
+                result = json.loads(self.client.get(url, params, **headers).content)
+                self.assertTrue(result["result"], result)
+                self.assertEqual(get_log.call_args[0][0], "tenant-a")
+                self.assertEqual(get_log.call_args[0][3:7], (7, "123", None, scope))
+        has_biz_set.assert_not_called()
+        get_log.reset_mock()
+        params = {"node_id": TEST_NODE_ID, "bk_biz_id": 123, "component_code": "unknown"}
+        result = json.loads(self.client.get(url, params, **headers).content)
+        self.assertFalse(result["result"])
+        get_log.assert_not_called()
+
     @patch("gcloud.apigw.views.get_node_job_executed_log_for_inner.fetch_node_job_executed_log")
     def test_inner_job_log_preserves_system_account(self, fetch):
         fetch.return_value = {"result": True, "logs": "log"}
@@ -266,14 +316,19 @@ class GetNodeJobExecutedLogAPITest(APITest):
         self.assertEqual(result["logs"], "")
         api.get_job_instance_ip_log.assert_called_once()
 
-        # 业务集插件依赖网关透传的 component_code。匹配到了 IP 但日志为空仍属于成功。
-        node.inputs = {"all_biz_cc_id": 1234}
-        params.update(component_code="all_biz_job_fast_push_file", target_ip="127.0.0.1")
+        # 省略 component_code 时仍按节点输入识别业务集。匹配到了 IP 但日志为空仍属于成功。
+        node.inputs = {"all_biz_cc_id": 1234, "biz_cc_id": 789}
+        del params["component_code"]
+        params["target_ip"] = "127.0.0.1"
         api.get_job_instance_ip_log.return_value = {"result": True, "data": {"log_content": ""}}
-        with patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set", return_value=True) as has_biz_set:
-            result = json.loads(self.client.get(url, params, **headers).content)
-        has_biz_set.assert_called_once_with("tenant-a", 1234)
-        self.assertTrue(result["result"], result)
-        self.assertEqual(result["logs"], "")
-        self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_type"], "biz_set")
-        self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_id"], "1234")
+        for extra in [{}, {"component_code": "all_biz_job_fast_push_file"}]:
+            with self.subTest(extra=extra):
+                with patch(
+                    "gcloud.apigw.views.get_node_job_executed_log.has_biz_set", return_value=True
+                ) as has_biz_set:
+                    result = json.loads(self.client.get(url, {**params, **extra}, **headers).content)
+                has_biz_set.assert_called_once_with("tenant-a", 1234)
+                self.assertTrue(result["result"], result)
+                self.assertEqual(result["logs"], "")
+                self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_type"], "biz_set")
+                self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_id"], "1234")

@@ -13,7 +13,7 @@
 |   bk_biz_id    |   string     |   是   |  所属业务ID |
 |   task_id      |   string     |   是   |  任务ID |
 |   node_id      |   string     |   是   |  节点ID |
-|   component_code | string | 否 | 节点插件代码，例如 `job_fast_push_file`。业务集插件请传入实际代码，例如 `all_biz_job_fast_push_file`，以便按节点选择的业务或业务集查询。 |
+|   component_code | string | 否 | 兼容历史调用，可省略。接口根据节点执行时的输入识别业务或业务集，从节点输出获取作业实例 ID。 |
 |   target_ip    |   string     |   否   |  目标IP，用于过滤指定机器的日志 |
 |   scope        |   string     |   否   |  bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目 |
 

@@ -13,7 +13,7 @@ File distribution nodes may create several JOB instances. Logs are combined in i
 | bk_biz_id      | string     | YES      | the business ID |
 | task_id        | string     | YES      | the task ID |
 | node_id        | string     | YES      | the node ID |
-| component_code | string | NO | Node plugin code, such as `job_fast_push_file`. For business set plugins, pass the actual code, such as `all_biz_job_fast_push_file`, to resolve the scope selected by the node. |
+| component_code | string | NO | Optional for backward compatibility. The API determines the business or business set from the node inputs at execution time and reads JOB instance IDs from the node outputs. |
 | target_ip      | string     | NO       | target IP, used to filter logs of a specific host |
 | scope          | string     | NO       | bk_biz_id scope. default is cmdb_biz, and bk_biz_id means bindded CMDB business ID of a project; when set to project, bk_biz_id means the project ID |
 

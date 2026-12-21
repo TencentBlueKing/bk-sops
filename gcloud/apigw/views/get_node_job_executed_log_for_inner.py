@@ -20,6 +20,7 @@ from rest_framework.response import Response
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust
 from gcloud.apigw.views.get_node_job_executed_log import fetch_node_job_executed_log
+from gcloud.constants import JobBizScopeType
 
 
 @login_exempt
@@ -44,7 +45,7 @@ def get_node_job_executed_log_for_inner(request):
 
     bk_biz_id = request.query_params.get("bk_biz_id")
     node_id = request.query_params.get("node_id")
-    job_scope_type = request.query_params.get("job_scope_type")
+    job_scope_type = request.query_params.get("job_scope_type") or JobBizScopeType.BIZ.value
     component_code = request.query_params.get("component_code")
     tenant_id = getattr(request.user, "tenant_id", "")
     return Response(

@@ -49,17 +49,15 @@ JOB_INST_ID_IN_LIST_MAP = {
 }
 
 
-def _get_job_scope(tenant_id, inputs, component_code, bk_biz_id, job_scope_type):
-    # 业务集插件可能实际选择了普通业务，按插件执行时的逻辑判断作用域。
-    if component_code and component_code.startswith("all_biz_"):
-        scope_id = inputs.get("all_biz_cc_id") or (inputs.get("all_biz_job_config") or {}).get("all_biz_cc_id")
-        if scope_id:
-            bk_biz_id = scope_id
-            if job_scope_type is None and has_biz_set(tenant_id, int(scope_id)):
-                job_scope_type = JobBizScopeType.BIZ_SET.value
-    else:
-        bk_biz_id = inputs.get("biz_cc_id") or bk_biz_id
-    return bk_biz_id, job_scope_type or JobBizScopeType.BIZ.value
+def _get_job_scope(tenant_id, inputs, bk_biz_id):
+    # 业务集执行作业将业务选择保存在配置中，脚本和文件分发则直接保存在节点输入中。
+    config = inputs.get("all_biz_job_config")
+    scope_id = inputs.get("all_biz_cc_id") or (config.get("all_biz_cc_id") if isinstance(config, dict) else None)
+    if not scope_id:
+        return inputs.get("biz_cc_id") or bk_biz_id, JobBizScopeType.BIZ.value
+
+    scope_type = JobBizScopeType.BIZ_SET if has_biz_set(tenant_id, int(scope_id)) else JobBizScopeType.BIZ
+    return scope_id, scope_type.value
 
 
 def fetch_node_job_executed_log(
@@ -86,6 +84,7 @@ def fetch_node_job_executed_log(
                 "logs": "",
             }
 
+    # 仅内部接口传入插件代码做校验，外部调用兼容历史插件，直接读取节点输出。
     if component_code and component_code not in JOB_INST_ID_MAP and component_code not in JOB_INST_ID_IN_LIST_MAP:
         return {"result": False, "message": "component code not found: {}".format(component_code), "logs": ""}
 
@@ -97,13 +96,13 @@ def fetch_node_job_executed_log(
     if not isinstance(instance_ids, list) or not instance_ids or not all(instance_ids):
         return {"result": False, "message": "job instance not found in node outputs", "logs": ""}
 
-    try:
-        bk_biz_id, job_scope_type = _get_job_scope(
-            tenant_id, execution_data.inputs or {}, component_code, bk_biz_id, job_scope_type
-        )
-    except (APIError, ValueError, TypeError):
-        node_logger.exception("get biz set info failed for node %s", node_id)
-        return {"result": False, "message": "get biz set info failed", "logs": ""}
+    # 内部接口传入完整的业务 ID 和作用域，只有外部接口需要从节点执行数据解析。
+    if job_scope_type is None:
+        try:
+            bk_biz_id, job_scope_type = _get_job_scope(tenant_id, execution_data.inputs or {}, bk_biz_id)
+        except (APIError, ValueError, TypeError):
+            node_logger.exception("get biz set info failed for node %s", node_id)
+            return {"result": False, "message": "get biz set info failed", "logs": ""}
 
     client = get_client_by_username(username, stage=settings.BK_APIGW_STAGE_NAME)
     logs = []
@@ -162,7 +161,6 @@ def get_node_job_executed_log(request, task_id, project_id):
             request.user.tenant_id,
             target_ip,
             username=request.user.username,
-            component_code=request.GET.get("component_code"),
             execution_data=execution_data,
         )
     )
