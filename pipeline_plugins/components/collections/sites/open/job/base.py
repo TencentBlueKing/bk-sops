@@ -114,9 +114,12 @@ def get_job_instance_log(
     bk_biz_id,
     target_ip=None,
     job_scope_type=JobBizScopeType.BIZ.value,
+    *,
+    for_node_log=False,
 ):
     """
     获取作业日志：获取某个ip每个步骤的日志
+    :param for_node_log: 节点日志按所有实例汇总目标 IP 的匹配结果，并读取文件分发日志
     :param client:
     :param service_logger: 组件日志对象
     :param job_instance_id: 作业实例id
@@ -175,6 +178,7 @@ def get_job_instance_log(
         return {"result": False, "message": message}
     # 根据每个步骤的IP（可能有多个），循环查询作业执行日志
     log_list = []
+    matched_target_ip = False
     for step_instance in get_job_instance_status_return["data"]["step_instance_list"]:
         if not step_instance.get("step_ip_result_list"):
             continue
@@ -184,7 +188,10 @@ def get_job_instance_log(
             for ip_result in step_instance["step_ip_result_list"]:
                 if ip_result["ip"] == target_ip:
                     step_ip_result = ip_result
+                    matched_target_ip = True
             if step_ip_result is None:
+                if for_node_log:
+                    continue
                 message = _(
                     f"执行历史请求失败: IP:[{target_ip}], 不属于IP列表: "
                     f"[{','.join([instance['ip'] for instance in step_instance['step_ip_result_list']])}]"
@@ -221,10 +228,17 @@ def get_job_instance_log(
             )
             service_logger.warning(message)
             return {"result": False, "message": message}
-        log_content = get_job_instance_ip_log_kwargs_return["data"]["log_content"]
+        log_data = get_job_instance_ip_log_kwargs_return["data"]
+        log_content = log_data.get("log_content") if for_node_log else log_data["log_content"]
+        if for_node_log and not log_content:
+            log_content = "\n".join(
+                str(item["log_content"]) for item in log_data.get("file_logs") or [] if item.get("log_content")
+            )
         if log_content:
             log_list.append(str(log_content))
     log_text = "\n".join(log_list)
+    if for_node_log:
+        return {"result": True, "data": log_text, "matched_target_ip": matched_target_ip}
     return {"result": True, "data": log_text}
 
 

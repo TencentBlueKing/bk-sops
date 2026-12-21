@@ -4,6 +4,8 @@
 
 使用当前用户的身份向作业平台查询日志，用户需具备项目、任务和相应的作业日志查看权限。
 
+文件分发节点可能生成多个作业实例，接口按实例顺序汇总日志。传入 `target_ip` 时，仅返回匹配该 IP 的步骤日志。如果所有实例均未匹配，或任一实例查询失败，接口返回失败，`logs` 为空。
+
 #### 接口参数
 
 | 字段          |  类型       | 必选   |  描述             |
@@ -11,6 +13,7 @@
 |   bk_biz_id    |   string     |   是   |  所属业务ID |
 |   task_id      |   string     |   是   |  任务ID |
 |   node_id      |   string     |   是   |  节点ID |
+|   component_code | string | 否 | 节点插件代码，例如 `job_fast_push_file`。业务集插件请传入实际代码，例如 `all_biz_job_fast_push_file`，以便按节点选择的业务或业务集查询。 |
 |   target_ip    |   string     |   否   |  目标IP，用于过滤指定机器的日志 |
 |   scope        |   string     |   否   |  bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目 |
 
@@ -25,6 +28,7 @@
     "bk_biz_id": "2",
     "task_id": "10",
     "node_id": "node0df0431f8f553925af01a94854bd",
+    "component_code": "job_fast_execute_script",
     "target_ip": "127.0.0.1",
     "scope": "cmdb_biz"
 }
