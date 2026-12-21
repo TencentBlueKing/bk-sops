@@ -137,7 +137,7 @@ def batches(keys):
         yield keys[offset : offset + 500]
 
 
-def execution_rows(tasks, nodes):
+def execution_rows(tasks, nodes, checkpoint):
     """独立子流程与主任务一起分批读取。只取状态字段，避免反序列化执行参数。"""
     times = ("started_time", "archived_time", "loop", "skip")
     engines = defaultdict(list)
@@ -150,6 +150,7 @@ def execution_rows(tasks, nodes):
                 yield from State.objects.filter(root_id__in=roots).values(
                     "node_id", "version", "retry", "inner_loop", "error_ignored", *times, status=F("name")
                 ).iterator()
+                checkpoint()
         for ids in batches(node_id for pk in task_ids for node_id in nodes[pk]):
             if v2:
                 yield from ExecutionHistory.objects.filter(node_id__in=ids).values(
@@ -162,6 +163,7 @@ def execution_rows(tasks, nodes):
                 yield from History.objects.filter(identifier__in=ids).values(
                     "id", *times, node_id=F("identifier")
                 ).iterator()
+            checkpoint()
 
 
 def has_attempt_gap(rows, engine_ver):
@@ -171,24 +173,37 @@ def has_attempt_gap(rows, engine_ver):
         # 仅剩历史记录时，最后一次执行的结果和耗时均无法还原。
         return True
     if len(rows) == 1:
-        return current["loop"] > 1 or current["retry"] > 0
+        return current["skip"] or current["loop"] > 1 or current["retry"] > 0
 
     loops = {row["loop"] for row in rows}
     if len(loops) != current["loop"] or min(loops) != 1 or max(loops) != current["loop"]:
         return True
     if engine_ver == EngineConfig.ENGINE_VER_V1:
-        # V1 历史无 retry 列，当前状态的重试数跨轮累计。跳过标记不代表额外重试。
-        return sum(not row["skip"] for row in rows) < len(loops) + current["retry"]
+        # V1 重试数跨轮累计，每一轮都应有实际执行记录，跳过标记不能替代它。
+        actual = [row["loop"] for row in rows if not row["skip"]]
+        return set(actual) != loops or len(actual) < len(loops) + current["retry"]
 
-    # V2 每轮从 0 开始重试。按轮校验，避免其它轮次的记录掩盖中间缺口。
-    attempts = {(row["loop"], row["retry"]) for row in rows}
-    return any(retry > 0 and (loop, retry - 1) not in attempts for loop, retry in attempts)
+    # V2 跳过和跳过前的失败共享 (loop, retry)，每个跳过标记必须有对应的实际执行。
+    attempts = {(row["loop"], row["retry"]) for row in rows if not row["skip"]}
+    for row in rows:
+        loop, retry = row["loop"], row["retry"]
+        if row["skip"] and (loop, retry) not in attempts:
+            return True
+        if retry > 0 and (loop, retry - 1) not in attempts:
+            return True
+    return False
 
 
-def task_attempts(task, nodes, grouped, gaps):
+def task_attempts(task, nodes, grouped, gaps, checkpoint):
     attempts = defaultdict(list)
-    for node_id in nodes:
+    for index, node_id in enumerate(nodes):
+        if index % 500 == 0:
+            checkpoint()
         rows = grouped.pop(node_id, [])
+        if any(not row["started_time"] for row in rows):
+            # 在已知所属任务后按同一键计缺口，避免异常状态与缺失历史各算一次。
+            gaps.add((task.pk, node_id))
+            rows = [row for row in rows if row["started_time"]]
         if rows and has_attempt_gap(rows, task.engine_ver):
             gaps.add((task.pk, node_id))
         rows.sort(key=lambda row: (row["started_time"], "status" in row, row.get("id", 0)))
@@ -227,8 +242,9 @@ def task_attempts(task, nodes, grouped, gaps):
     return attempts
 
 
-def collect_attempts(root, completeness=None, policy=None):
+def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
     """仅对有缺失证据的节点计数，不能将未走到的条件分支视为数据丢失。"""
+    checkpoint = checkpoint or (lambda: None)
     policy = policy or classification_policy()
     policy = {**policy, "manual": set(policy["manual"]), "agent": set(policy["agent"])}
     tasks = {root.id: root}
@@ -237,6 +253,7 @@ def collect_attempts(root, completeness=None, policy=None):
         .order_by("task_id")
         .values_list("task_id", "parent_task_id")
     )
+    checkpoint()
     callbacks = {}
     for ids in batches(relations):
         children = (
@@ -259,6 +276,8 @@ def collect_attempts(root, completeness=None, policy=None):
             except (TypeError, ValueError):
                 continue
 
+        checkpoint()
+
     missing_children = relations.keys() - tasks.keys()
     missing_nodes = set()
     nodes_by_task = {}
@@ -273,27 +292,31 @@ def collect_attempts(root, completeness=None, policy=None):
             if pk == root.pk:
                 raise
             missing_children.add(pk)
+        checkpoint()
     grouped = defaultdict(list)
-    for row in execution_rows({pk: tasks[pk] for pk in nodes_by_task}, nodes_by_task):
-        if row["started_time"]:
+    rows = execution_rows({pk: tasks[pk] for pk in nodes_by_task}, nodes_by_task, checkpoint)
+    for index, row in enumerate(rows):
+        if index % 500 == 0:
+            checkpoint()
+        if row["started_time"] or row["archived_time"]:
             grouped[row["node_id"]].append(row)
-        elif row["archived_time"]:
-            missing_nodes.add((None, row["node_id"]))
     executions = {}
     unknown_nodes = 0
     for pk, definitions_for_task in nodes_by_task.items():
-        executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes)
+        gaps_before = len(missing_nodes)
+        executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes, checkpoint)
         # 快照包含条件分支，仅凭状态表无法区分未执行与被清理的节点。
         unknown_nodes += len(definitions_for_task.keys() - executions[pk].keys())
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
             if pk != root.pk:
                 missing_children.add(pk)
-            else:
+            elif len(missing_nodes) == gaps_before:
                 missing_nodes.add((pk, None))
 
     # 每个容器只建立一次有序索引。一次执行的同一节点不会同时处于两个循环。
     starts, versions = {}, {}
     expected_children, linked_children = set(), set()
+    processed = 0
     for pk, nodes in executions.items():
         depth, ancestor = 0, pk
         while ancestor in relations:
@@ -303,6 +326,9 @@ def collect_attempts(root, completeness=None, policy=None):
             ancestor = relations[ancestor]
         for attempts in nodes.values():
             for item in attempts:
+                processed += 1
+                if processed % 500 == 0:
+                    checkpoint()
                 item.attrs["node.subprocess_depth"] += depth
                 item.attrs["async_task.is_child"] = pk != root.id
                 if pk != root.id:

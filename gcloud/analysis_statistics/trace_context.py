@@ -15,7 +15,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -72,26 +72,58 @@ def capture(request=None, *, task=None, clocked=None):
         logger.exception("Failed to capture task trace context")
 
 
-def start_options(request):
+def start_options(request, *, task_id=None):
     # 使用 Celery 消息头，兼容仍在消费原参数签名的旧 Worker。
     if settings.TASK_EXECUTION_TRACE_ENABLED:
         try:
-            return {"headers": {"sops_start_context": request_context(request)}}
+            starter = request_context(request)
         except Exception:
             logger.exception("Failed to capture start context")
+            return {}
+        if task_id is not None:
+            # 仅在网关已校验任务、项目和租户后调用。先保护已采集的创建者，防止 Worker
+            # 落库失败时短任务抢先把创建者当成启动者。没有记录或队列积压时由 Worker 补写。
+            try:
+                until = timezone.now() + timedelta(minutes=2)
+                with transaction.atomic():
+                    protected = TaskExecutionTrace.objects.filter(
+                        task_id=task_id,
+                        task__project_id=request.project.id,
+                        task__project__tenant_id=request.user.tenant_id,
+                        reported_at=None,
+                    ).update(starting_until=until)
+                if protected:
+                    starter["protected_until"] = int(until.timestamp())
+            except Exception:
+                logger.exception("Failed to reserve task trace start %s", task_id)
+        return {"headers": {"sops_start_context": starter}}
     return {}
 
 
-def mark_starting(task):
+def mark_starting(task, starter=None):
     """短任务可能先归档后返回启动结果。只标记正在启动，不提前绑定调用方。"""
     if not eligible(task):
         return
     try:
+        if starter and starter.get("protected_until", 0) > timezone.now().timestamp() + 90:
+            return
         if task.pipeline_instance.is_started:
             return
         until = timezone.now() + timedelta(minutes=2)
-        if not TaskExecutionTrace.objects.filter(task=task, reported_at=None).update(starting_until=until):
-            TaskExecutionTrace.objects.get_or_create(task=task, defaults={"starting_until": until})
+        try:
+            with transaction.atomic():
+                if TaskExecutionTrace.objects.filter(task=task, reported_at=None).update(starting_until=until):
+                    return
+        except DatabaseError:
+            # 瞬时写入失败时用独立事务补写保护，不重试引擎启动动作。
+            logger.warning("Retrying task trace start marker for %s", task.pk, exc_info=True)
+        with transaction.atomic():
+            row, created = TaskExecutionTrace.objects.select_for_update().get_or_create(
+                task=task, defaults={"starting_until": until}
+            )
+            if not created and not row.reported_at and "starter_app" not in row.context:
+                row.starting_until = until
+                row.save(update_fields=["starting_until"])
     except Exception:
         logger.exception("Failed to mark task trace start %s", task.pk)
 

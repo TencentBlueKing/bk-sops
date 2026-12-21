@@ -40,6 +40,7 @@ logger = logging.getLogger("celery")
 BATCH_SIZE = 256
 LEASE = timedelta(minutes=2)
 RENEW_SECONDS = 20
+COLLECT_SECONDS = 300
 EXPORT_SECONDS = 45
 MAX_FAILURES = 8
 
@@ -92,7 +93,7 @@ def stable_id(key, length=8):
     return int.from_bytes(sha256(key.encode()).digest()[:length], "big") or 1
 
 
-def build_spans(task, context, resource):
+def build_spans(task, context, resource, collected=None):
     context = resolve_clocked_context(task, context)
     policy = context.get("classification") or classification_policy()
     instance = task.pipeline_instance
@@ -140,8 +141,11 @@ def build_spans(task, context, resource):
             attributes={k: v for k, v in {**attrs, **fields}.items() if v is not None and v != ""},
         )
 
-    completeness = {}
-    attempts = list(collect_attempts(task, completeness, policy))
+    if collected is None:
+        completeness = {}
+        attempts = list(collect_attempts(task, completeness, policy))
+    else:
+        attempts, completeness = collected
     if context.get("start_unconfirmed"):
         completeness["async_task.context_complete"] = False
     elif task.create_method == "clocked":
@@ -189,7 +193,7 @@ def build_spans(task, context, resource):
     yield span("async_task.execution", root_id, parent_id, start, end, success, fields, SpanKind.SERVER)
 
 
-def export_task(task, record, progress):
+def export_task(task, record, progress, collected):
     # 使用同步批量导出获取每批 OTLP 响应，避免全局异步处理器队列满时静默丢弃。
     if settings.TASK_TRACE_ENDPOINT:
         # 指定独立接收端时禁止把默认 APM 的凭证转发到其他地址。
@@ -210,7 +214,7 @@ def export_task(task, record, progress):
     exporter = TaskSpanExporter(endpoint=endpoint, timeout=5)
     deadline = time.monotonic() + EXPORT_SECONDS
     try:
-        spans = build_spans(task, record.context, resource)
+        spans = build_spans(task, record.context, resource, collected)
         # 按执行记录校验已确认前缀。补报前快照被清理时允许从头重放，防止跳过汇总。
         digest = sha256(f"{endpoint}:{data_id}".encode())
         index = 0
@@ -252,21 +256,29 @@ def unconfirmed_start(record):
     return record.starting_until is not None and "starter_app" not in record.context
 
 
-def prepare_export(task, record, lease):
-    # 配置查询不占用归属行锁。与 record_start 使用同一行锁，基于最新上下文保存分类。
-    policy = record.context.get("classification") or classification_policy()
+def prepare_export(task, record, lease, policy):
+    # 节点收集期间启动结果可能刚刚写入。首批发送前持锁读最新归属，并切换到发送租约。
     with transaction.atomic():
-        latest = TaskExecutionTrace.objects.select_for_update().get(pk=record.pk, lease_until=lease, reported_at=None)
+        latest = (
+            TaskExecutionTrace.objects.select_for_update()
+            .filter(pk=record.pk, lease_until=lease, reported_at=None)
+            .first()
+        )
         now = timezone.now()
+        if latest is None or lease <= now:
+            raise RuntimeError("Lost task trace lease")
         if unconfirmed_start(latest) and latest.starting_until > now:
             # 取得租约期间新出现的启动保护仍然有效。
             latest.lease_until = None
             latest.next_attempt_at = now + timedelta(seconds=15)
             latest.save(update_fields=["lease_until", "next_attempt_at"])
             return None
+        latest.lease_until = latest.next_attempt_at = now + LEASE
+        fields = ["lease_until", "next_attempt_at"]
         if "classification" not in latest.context:
             latest.context = {**resolve_clocked_context(task, latest.context), "classification": policy}
-            latest.save(update_fields=["context"])
+            fields.append("context")
+        latest.save(update_fields=fields)
 
     if unconfirmed_start(latest):
         # 超时后仍导出已知工时。仅调整本次导出副本，保留数据库中的原始创建信息。
@@ -308,34 +320,52 @@ def report(task, *, force=False):
     if breaker.is_open():
         available.update(next_attempt_at=now + timedelta(minutes=1))
         return
-    lease = now + LEASE
+    # 单条 SQL 阻塞期间无法执行检查点，首次占用覆盖整个收集预算并预留一次续租间隔。
+    collect_window = timedelta(seconds=COLLECT_SECONDS + RENEW_SECONDS)
+    lease = now + collect_window
     if not available.update(lease_until=lease, next_attempt_at=lease):
         return
 
-    renew_at = time.monotonic() + RENEW_SECONDS
+    started = time.monotonic()
+    renew_at = started + RENEW_SECONDS
 
-    def progress(index, digest):
+    def renew(window, **fields):
         nonlocal lease, renew_at
-        # 正常的小任务只在结束时写一次结果。长任务定时续租，失败时随重试状态保存进度。
-        record.sent_batches, record.batch_digest = index, digest
-        if time.monotonic() < renew_at:
+        current = time.monotonic()
+        if current < renew_at:
             return
-        renew_at = time.monotonic() + RENEW_SECONDS
-        renewed = timezone.now() + LEASE
-        if not pending.filter(lease_until=lease).update(
-            lease_until=renewed, next_attempt_at=renewed, sent_batches=index, batch_digest=digest
+        now = timezone.now()
+        renewed = now + window
+        if lease <= now or not pending.filter(lease_until=lease).update(
+            lease_until=renewed, next_attempt_at=renewed, **fields
         ):
             raise RuntimeError("Lost task trace lease")
         lease = renewed
+        renew_at = current + RENEW_SECONDS
+
+    def checkpoint():
+        if time.monotonic() - started >= COLLECT_SECONDS:
+            raise TimeoutError("Task trace collection budget exhausted")
+        renew(collect_window)
+
+    def progress(index, digest):
+        record.sent_batches, record.batch_digest = index, digest
+        renew(LEASE, sent_batches=index, batch_digest=digest)
 
     try:
         if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
             raise RuntimeError("Task terminal state is not visible")
-        prepared = prepare_export(task, record, lease)
+        policy = record.context.get("classification") or classification_policy()
+        completeness = {}
+        attempts = list(collect_attempts(task, completeness, policy, checkpoint=checkpoint))
+        checkpoint()
+        prepared = prepare_export(task, record, lease, policy)
         if prepared is None:
             return
         record = prepared
-        export_task(task, record, progress)
+        lease = record.lease_until
+        renew_at = time.monotonic() + RENEW_SECONDS
+        export_task(task, record, progress, (attempts, completeness))
     except Exception as exc:
         if isinstance(exc, CollectorUnavailable) and not breaker.is_open():
             breaker.failed()

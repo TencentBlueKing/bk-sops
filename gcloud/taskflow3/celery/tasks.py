@@ -90,7 +90,7 @@ def prepare_and_start_task(self, task_id, project_id, username, tenant_id):
         if starter and settings.TASK_EXECUTION_TRACE_ENABLED:
             from gcloud.analysis_statistics.trace_context import mark_starting, record_start
 
-            mark_starting(task)
+            mark_starting(task, starter)
         result = task.task_action("start", username)
         if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
             record_start(task, starter)

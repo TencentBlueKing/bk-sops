@@ -82,7 +82,7 @@ def operate_task(request, task_id, project_id):
             kwargs=dict(task_id=task_id, project_id=project.id, username=username, tenant_id=tenant_id),
             queue=queue,
             routing_key=routing_key,
-            **start_options(request),
+            **start_options(request, task_id=task_id),
         )
         bk_audit_add_event_on_commit(
             action_id=IAMMeta.TASK_OPERATE_ACTION,
