@@ -199,6 +199,7 @@ class GetTemplateListAPITest(APITest):
                 [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
                 TEST_TASK_ID_LIST,
                 "system",
+                project_id=TEST_PROJECT_ID,
             )
             get_project_actions.assert_not_called()
 

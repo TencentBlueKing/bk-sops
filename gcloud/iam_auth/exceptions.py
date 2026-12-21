@@ -19,6 +19,10 @@ class IAMResourceNotFound(IAMV4Error):
         super().__init__("{} resource was not found".format(resource_type))
 
 
+class IAMApplyRejected(Exception):
+    """IAM rejected the permission application with a user-facing message."""
+
+
 class IAMPermissionDenied(Exception):
     def __init__(self, missing_permissions):
         self.missing_permissions = tuple(missing_permissions)

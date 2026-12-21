@@ -143,7 +143,7 @@
 | create_time  |    string    | 模板创建时间         |
 | editor       |    string 或者 null    | 模板编辑人          |
 | edit_time    |    string   | 模板最新编辑时间       |
-| auth_actions |    array   | 用户对该资源有权限的操作   |
+| auth_actions | array | 当前用户可用的操作。查询公共流程时，V3 结合当前项目判断新建任务和周期任务的权限。V4 列出模板权限，创建时另行校验项目权限。 |
 
 #### data.category
 

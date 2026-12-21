@@ -241,6 +241,7 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
 
 
 @override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test")
+@override_settings(IAM_VERSION="v4", IAM_VERSION_EXPLICIT=False)
 class MigrationAndRegistrationCommandTest(SimpleTestCase):
     def test_legacy_v3_migrations_are_noops_without_sdk_imports(self):
         migration_names = [

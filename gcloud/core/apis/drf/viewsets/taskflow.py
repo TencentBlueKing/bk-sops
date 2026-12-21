@@ -68,6 +68,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
 from gcloud.core.models import EngineConfig, ProjectConfig
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.iam_auth.utils import (
     get_common_flow_allowed_actions_for_user_and_project,
     get_flow_allowed_actions_for_user,
@@ -322,7 +323,7 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
                         )
                     except TaskTemplate.DoesNotExist:
                         return False
-                    if template.pipeline_template.creator == request.user.username:
+                    if local_creator_matches(request.user.username, template.pipeline_template.creator):
                         return True
                     iam_action = IAMMeta.FLOW_CREATE_TASK_ACTION
                     resources = res_factory.resources_for_flow_obj(template)

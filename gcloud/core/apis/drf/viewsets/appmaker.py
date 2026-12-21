@@ -23,6 +23,7 @@ from gcloud.core.apis.drf.resource_helpers import ViewSetResourceHelper
 from gcloud.core.apis.drf.serilaziers.appmaker import AppmakerSerializer
 from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 from gcloud.tasktmpl3.models import TaskTemplate
 
@@ -56,6 +57,11 @@ class AppmakerListViewSet(GcloudReadOnlyViewSet, mixins.DestroyModelMixin):
         queryset = super().get_queryset()
         if getattr(self, "action", None) != "list":
             return queryset
+        if backend_class().project_level_app_list:
+            # The list action already requires project_view. Details still require mini_app_view.
+            return queryset.filter(
+                project_id=self.request.query_params["project__id"], project__tenant_id=self.request.user.tenant_id
+            )
         mini_app_scope = ScopeResolver().authorized_scope(
             self.request.user.username,
             self.request.user.tenant_id,
@@ -71,12 +77,23 @@ class AppmakerListViewSet(GcloudReadOnlyViewSet, mixins.DestroyModelMixin):
     def capabilities(self, request, *args, **kwargs):
         project_id = request.query_params["project__id"]
         resolver = ScopeResolver()
-        mini_app_scope = resolver.authorized_scope(
-            request.user.username,
-            request.user.tenant_id,
-            IAMMeta.MINI_APP_VIEW_ACTION,
-            project_id=project_id,
-        )
+        can_view = backend_class().project_level_app_list
+        if not can_view:
+            mini_app_scope = resolver.authorized_scope(
+                request.user.username,
+                request.user.tenant_id,
+                IAMMeta.MINI_APP_VIEW_ACTION,
+                project_id=project_id,
+            )
+            can_view = mini_app_scope.contains(IAMMeta.PROJECT_RESOURCE, project_id) or self._scope_has_resource(
+                mini_app_scope,
+                IAMMeta.MINI_APP_RESOURCE,
+                AppMaker.objects.filter(
+                    project_id=project_id,
+                    project__tenant_id=request.user.tenant_id,
+                    is_deleted=False,
+                ),
+            )
         flow_scope = resolver.authorized_scope(
             request.user.username,
             request.user.tenant_id,
@@ -84,15 +101,6 @@ class AppmakerListViewSet(GcloudReadOnlyViewSet, mixins.DestroyModelMixin):
             project_id=project_id,
         )
         project_id = str(project_id)
-        can_view = mini_app_scope.contains(IAMMeta.PROJECT_RESOURCE, project_id) or self._scope_has_resource(
-            mini_app_scope,
-            IAMMeta.MINI_APP_RESOURCE,
-            AppMaker.objects.filter(
-                project_id=project_id,
-                project__tenant_id=request.user.tenant_id,
-                is_deleted=False,
-            ),
-        )
         can_create = flow_scope.contains(IAMMeta.PROJECT_RESOURCE, project_id) or self._scope_has_resource(
             flow_scope,
             IAMMeta.FLOW_RESOURCE,

@@ -51,6 +51,7 @@ from gcloud.core.apis.drf.serilaziers.periodic_task import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.taskflow3.utils import build_pipeline_tree_from_template
@@ -98,7 +99,7 @@ class PeriodicTaskPermission(IamPermission):
                 ).first()
                 if template is None:
                     return False
-                if template.pipeline_template.creator == request.user.username:
+                if local_creator_matches(request.user.username, template.pipeline_template.creator):
                     return True
                 iam_action = IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION
                 resources = res_factory.resources_for_flow_obj(template)

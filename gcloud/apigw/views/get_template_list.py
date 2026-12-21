@@ -101,6 +101,7 @@ def get_template_list(request, project_id):
             [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
             template_id_list,
             tenant_id,
+            project_id=project.id,
         )
     for template_info in template_list:
         template_id = template_info["id"]

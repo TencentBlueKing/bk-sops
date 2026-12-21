@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from gcloud.clocked_task.permissions import ClockedTaskPermissions
 from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskPermission
@@ -20,6 +20,7 @@ def _request(data):
     )
 
 
+@override_settings(IAM_VERSION="v4")
 class IAMV4FlowCreatorCreatePermissionTestCase(SimpleTestCase):
     def test_creator_can_create_task_from_own_flow_without_remote_creator_grant(self):
         request = _request({"template": 1, "template_source": "project", "project": 10})

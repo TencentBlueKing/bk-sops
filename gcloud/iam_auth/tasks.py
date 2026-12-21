@@ -12,10 +12,33 @@ specific language governing permissions and limitations under the License.
 """
 
 from celery import current_app
+from django.conf import settings
+from django.core.cache import cache
+
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.resource_creator_action.utils import grant_creators, resource_creator_action_attribute_params
 
 
 @current_app.task
-def register_grant_resource_creator_task(username, tenant_id):
-    """Reject stale V3 creator-grant jobs in the V4-only deployment."""
+def register_grant_resource_creator_task(username, tenant_id="default"):
+    # Queued 7.2 messages only contain username and belong to the default tenant.
+    if settings.IAM_VERSION != "v3":
+        return
+    from gcloud.iam_auth.v3 import client_for
 
-    raise RuntimeError("creator auto-grant is disabled for IAM V4")
+    client = client_for(tenant_id)
+    for kind in (IAMMeta.TASK_RESOURCE, IAMMeta.CLOCKED_TASK_RESOURCE):
+        payload = resource_creator_action_attribute_params(
+            kind, username, [{"id": "iam_resource_owner", "name": "资源创建者"}]
+        )
+        ok, _ = client.grant_resource_creator_action_attributes(payload, bk_username=username)
+        if not ok:
+            raise RuntimeError("IAM V3 creator attribute grant failed")
+    cache.set(f"iam:v3:creator:{tenant_id}:{username}", True, 3600)
+
+
+@current_app.task
+def retry_creator_grant(resource_type, failed, creator, batch):
+    """Retry just once without granting on normal edits or after switching to V4."""
+    if settings.IAM_VERSION == "v3" and creator:
+        grant_creators(resource_type, dict(failed), batch, expected_creator=creator)
