@@ -506,6 +506,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
                     "type": "int",
                     "desc": "JOB instance id",
                     "description": "JOB instance id",
+                    "schema": mock_get_plugin_detail_schema.return_value["outputs"]["properties"]["job_instance_id"],
                 }
             ],
         )
@@ -529,6 +530,34 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
             detail["polling"]["url"],
             "https://bk-sops.apigw.example.com/stage/plugin-gateway/runs/status/",
         )
+
+    @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService.get_plugin_reference")
+    @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService._get_plugin_detail_schema")
+    def test_preserve_nested_output_schema(self, get_detail, get_reference):
+        """保留数组、本地引用、必填约束和每个字段的说明，兼容字段仍使用简化类型。"""
+        get_reference.return_value = {
+            "id": "demo",
+            "name": "demo",
+            "plugin_source": PLUGIN_SOURCE_THIRD_PARTY,
+            "plugin_code": "demo",
+            "wrapper_version": UNIFORM_API_WRAPPER_VERSION,
+            "versions": ["1.0"],
+        }
+        hosts = {"type": ["array", "null"], "description": "成功主机", "items": {"$ref": "#/definitions/Host"}}
+        root = {
+            "type": "object",
+            "required": ["hosts"],
+            "properties": {"hosts": hosts},
+            "definitions": {"Host": {"properties": {"ip": {"type": "string", "description": "内网 IP"}}}},
+            "additionalProperties": False,
+        }
+        get_detail.return_value = {"outputs": root}
+        detail = PluginGatewayCatalogService.get_plugin_detail(self.request, "demo", version="1.0")
+        self.assertEqual(detail["output_schema"], root)
+        self.assertEqual(detail["outputs"][0]["schema"], hosts)
+        self.assertEqual(detail["outputs"][0]["type"], "list")
+        self.assertEqual(detail["outputs"][0]["desc"], "成功主机")
+        self.assertEqual(detail["outputs"][0]["description"], "成功主机")
 
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService._get_plugin_detail_schema")
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService.get_plugin_reference")
