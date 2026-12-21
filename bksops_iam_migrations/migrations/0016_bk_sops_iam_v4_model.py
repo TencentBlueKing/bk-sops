@@ -8,7 +8,7 @@ def forward_func(apps, schema_editor):
     skip_registration = getattr(settings, "BK_IAM_SKIP", False)
     if isinstance(skip_registration, str):
         skip_registration = skip_registration.strip().lower() in {"1", "true", "yes", "on"}
-    if skip_registration:
+    if skip_registration or settings.IAM_VERSION_EXPLICIT:
         return
     register_base_model(settings.IAM_V4_MODEL_REGISTRATION_TENANT_ID)
 

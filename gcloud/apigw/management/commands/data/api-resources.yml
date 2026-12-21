@@ -478,7 +478,7 @@ paths:
                           type: array
                           items:
                             type: string
-                          description: 用户对该资源有权限的操作
+                          description: 当前用户可用的操作。V3 可包含新建公共流程（common_flow_create）。本接口不指定项目，创建任务和周期任务时还会校验目标项目。
                     description: result=true时模板列表，item 信息见下面说明
                   result:
                     type: boolean
@@ -1589,7 +1589,7 @@ paths:
                           type: array
                           items:
                             type: string
-                          description: 用户对该资源有权限的操作
+                          description: 当前用户可用的操作。查询公共流程时，V3 结合当前项目判断新建任务和周期任务的权限。V4 列出模板权限，创建时另行校验项目权限。
                         project_name:
                           type: string
                           description: 模板所属项目名称

@@ -143,7 +143,7 @@ Query flow templates list of the business
 | create_time  |    string    | datetime when this flow template created         |
 | editor       |    string or null | person who edited this flow template last        |
 | edit_time    |    string    | datetime when this flow template edited          |
-| auth_actions |    array   | actions with permissions for the current user    |
+| auth_actions | array | Actions available to the user. For common flows, V3 checks task and periodic task creation against the current project. V4 lists template permissions and checks project permissions separately at creation. |
 
 #### data.category
 

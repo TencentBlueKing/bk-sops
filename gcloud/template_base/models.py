@@ -15,7 +15,7 @@ from collections import defaultdict
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import models
+from django.db import models, transaction
 from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import SubprocessExpiredError
 from pipeline.models import PipelineTemplate, TemplateCurrentVersion, TemplateRelationship
@@ -26,6 +26,7 @@ from gcloud.conf import settings
 from gcloud.constants import CLOCKED_TASK_NOT_STARTED, COMMON, PROJECT, TASK_CATEGORY, TEMPLATE_EXPORTER_VERSION
 from gcloud.core.utils import convert_readable_username
 from gcloud.exceptions import FlowExportError
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
 from gcloud.template_base.utils import fetch_templates_info, replace_template_id
 from gcloud.utils import managermixins
@@ -176,6 +177,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         result = {"can_override": True, "new_template": new_template, "override_template": override_template}
         return result
 
+    @transaction.atomic
     def _perform_import(self, template_data, check_info, override, defaults_getter, operator):
         template = template_data["template"]
         tid_to_reuse = {}
@@ -197,13 +199,17 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         new_objects = []
         new_objects_template_ids = set()
 
-        # find templates which had been deleted
+        # A restored row keeps its ID, but may point to a different pipeline template.
+        restored = []
+        deleted_ids = set()
         if override:
-            new_objects_template_ids = set(
-                self.model.objects.filter(id__in=list(template.keys()), is_deleted=True).values_list(
-                    "pipeline_template_id", flat=True
-                )
-            )
+            deleted = self.model.objects.filter(id__in=list(template.keys()), is_deleted=True)
+            if backend_class().local_creator:
+                # V4 keeps the original creator update scoped to the previously linked pipeline IDs.
+                new_objects_template_ids.update(deleted.values_list("pipeline_template_id", flat=True))
+            else:
+                # V3 grants the importer access to the final restored templates after commit.
+                deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
 
         new_pipeline_template_id__old_tid_map = {}
         for tid, template_dict in list(template.items()):
@@ -215,13 +221,20 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             if override:
                 obj, created = self.update_or_create(id=tid, defaults=defaults)
                 if created:
-                    new_objects_template_ids.add(template_dict["pipeline_template_id"])
+                    new_objects_template_ids.add(new_pipeline_template_id)
+                elif obj.pk in deleted_ids and not obj.is_deleted:
+                    restored.append(obj)
+                    new_objects_template_ids.add(new_pipeline_template_id)
             else:
                 new_objects.append(self.model(**defaults))
                 new_objects_template_ids.add(template_dict["pipeline_template_id"])
 
         # update creator when templates are created
         PipelineTemplate.objects.filter(template_id__in=new_objects_template_ids).update(creator=operator)
+
+        if restored:
+            # update_or_create emits created=False, so the ordinary creation signal skips these rows.
+            batch_create.send(self.model, instance=restored, creator=operator)
 
         # update flows map
         flows = {info["id"]: info["name"] for info in check_info["new_template"]}

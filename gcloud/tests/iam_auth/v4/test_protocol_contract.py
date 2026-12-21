@@ -139,6 +139,7 @@ class EndpointAndAuthenticationContractTest(SimpleTestCase):
         self.assertNotIn("tenant_id", request_kwargs["json"])
 
 
+@override_settings(IAM_VERSION="v4")
 class ClientProtocolContractTest(SimpleTestCase):
     @mock.patch("gcloud.iam_auth.client._api_request")
     def test_direct_auth_sends_exact_subject_action_resource_and_tenant(self, api_request):

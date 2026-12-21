@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 
 from gcloud.contrib.operate_record.apis.drf.serilaziers.operate_record import (
@@ -29,8 +29,15 @@ class TaskOperateRecordViewTest(SimpleTestCase):
             user=SimpleNamespace(tenant_id="tenant-a", username="auditor"),
         )
 
+    @override_settings(IAM_VERSION="v3")
+    def test_v3_permission_checks_project(self):
+        permission_info = TaskOperateRecordSetPermission().actions["list"]
+        self.assertEqual(permission_info.iam_action, IAMMeta.PROJECT_VIEW_ACTION)
+        self.assertEqual(permission_info.id_field, "project_id")
+
+    @override_settings(IAM_VERSION="v4")
     def test_permission_checks_task_instead_of_active_project(self):
-        permission_info = TaskOperateRecordSetPermission.actions["list"]
+        permission_info = TaskOperateRecordSetPermission().actions["list"]
 
         self.assertEqual(permission_info.iam_action, IAMMeta.TASK_VIEW_ACTION)
         self.assertEqual(permission_info.id_field, "instance_id")
@@ -79,8 +86,15 @@ class TemplateOperateRecordViewTest(SimpleTestCase):
             user=SimpleNamespace(tenant_id="tenant-a", username="auditor"),
         )
 
+    @override_settings(IAM_VERSION="v3")
+    def test_v3_permission_checks_project(self):
+        permission_info = TemplateOperateRecordSetPermission().actions["list"]
+        self.assertEqual(permission_info.iam_action, IAMMeta.PROJECT_VIEW_ACTION)
+        self.assertEqual(permission_info.id_field, "project_id")
+
+    @override_settings(IAM_VERSION="v4")
     def test_permission_checks_flow_instead_of_active_project(self):
-        permission_info = TemplateOperateRecordSetPermission.actions["list"]
+        permission_info = TemplateOperateRecordSetPermission().actions["list"]
 
         self.assertEqual(permission_info.iam_action, IAMMeta.FLOW_VIEW_ACTION)
         self.assertEqual(permission_info.id_field, "instance_id")

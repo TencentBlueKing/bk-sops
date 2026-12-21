@@ -26,21 +26,49 @@ def validate_created_ids(data, expected_ids, object_name):
         raise IAMV4ProtocolError("{} API response is incomplete".format(object_name))
 
 
-def validate_list_response(data, object_name):
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("count"), int)
-        or not isinstance(data.get("results"), list)
-    ):
-        raise IAMV4ProtocolError("{} list API returned an invalid response".format(object_name))
-    if data["count"] != len(data["results"]):
-        raise IAMV4ProtocolError("{} list API response was truncated".format(object_name))
+def _list_model_objects(resource, params, object_name):
+    """Read every page before deciding which objects are missing."""
+    page_size = 100
+    page = 1
+    total = None
     rows = {}
-    for row in data["results"]:
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in rows:
-            raise IAMV4ProtocolError("{} list API returned an invalid row".format(object_name))
-        rows[row["id"]] = row
-    return rows
+    while True:
+        data = _api_request(resource(), {**params, "page": page, "page_size": page_size})
+        if (
+            not isinstance(data, dict)
+            or type(data.get("count")) is not int
+            or not isinstance(data.get("results"), list)
+        ):
+            raise IAMV4ProtocolError(f"{object_name} list API returned an invalid response")
+        if total is None:
+            total = data["count"]
+        if data["count"] != total or len(data["results"]) != min(page_size, total - len(rows)):
+            raise IAMV4ProtocolError(f"{object_name} list API returned an inconsistent page")
+        for row in data["results"]:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in rows:
+                raise IAMV4ProtocolError(f"{object_name} list API returned an invalid row")
+            rows[row["id"]] = row
+        if len(rows) == total:
+            return rows
+        page += 1
+
+
+def _create_system(tenant_id, desired):
+    if not desired.get("managers"):
+        raise IAMV4ProtocolError("system managers are required when creating an IAM system")
+    payload = dict(desired)
+    payload["tenant_id"] = tenant_id
+    data = _api_request(CreateSystemResource(), payload)
+    if not isinstance(data, dict) or data.get("id") != desired["id"]:
+        raise IAMV4ProtocolError("system API response does not match the requested system")
+    return "created"
+
+
+def _create_missing(params, create_resource, key, desired, current):
+    missing = [item for item in desired if item["id"] not in current]
+    if missing:
+        data = _api_request(create_resource(), {**params, key: missing})
+        validate_created_ids(data, [item["id"] for item in missing], key)
 
 
 def _sync_system(tenant_id, desired):
@@ -50,14 +78,7 @@ def _sync_system(tenant_id, desired):
         allow_not_found=True,
     )
     if current is None:
-        if not desired.get("managers"):
-            raise IAMV4ProtocolError("system managers are required when creating an IAM system")
-        payload = dict(desired)
-        payload["tenant_id"] = tenant_id
-        data = _api_request(CreateSystemResource(), payload)
-        if not isinstance(data, dict) or data.get("id") != desired["id"]:
-            raise IAMV4ProtocolError("system API response does not match the requested system")
-        return "created"
+        return _create_system(tenant_id, desired)
     if not isinstance(current, dict) or current.get("id") != desired["id"]:
         raise IAMV4ProtocolError("system retrieve API returned an invalid response")
     payload = {key: desired[key] for key in ("name", "description", "clients", "callback_url")}
@@ -72,20 +93,9 @@ def _sync_system(tenant_id, desired):
 
 
 def _sync_resource_types(tenant_id, system_id, desired):
-    current = validate_list_response(
-        _api_request(
-            ListResourceTypeResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "page": 1, "page_size": 100},
-        ),
-        "resource type",
-    )
-    missing = [item for item in desired if item["id"] not in current]
-    if missing:
-        data = _api_request(
-            BatchCreateResourceTypeResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "resource_types": missing},
-        )
-        validate_created_ids(data, [item["id"] for item in missing], "resource type")
+    params = {"tenant_id": tenant_id, "system_id": system_id}
+    current = _list_model_objects(ListResourceTypeResource, params, "resource_types")
+    _create_missing(params, BatchCreateResourceTypeResource, "resource_types", desired, current)
     for item in desired:
         existing = current.get(item["id"])
         if existing is None:
@@ -97,20 +107,9 @@ def _sync_resource_types(tenant_id, system_id, desired):
 
 
 def _sync_actions(tenant_id, system_id, desired):
-    current = validate_list_response(
-        _api_request(
-            ListActionResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "page": 1, "page_size": 100},
-        ),
-        "action",
-    )
-    missing = [item for item in desired if item["id"] not in current]
-    if missing:
-        data = _api_request(
-            BatchCreateActionResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "actions": missing},
-        )
-        validate_created_ids(data, [item["id"] for item in missing], "action")
+    params = {"tenant_id": tenant_id, "system_id": system_id}
+    current = _list_model_objects(ListActionResource, params, "actions")
+    _create_missing(params, BatchCreateActionResource, "actions", desired, current)
     for item in desired:
         existing = current.get(item["id"])
         if existing is None:
@@ -144,20 +143,9 @@ def _role_action_bindings(role):
 
 
 def _sync_roles(tenant_id, system_id, desired):
-    current = validate_list_response(
-        _api_request(
-            ListRoleResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "page": 1, "page_size": 100},
-        ),
-        "role",
-    )
-    missing = [item for item in desired if item["id"] not in current]
-    if missing:
-        data = _api_request(
-            BatchCreateRoleResource(),
-            {"tenant_id": tenant_id, "system_id": system_id, "roles": missing},
-        )
-        validate_created_ids(data, [item["id"] for item in missing], "role")
+    params = {"tenant_id": tenant_id, "system_id": system_id}
+    current = _list_model_objects(ListRoleResource, params, "roles")
+    _create_missing(params, BatchCreateRoleResource, "roles", desired, current)
     for item in desired:
         existing = current.get(item["id"])
         if existing is None:
@@ -179,6 +167,54 @@ def register_roles(tenant_id):
     validate_models(model, roles)
     _sync_roles(tenant_id, settings.BK_IAM_SYSTEM_ID, roles)
     return {"roles": len(roles)}
+
+
+def ensure_switch_model(tenant_id):
+    """Resume interrupted V4 setup without changing any imported object."""
+    model, roles = load_models()
+    validate_models(model, roles)
+    system = model["system"]
+    params = {"tenant_id": tenant_id, "system_id": system["id"]}
+    current = _api_request(RetrieveSystemResource(), params, allow_not_found=True)
+    if current is None:
+        _create_system(tenant_id, system)
+    else:
+        if not isinstance(current, dict) or current.get("id") != system["id"]:
+            raise IAMV4ProtocolError("invalid IAM V4 system")
+        clients = current.get("clients")
+        if not isinstance(clients, list) or not all(client in clients for client in system["clients"]):
+            raise IAMV4ProtocolError("IAM V4 system clients do not include this application")
+        if current.get("callback_url") != system["callback_url"]:
+            raise IAMV4ProtocolError("IAM V4 callback_url mismatch")
+
+    # Check all bindings before writing. A role conflict must not leave new resources behind.
+    pending = []
+    for resource, create_resource, key, expected, binding in (
+        (
+            ListResourceTypeResource,
+            BatchCreateResourceTypeResource,
+            "resource_types",
+            model["resource_types"],
+            lambda row: row.get("ancestors"),
+        ),
+        (
+            ListActionResource,
+            BatchCreateActionResource,
+            "actions",
+            model["actions"],
+            lambda row: row.get("resource_type_id") or "",
+        ),
+        (ListRoleResource, BatchCreateRoleResource, "roles", roles, _role_action_bindings),
+    ):
+        rows = _list_model_objects(resource, params, key)
+        for item in expected:
+            actual = rows.get(item["id"])
+            if actual is not None and binding(actual) != binding(item):
+                raise IAMV4ProtocolError(f"IAM V4 {key} binding mismatch: {item['id']}")
+        pending.append((create_resource, key, expected, rows))
+
+    for create_resource, key, expected, rows in pending:
+        _create_missing(params, create_resource, key, expected, rows)
 
 
 def register_base_model(tenant_id):

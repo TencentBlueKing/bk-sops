@@ -79,7 +79,7 @@ Query common flow templates list
 |  data     |    dict    |      data returned when result is true, details are described below  |
 |  message  |    string  |      error message returned when result is false                     |
 |  trace_id     |    string  | open telemetry trace_id        |
-|  auth_actions      |    array   |      actions with permissions for the current user   |
+| auth_actions | array | Actions available to the user. V3 can include common_flow_create. This list has no target project. Creating a task or periodic task also requires authorization for the target project. |
 
 #### data
 

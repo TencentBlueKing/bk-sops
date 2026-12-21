@@ -3,8 +3,8 @@ from operator import or_
 
 from django.db.models import Q
 
-from gcloud.iam_auth.client import IAMV4Client
-from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, RESOURCES_BY_ID, SYSTEM_ID
+from gcloud.iam_auth.backends import backend_class
+from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, RESOURCES_BY_ID, SYSTEM_ID, IAMMeta
 from gcloud.iam_auth.creator import has_creator_action
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 from gcloud.iam_auth.models import Resource, Subject
@@ -16,7 +16,17 @@ from gcloud.iam_auth.types import AuthorizedScope
 
 class ScopeResolver:
     def __init__(self, client=None):
-        self.client = client or IAMV4Client()
+        self.backend = backend_class()(client)
+
+    def require_global_function_view(self, username, tenant_id):
+        """A global list permission replaces per-project scope filtering."""
+        if self.backend.function_list_action != IAMMeta.FUNCTION_VIEW_ACTION:
+            return False
+        from gcloud.iam_auth.service import PermissionService
+        from gcloud.iam_auth.types import PermissionCheck
+
+        PermissionService().require(username, tenant_id, PermissionCheck(self.backend.function_list_action))
+        return True
 
     def authorized_scope(
         self, username, tenant_id, action_id, include_creator=True, project_id=None, resource_ids=None
@@ -27,6 +37,16 @@ class ScopeResolver:
         target_type = ACTION_RESOURCE_TYPES[action_id]
         if target_type is None:
             raise IAMV4ProtocolError("authorized scope requires a resource action")
+        return self.backend.scope(
+            username, tenant_id, action_id, target_type, include_creator, project_id, resource_ids
+        )
+
+
+class V4ScopeResolver:
+    def __init__(self, client):
+        self.client = client
+
+    def resolve(self, username, tenant_id, action_id, target_type, include_creator, project_id, resource_ids):
         if RESOURCES_BY_ID[target_type]["parent_id"] == "project":
             return self._project_child_scope(
                 username, tenant_id, action_id, target_type, include_creator, project_id, resource_ids

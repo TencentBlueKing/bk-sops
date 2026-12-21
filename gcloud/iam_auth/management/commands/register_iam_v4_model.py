@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from gcloud.iam_auth.exceptions import IAMV4Error
@@ -13,6 +14,8 @@ class Command(BaseCommand):
         parser.add_argument("--dry-run", action="store_true")
 
     def handle(self, *args, **options):
+        if settings.IAM_VERSION != "v4" and not options["dry_run"]:
+            raise CommandError("V4 registration requires BKAPP_IAM_VERSION=v4")
         if options["dry_run"]:
             validate_local_models()
             self.stdout.write(self.style.SUCCESS("IAM V4 gateway model validation passed (dry-run)"))
