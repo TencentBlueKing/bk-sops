@@ -225,7 +225,7 @@ class IAMSwitchTest(TestCase):
 
     @override_settings(IAM_VERSION="v4")
     @patch("gcloud.iam_auth.v4.IAMV4Client")
-    def test_v4_common_flow_gateway_still_checks_only_instance_actions(self, client):
+    def test_v4_common_flow_list_without_project_scope_checks_only_instance_actions(self, client):
         flow = self.common()
         client.return_value.direct_auth_by_resources.return_value = {str(flow.id): True}
         expected = {a: True for a in COMMON_FLOW_ACTIONS if a != "common_flow_create"}
@@ -233,6 +233,29 @@ class IAMSwitchTest(TestCase):
             rows = get_common_flow_allowed_actions_for_user("bob", COMMON_FLOW_ACTIONS, [flow.id], "default", project)
             self.assertEqual(rows, {str(flow.id): expected})
         self.assertEqual(client.return_value.direct_auth_by_resources.call_count, 2 * len(expected))
+
+    @override_settings(IAM_VERSION="v4")
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    def test_v4_common_template_list_requires_both_project_and_template_creation_rights(self, client):
+        flow = self.common()
+        client.return_value.list_authorized_resources.return_value = []
+        action = "common_flow_create_task"
+        for template_allowed, project_allowed, view_allowed in (
+            (True, True, True),
+            (False, True, True),
+            (True, False, True),
+            (True, True, False),
+        ):
+            with self.subTest(template=template_allowed, project=project_allowed, view=view_allowed):
+                client.return_value.direct_auth_by_resources.return_value = {str(flow.id): template_allowed}
+                client.return_value.direct_auth_by_actions.return_value = {
+                    "project_common_create_task": project_allowed,
+                    "project_view": view_allowed,
+                }
+                rows = get_common_flow_allowed_actions_for_user_and_project(
+                    "bob", [action], [flow.id], self.project.pk, "default"
+                )
+                self.assertEqual(rows[str(flow.id)][action], template_allowed and project_allowed and view_allowed)
 
     @override_settings(IAM_VERSION="v4")
     @patch("gcloud.iam_auth.v4.IAMV4Client")

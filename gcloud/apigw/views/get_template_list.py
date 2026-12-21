@@ -28,7 +28,10 @@ from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
 from gcloud.iam_auth.intercept import iam_intercept
-from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
+from gcloud.iam_auth.utils import (
+    get_common_flow_allowed_actions_for_user_and_project,
+    get_flow_allowed_actions_for_user,
+)
 from gcloud.iam_auth.view_interceptors.apigw import ProjectViewInterceptor
 from gcloud.label.models import TemplateLabelRelation
 from gcloud.tasktmpl3.models import TaskTemplate
@@ -75,6 +78,11 @@ def get_template_list(request, project_id):
     else:
         filter_kwargs["tenant_id"] = tenant_id
         templates = CommonTemplate.objects.select_related("pipeline_template").filter(**filter_kwargs)
+        templates = [
+            template
+            for template in templates
+            if CommonTemplate.objects.check_template_project_scope(str(project.id), template)["result"]
+        ]
 
     template_list, template_id_list = format_template_list_data(
         templates,
@@ -96,11 +104,11 @@ def get_template_list(request, project_id):
             tenant_id,
         )
     else:
-        flow_allowed_actions = get_common_flow_allowed_actions_for_user(
+        flow_allowed_actions = get_common_flow_allowed_actions_for_user_and_project(
             request.user.username,
             [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
             template_id_list,
-            tenant_id,
+            tenant_id=tenant_id,
             project_id=project.id,
         )
     for template_info in template_list:
@@ -109,7 +117,7 @@ def get_template_list(request, project_id):
         if include_labels and template_source in NON_COMMON_TEMPLATE_TYPES:
             template_info["labels"] = template_labels.get(template_id, [])
         for action, allowed in flow_allowed_actions.get(str(template_id), {}).items():
-            if allowed:
+            if allowed and (template_source in NON_COMMON_TEMPLATE_TYPES or action in COMMON_FLOW_ACTIONS):
                 template_info["auth_actions"].append(action)
 
     return {"result": True, "data": template_list, "code": err_code.SUCCESS.code}

@@ -2,6 +2,8 @@
 
 Query flow templates list of the business
 
+Only common templates available to this project or all projects are listed. Permissions to create tasks and periodic tasks are evaluated for the common template and the current project together.
+
 ### Request Parameters
 
 #### Interface Parameters

@@ -2,6 +2,8 @@
 
 Get the JOB platform execution log of a task node
 
+Logs are requested from JOB as the current user. The user needs permission to view the project, the task and the corresponding JOB logs.
+
 #### Interface Parameters
 
 | Field          | Type       | Required | Description             |

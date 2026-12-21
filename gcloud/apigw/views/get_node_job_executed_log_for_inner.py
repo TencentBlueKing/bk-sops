@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -48,6 +49,11 @@ def get_node_job_executed_log_for_inner(request):
     tenant_id = getattr(request.user, "tenant_id", "")
     return Response(
         fetch_node_job_executed_log(
-            node_id, bk_biz_id, tenant_id, component_code=component_code, job_scope_type=job_scope_type
+            node_id,
+            bk_biz_id,
+            tenant_id,
+            username=settings.SYSTEM_USE_API_ACCOUNT,
+            component_code=component_code,
+            job_scope_type=job_scope_type,
         )
     )

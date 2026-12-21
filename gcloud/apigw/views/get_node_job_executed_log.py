@@ -25,7 +25,7 @@ from gcloud.apigw.log_auth import get_execution_data_for_node, get_taskflow_for_
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
 from gcloud.iam_auth.intercept import iam_intercept
-from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
+from gcloud.iam_auth.view_interceptors.apigw import ProjectViewInterceptor, TaskViewInterceptor
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_plugins.components.collections.sites.open.job.base import get_job_instance_log
 
@@ -48,12 +48,20 @@ JOB_INST_ID_IN_LIST_MAP = {
 
 
 def fetch_node_job_executed_log(
-    node_id, bk_biz_id, tenant_id, target_ip=None, component_code=None, job_scope_type=None, execution_data=None
+    node_id,
+    bk_biz_id,
+    tenant_id,
+    target_ip=None,
+    *,
+    username,
+    component_code=None,
+    job_scope_type=None,
+    execution_data=None,
 ):
     """获取节点JOB执行日志的核心逻辑，供内外接口共用"""
     if job_scope_type is None:
         job_scope_type = JobBizScopeType.BIZ.value
-    client = get_client_by_username(settings.SYSTEM_USE_API_ACCOUNT, stage=settings.BK_APIGW_STAGE_NAME)
+    client = get_client_by_username(username, stage=settings.BK_APIGW_STAGE_NAME)
     if execution_data is None:
         runtime = BambooDjangoRuntime()
         try:
@@ -116,6 +124,7 @@ def fetch_node_job_executed_log(
 @mcp_apigw()
 @mark_request_whether_is_trust
 @project_inject
+@iam_intercept(ProjectViewInterceptor())
 @iam_intercept(TaskViewInterceptor())
 def get_node_job_executed_log(request, task_id, project_id):
     project = request.project
@@ -135,6 +144,11 @@ def get_node_job_executed_log(request, task_id, project_id):
 
     return Response(
         fetch_node_job_executed_log(
-            node_id, project.bk_biz_id, request.user.tenant_id, target_ip, execution_data=execution_data
+            node_id,
+            project.bk_biz_id,
+            request.user.tenant_id,
+            target_ip,
+            username=request.user.username,
+            execution_data=execution_data,
         )
     )
