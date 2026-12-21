@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 import logging
 import os
 import threading
@@ -30,9 +31,9 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
-from gcloud.analysis_statistics.execution_nodes import collect_attempts, effective_ms
+from gcloud.analysis_statistics.execution_nodes import classification_policy, collect_attempts, effective_ms
 from gcloud.analysis_statistics.models import TaskExecutionTrace
-from gcloud.analysis_statistics.trace_context import eligible
+from gcloud.analysis_statistics.trace_context import eligible, resolve_clocked_context
 
 logger = logging.getLogger("celery")
 BATCH_SIZE = 256
@@ -91,6 +92,8 @@ def stable_id(key, length=8):
 
 
 def build_spans(task, context, resource):
+    context = resolve_clocked_context(task, context)
+    policy = context.get("classification") or classification_policy()
     instance = task.pipeline_instance
     start, end = instance.start_time, instance.finish_time
     execution_id = instance.instance_id
@@ -137,7 +140,12 @@ def build_spans(task, context, resource):
         )
 
     completeness = {}
-    attempts = list(collect_attempts(task, completeness))
+    attempts = list(collect_attempts(task, completeness, policy))
+    if task.create_method == "clocked":
+        known = context.get("planned_ms") is not None and context.get("source") not in (None, "unknown")
+        completeness["async_task.context_complete"] = known
+        if not known and completeness["async_task.data_complete"]:
+            completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
     for attempt in attempts:
         state = attempt.attrs["node.status"]
         yield span(
@@ -162,7 +170,7 @@ def build_spans(task, context, resource):
         "async_task.url": task.task_url(task.project_id, task.id),
         "async_task.status": "FINISHED" if success else "REVOKED",
         "async_task.duration_ms": round((end - start).total_seconds() * 1000),
-        "execute_time": effective_ms(attempts, start, end) // 1000 if success else 0,
+        "execute_time": effective_ms(attempts, start, end, policy["excluded"]) // 1000 if success else 0,
     }
     if context.get("planned_ms") is not None:
         actual = int(start.timestamp() * 1000)
@@ -208,10 +216,17 @@ def export_task(task, record, progress):
             for span in batch:
                 digest.update(span.context.trace_id.to_bytes(16, "big"))
                 digest.update(span.context.span_id.to_bytes(8, "big"))
+                content = [
+                    span.parent.span_id if span.parent else None,
+                    span.start_time,
+                    span.end_time,
+                    dict(span.attributes),
+                ]
+                digest.update(json.dumps(content, sort_keys=True, separators=(",", ":")).encode())
             if index <= record.sent_batches:
                 if index == record.sent_batches and digest.hexdigest() != record.batch_digest:
                     progress(0, "")
-                    raise RuntimeError("Task trace batch order changed")
+                    raise RuntimeError("Task trace batch content changed")
                 continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -229,7 +244,7 @@ def export_task(task, record, progress):
         exporter.shutdown()
 
 
-def report(task):
+def report(task, *, force=False):
     if not eligible(task):
         return
     instance = task.pipeline_instance
@@ -248,7 +263,12 @@ def report(task):
         return
     now = timezone.now()
     pending = TaskExecutionTrace.objects.filter(pk=record.pk, reported_at__isnull=True)
-    available = pending.filter(Q(lease_until=None) | Q(lease_until__lt=now))
+    # next_attempt_at 同时承担消息丢失后的回查，不能用来阻挡刚投递的消息。
+    available = pending.filter(failures=record.failures).filter(Q(lease_until=None) | Q(lease_until__lt=now))
+    if not force:
+        available = available.filter(failures__lt=MAX_FAILURES).filter(Q(retry_after=None) | Q(retry_after__lte=now))
+    else:
+        logger.info("Requested manual task trace replay for %s", task.pk)
     if record.starting_until and record.starting_until > now:
         # 启动 Worker 尚未提交最终归属。异常退出时超时释放，避免永久漏报。
         available.update(next_attempt_at=now + timedelta(seconds=15))
@@ -279,6 +299,12 @@ def report(task):
     try:
         if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
             raise RuntimeError("Task terminal state is not visible")
+        if "classification" not in record.context:
+            # 首批发送前冻结分类规则和预约归属，续报不得用新配置重算已确认节点的工时。
+            context = resolve_clocked_context(task, record.context)
+            record.context = {**context, "classification": classification_policy()}
+            if not pending.filter(lease_until=lease).update(context=record.context):
+                raise RuntimeError("Lost task trace lease")
         export_task(task, record, progress)
     except Exception as exc:
         if isinstance(exc, CollectorUnavailable) and not breaker.is_open():
@@ -292,6 +318,7 @@ def report(task):
         pending.filter(lease_until=lease).update(
             lease_until=None,
             next_attempt_at=retry_at,
+            retry_after=retry_at,
             failures=failures,
             sent_batches=record.sent_batches,
             batch_digest=record.batch_digest,
@@ -299,5 +326,10 @@ def report(task):
         raise
     breaker.succeeded()
     pending.filter(lease_until=lease).update(
-        lease_until=None, next_attempt_at=None, reported_at=timezone.now(), sent_batches=0, batch_digest=""
+        lease_until=None,
+        next_attempt_at=None,
+        retry_after=None,
+        reported_at=timezone.now(),
+        sent_batches=0,
+        batch_digest="",
     )

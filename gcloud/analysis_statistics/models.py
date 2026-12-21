@@ -174,6 +174,7 @@ class TaskExecutionTrace(models.Model):
     context = models.JSONField(default=dict)
     starting_until = models.DateTimeField(null=True)
     next_attempt_at = models.DateTimeField(null=True, db_index=True)
+    retry_after = models.DateTimeField(null=True)
     failures = models.PositiveIntegerField(default=0)
     sent_batches = models.PositiveIntegerField(default=0)
     batch_digest = models.CharField(max_length=64, blank=True, default="")

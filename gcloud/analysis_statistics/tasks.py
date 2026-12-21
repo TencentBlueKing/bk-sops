@@ -23,6 +23,7 @@ from celery import current_app
 from celery.schedules import crontab
 from django.conf import settings
 from django.core.paginator import Paginator
+from django.db.models import Q
 from django.utils import timezone
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
 from pipeline.contrib.statistics.utils import count_pipeline_tree_nodes
@@ -318,7 +319,7 @@ def tasktemplate_post_save_statistics_task(template_id):
 
 
 @current_app.task
-def report_execution_trace(task_id):
+def report_execution_trace(task_id, *, force=False):
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
         return
     from gcloud.analysis_statistics.execution_trace import breaker, report
@@ -330,7 +331,7 @@ def report_execution_trace(task_id):
         task = TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").get(pk=task_id)
     except TaskFlowInstance.DoesNotExist:
         return
-    report(task)
+    report(task, force=force)
 
 
 def _publish_trace(task_id):
@@ -347,13 +348,21 @@ def mark_trace_pending(task, publish=True):
     if not eligible(task):
         return
     now = timezone.now()
-    due = now + timedelta(minutes=5) if publish else now
-    record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": due})
-    if not created and not TaskExecutionTrace.objects.filter(
-        pk=record.pk, reported_at=None, next_attempt_at=None, failures=0
-    ).update(next_attempt_at=due):
+    candidates = TaskExecutionTrace.objects.filter(task=task, reported_at=None, lease_until=None, failures=0)
+    if not publish:
+        # 正常已采集上下文时只需一次按 task_id 更新，不重置已投递记录的回查时间。
+        unmarked = candidates.filter(next_attempt_at=None)
+        if not unmarked.update(next_attempt_at=now):
+            record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": now})
+            # 第一次 UPDATE 与补建之间，启动 Worker 也可能刚创建上下文。
+            if not created and record.next_attempt_at is None and not record.reported_at and not record.failures:
+                unmarked.update(next_attempt_at=now)
         return
-    if publish:
+    due = now + timedelta(minutes=5)
+    record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": due})
+    if created or candidates.filter(pk=record.pk).filter(Q(next_attempt_at=None) | Q(next_attempt_at__lte=now)).update(
+        next_attempt_at=due
+    ):
         _publish_trace(task.id)
 
 
@@ -361,12 +370,14 @@ def mark_trace_pending(task, publish=True):
 def sweep_execution_traces():
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
         return
-    from gcloud.analysis_statistics.execution_trace import breaker
+    from gcloud.analysis_statistics.execution_trace import MAX_FAILURES, breaker
 
     if breaker.is_open():
         return
     now = timezone.now()
-    due = TaskExecutionTrace.objects.filter(next_attempt_at__lte=now, reported_at=None, task_id__isnull=False)
+    due = TaskExecutionTrace.objects.filter(
+        next_attempt_at__lte=now, reported_at=None, task_id__isnull=False, failures__lt=MAX_FAILURES
+    )
     rows = list(due.order_by("next_attempt_at").values_list("pk", "task_id")[:200])
     if rows:
         logger.info("Requeueing up to %d pending task traces", len(rows))

@@ -48,12 +48,24 @@ class Attempt:
     parent: str = ""
 
 
-def effective_ms(attempts, start, end):
+def classification_policy():
+    from gcloud.analysis_statistics.service import _get_excluded_component_codes
+
+    return {
+        "version": 1,
+        "manual": sorted(set(_get_excluded_component_codes())),
+        "agent": sorted(settings.TASK_TRACE_AGENT_PLUGINS),
+        "categories": dict(CATEGORIES),
+        "excluded": sorted(EXCLUDED),
+    }
+
+
+def effective_ms(attempts, start, end, excluded=EXCLUDED):
     """有效叶节点区间的并集，按任务边界裁剪，避免重复计算并行时间。"""
     cursor = start
     elapsed = 0
     for attempt in sorted(attempts, key=lambda item: item.start):
-        if attempt.attrs["node.category"] in EXCLUDED or attempt.attrs["node.skipped"]:
+        if attempt.attrs["node.category"] in excluded or attempt.attrs["node.skipped"]:
             continue
         left = max(cursor, attempt.start)
         right = min(attempt.end, end)
@@ -63,7 +75,7 @@ def effective_ms(attempts, start, end):
     return round(elapsed * 1000)
 
 
-def definitions(tree, manual_codes, parent="", depth=0):
+def definitions(tree, policy, parent="", depth=0):
     for node_id, node in tree.get("gateways", {}).items():
         yield node_id, {
             "node.id": node_id,
@@ -89,12 +101,12 @@ def definitions(tree, manual_codes, parent="", depth=0):
         plugin = None if remote else ComponentLibrary.components.get(code, {}).get(version)
         if node["type"] == "SubProcess":
             category = "subprocess"
-        elif code in manual_codes and CATEGORIES.get(code) not in EXCLUDED:
+        elif code in policy["manual"] and policy["categories"].get(code) not in policy["excluded"]:
             category = "manual"
-        elif code in settings.TASK_TRACE_AGENT_PLUGINS:
+        elif code in policy["agent"]:
             category = "agent"
         else:
-            category = CATEGORIES.get(code, "automation")
+            category = policy["categories"].get(code, "automation")
         yield node_id, {
             "node.id": node_id,
             "node.name": node.get("name", ""),
@@ -108,7 +120,7 @@ def definitions(tree, manual_codes, parent="", depth=0):
             "node.wait_type": category if category in {"approval", "manual", "timer"} else None,
             "node.is_container": category == "subprocess",
             "node.is_leaf": category != "subprocess",
-            "node.category_version": 1,
+            "node.category_version": policy["version"],
             "plugin.name": str(getattr(plugin, "name", "")),
             "plugin.group": str(getattr(plugin, "group_name", "")),
             "plugin.code": code,
@@ -116,7 +128,7 @@ def definitions(tree, manual_codes, parent="", depth=0):
             "plugin.type": "bk_plugin" if remote else "builtin",
         }
         if node["type"] == "SubProcess":
-            yield from definitions(node["pipeline"], manual_codes, node_id, depth + 1)
+            yield from definitions(node["pipeline"], policy, node_id, depth + 1)
 
 
 def batches(keys):
@@ -192,11 +204,10 @@ def task_attempts(task, nodes, grouped, gaps):
     return attempts
 
 
-def collect_attempts(root, completeness=None):
+def collect_attempts(root, completeness=None, policy=None):
     """仅对有缺失证据的节点计数，不能将未走到的条件分支视为数据丢失。"""
-    from gcloud.analysis_statistics.service import _get_excluded_component_codes
-
-    manual_codes = set(_get_excluded_component_codes())
+    policy = policy or classification_policy()
+    policy = {**policy, "manual": set(policy["manual"]), "agent": set(policy["agent"])}
     tasks = {root.id: root}
     relations = dict(
         TaskFlowRelation.objects.filter(root_task_id=root.id)
@@ -234,7 +245,7 @@ def collect_attempts(root, completeness=None):
             missing_children.add(pk)
             continue
         try:
-            nodes_by_task[pk] = dict(definitions(instance.execution_data, manual_codes))
+            nodes_by_task[pk] = dict(definitions(instance.execution_data, policy))
         except (KeyError, TypeError, ValueError, AttributeError):
             if pk == root.pk:
                 raise
@@ -246,8 +257,11 @@ def collect_attempts(root, completeness=None):
         elif row["archived_time"]:
             missing_nodes.add((None, row["node_id"]))
     executions = {}
+    unknown_nodes = 0
     for pk, definitions_for_task in nodes_by_task.items():
         executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes)
+        # 快照包含条件分支，仅凭状态表无法区分未执行与被清理的节点。
+        unknown_nodes += len(definitions_for_task.keys() - executions[pk].keys())
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
             if pk != root.pk:
                 missing_children.add(pk)
@@ -256,6 +270,7 @@ def collect_attempts(root, completeness=None):
 
     # 每个容器只建立一次有序索引。一次执行的同一节点不会同时处于两个循环。
     starts, versions = {}, {}
+    expected_children, linked_children = set(), set()
     for pk, nodes in executions.items():
         depth, ancestor = 0, pk
         while ancestor in relations:
@@ -269,6 +284,14 @@ def collect_attempts(root, completeness=None):
                 item.attrs["async_task.is_child"] = pk != root.id
                 if pk != root.id:
                     item.attrs["async_task.parent_task_id"] = relations[pk]
+                if (
+                    item.attrs.get("plugin.code") == "subprocess_plugin"
+                    and item.attrs.get("plugin.type") == "builtin"
+                    and item.attrs["node.status"] == "FINISHED"
+                    and not item.attrs["node.skipped"]
+                    and not item.attrs["node.error_ignored"]
+                ):
+                    expected_children.add(item.key)
                 parent_id = item.attrs["node.parent_id"]
                 parent = None
                 if parent_id:
@@ -288,6 +311,8 @@ def collect_attempts(root, completeness=None):
                         candidates = executions.get(relations[pk], {}).get(parent_id, ())
                         versions[key] = {p.attrs["node.version"]: p for p in candidates if p.attrs["node.version"]}
                     parent = versions[key].get(callback.get("node_version"))
+                    if parent:
+                        linked_children.add(parent.key)
                 if parent:
                     item.parent = parent.key
                 elif parent_id or pk in relations:
@@ -295,10 +320,15 @@ def collect_attempts(root, completeness=None):
                 yield item
 
     if completeness is not None:
+        # 丢失的子任务可能就是缺少匹配的那次调用，取可证实的下限，避免重复计数。
+        missing_count = max(len(missing_children), len(expected_children - linked_children))
+        quality = "incomplete" if missing_count or missing_nodes else "unknown" if unknown_nodes else "complete"
         completeness.update(
             {
-                "async_task.data_complete": not (missing_children or missing_nodes),
-                "async_task.missing_child_count": len(missing_children),
+                "async_task.data_complete": quality == "complete",
+                "async_task.data_completeness": quality,
+                "async_task.unknown_node_count": unknown_nodes,
+                "async_task.missing_child_count": missing_count,
                 "async_task.missing_node_count": len(missing_nodes),
             }
         )

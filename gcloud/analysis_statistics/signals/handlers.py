@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 import logging
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from pipeline.models import PipelineInstance
@@ -66,16 +67,21 @@ def task_template_post_save_commit_handler(sender, project_id, template_id, is_d
 
 
 def _archive(instance_id):
+    # 先保存补偿入口。即使归档消息已被 Broker 接受但未消费，Beat 仍能找到任务。
+    if settings.TASK_EXECUTION_TRACE_ENABLED:
+        try:
+            with transaction.atomic():
+                task = TaskFlowInstance.objects.only("id", "is_child_taskflow", "template_source", "create_method").get(
+                    pipeline_instance__instance_id=instance_id
+                )
+                mark_trace_pending(task, publish=False)
+        except Exception:
+            # 不阻断原有归档，归档 Worker 仍会尝试补建记录。
+            logger.exception("Failed to persist task trace for %s", instance_id)
     try:
         pipeline_archive_statistics_task.delay(instance_id=instance_id)
     except Exception:
         logger.exception("Failed to enqueue archive for %s", instance_id)
-        if settings.TASK_EXECUTION_TRACE_ENABLED:
-            try:
-                task = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
-                mark_trace_pending(task, publish=False)
-            except Exception:
-                logger.exception("Failed to persist task trace for %s", instance_id)
 
 
 @receiver(post_pipeline_finish, sender=PipelineInstance)

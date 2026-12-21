@@ -142,3 +142,32 @@ def bind_clocked_task(clocked, task):
                 TaskExecutionTrace.objects.create(task=task, context=context)
     except Exception:
         logger.exception("Failed to transfer scheduled task trace context")
+
+
+def resolve_clocked_context(task, context):
+    """预约绑定写入失败时，只从同项目且反向指向当前任务的预约恢复来源。"""
+    if task.create_method != TaskCreateMethod.CLOCKED.value or "clocked_id" in context:
+        return context
+    from gcloud.clocked_task.models import ClockedTask
+
+    original = {"source": "unknown", **context, "clocked_id": None}
+    try:
+        clocked_id = int(task.create_info)
+    except (ValueError, TypeError):
+        return original
+    if not 0 < clocked_id < 2**63:
+        return original
+    clocked = (
+        ClockedTask.objects.filter(pk=clocked_id, project_id=task.project_id, task_id=task.pk)
+        .only("plan_start_time")
+        .first()
+    )
+    if not clocked:
+        return original
+    captured = TaskExecutionTrace.objects.filter(clocked=clocked).values_list("context", flat=True).first()
+    return {
+        **original,
+        **(captured or {}),
+        "clocked_id": clocked.pk,
+        "planned_ms": int(clocked.plan_start_time.timestamp() * 1000),
+    }
