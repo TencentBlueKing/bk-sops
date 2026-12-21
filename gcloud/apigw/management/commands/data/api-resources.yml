@@ -3029,6 +3029,80 @@ paths:
         authConfig:
           userVerifiedRequired: false
         disabledStages: [ ]
+  /system/import_common_template/:
+    post:
+      operationId: system_import_common_template
+      description: 导入当前租户的公共流程
+      tags:
+        - 限制接口
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          description: 多租户模式下，全局应用在网关未提供用户租户时需获授权并指定目标租户
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_data]
+              properties:
+                template_data:
+                  type: string
+                  description: 标准运维导出的流程文件原文
+                  minLength: 1
+                override:
+                  type: boolean
+                  default: false
+                  description: 是否按 ID 覆盖当前租户的公共流程
+      responses:
+        '200':
+          description: 导入结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                  message:
+                    type: string
+                  code:
+                    type: integer
+                  trace_id:
+                    type: string
+                  data:
+                    oneOf:
+                      - type: object
+                        properties:
+                          count:
+                            type: integer
+                          flows:
+                            type: object
+                            additionalProperties:
+                              type: string
+                      - type: integer
+                        description: 覆盖被拒绝时为 0
+        '403':
+          description: 租户身份或授权校验失败
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /{env.api_sub_path}apigw/import_common_template/
+          matchSubpath: false
+          timeout: 0
+          upstreams: { }
+          transformHeaders: { }
+        authConfig:
+          userVerifiedRequired: false
+        disabledStages: [ ]
   /system/import_project_template/{bk_biz_id}/:
     post:
       operationId: system_import_project_template

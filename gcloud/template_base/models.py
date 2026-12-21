@@ -176,7 +176,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         result = {"can_override": True, "new_template": new_template, "override_template": override_template}
         return result
 
-    def _perform_import(self, template_data, check_info, override, defaults_getter, operator):
+    def _perform_import(self, template_data, check_info, override, defaults_getter, operator, override_filters=None):
         template = template_data["template"]
         tid_to_reuse = {}
 
@@ -188,9 +188,16 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             template_id = template_data["template"][str(task_template_id)]["pipeline_template_str_id"]
             tid_to_reuse[template_id] = template_to_be_replaced["template_id"]
 
-        # import pipeline template first
+        # Restrict updates to definitions already owned by the target tenant.
+        # A collision on a new ID must fail the transaction, not update a concurrent import.
+        pipeline_options = {}
+        if override and override_filters:
+            pipeline_options["updatable_ids"] = self.filter(**override_filters).values_list(
+                "pipeline_template_id", flat=True
+            )
+
         id_map = PipelineTemplateWebWrapper.import_templates(
-            template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
+            template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse, **pipeline_options
         )
         old_id_to_new_id = id_map[PipelineTemplateWebWrapper.ID_MAP_KEY]
 
@@ -200,9 +207,9 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         # find templates which had been deleted
         if override:
             new_objects_template_ids = set(
-                self.model.objects.filter(id__in=list(template.keys()), is_deleted=True).values_list(
-                    "pipeline_template_id", flat=True
-                )
+                self.model.objects.filter(
+                    id__in=list(template.keys()), is_deleted=True, **(override_filters or {})
+                ).values_list("pipeline_template_id", flat=True)
             )
 
         new_pipeline_template_id__old_tid_map = {}
@@ -213,7 +220,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             defaults = defaults_getter(template_dict)
             # use update or create to avoid id conflict
             if override:
-                obj, created = self.update_or_create(id=tid, defaults=defaults)
+                obj, created = self.update_or_create(id=tid, defaults=defaults, **(override_filters or {}))
                 if created:
                     new_objects_template_ids.add(template_dict["pipeline_template_id"])
             else:

@@ -46,8 +46,15 @@ def import_common_template(request):
     except Exception:
         return {"result": False, "message": "invalid json format", "code": err_code.REQUEST_PARAM_INVALID.code}
 
-    template_data = req_data.get("template_data", None)
-    if not template_data:
+    if not isinstance(req_data, dict):
+        return {"result": False, "message": "expected JSON object", "code": err_code.REQUEST_PARAM_INVALID.code}
+
+    tenant_id = getattr(request.user, "tenant_id", None)
+    if not tenant_id:
+        return {"result": False, "message": "missing tenant", "code": err_code.REQUEST_FORBIDDEN_INVALID.code}
+
+    template_data = req_data.get("template_data")
+    if not isinstance(template_data, str) or not template_data:
         return {
             "result": False,
             "message": "template data can not be none",
@@ -57,15 +64,19 @@ def import_common_template(request):
     if not r["result"]:
         return r
 
-    override = BooleanField().to_python(req_data.get("override", False))
+    override = req_data.get("override", False)
+    # Keep legacy ESB boolean forms without treating arbitrary truthy values as permission to overwrite.
+    if not isinstance(override, (bool, int, str)) or str(override).lower() not in {"true", "false", "1", "0"}:
+        return {"result": False, "message": "override must be boolean", "code": err_code.REQUEST_PARAM_INVALID.code}
+
+    override = BooleanField().to_python(override)
 
     try:
-        # TODO 多租户
         import_result = CommonTemplate.objects.import_templates(
-            r["data"]["template_data"], override, request.user.username
+            r["data"]["template_data"], override, request.user.username, tenant_id=tenant_id
         )
     except Exception as e:
-        logger.exception("[API] import common tempalte error: {}".format(e))
+        logger.exception("[API] import common template error: {}".format(e))
         return {
             "result": False,
             "message": "invalid flow data or error occur, please contact administrator",

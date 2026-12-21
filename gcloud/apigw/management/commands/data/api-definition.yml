@@ -175,6 +175,10 @@ release:
 
 
 grant_permissions:
+  - bk_app_code: "bk_paas"
+    grant_dimension: "resource"
+    resource_names:
+      - system_import_common_template
   - bk_app_code: "bk_bcs_app"
     grant_dimension: "resource"
     resource_names:

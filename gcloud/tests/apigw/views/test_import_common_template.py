@@ -40,7 +40,6 @@ class ImportCommonTemplateAPITest(APITest):
         self.assertFalse(data["result"])
         self.assertTrue("message" in data)
 
-    @mock.patch(APIGW_DECORATOR_CHECK_WHITE_LIST, MagicMock(return_value=True))
     @mock.patch(
         APIGW_IMPORT_COMMON_TEMPLATE_READ_ENCODED_TEMPLATE_DATA,
         MagicMock(return_value={"result": False, "message": "token"}),
@@ -57,7 +56,6 @@ class ImportCommonTemplateAPITest(APITest):
         self.assertFalse(data["result"])
         self.assertEqual(data["message"], "token")
 
-    @mock.patch(APIGW_DECORATOR_CHECK_WHITE_LIST, MagicMock(return_value=True))
     @mock.patch(
         APIGW_IMPORT_COMMON_TEMPLATE_READ_ENCODED_TEMPLATE_DATA,
         MagicMock(return_value={"result": True, "data": {"template_data": "token"}}),
@@ -75,7 +73,6 @@ class ImportCommonTemplateAPITest(APITest):
         self.assertFalse(data["result"])
         self.assertTrue("message" in data)
 
-    @mock.patch(APIGW_DECORATOR_CHECK_WHITE_LIST, MagicMock(return_value=True))
     @mock.patch(
         APIGW_IMPORT_COMMON_TEMPLATE_READ_ENCODED_TEMPLATE_DATA,
         MagicMock(return_value={"result": True, "data": {"template_data": "token"}}),
@@ -98,7 +95,6 @@ class ImportCommonTemplateAPITest(APITest):
         self.assertFalse(data["result"])
         self.assertEqual(data["message"], "token")
 
-    @mock.patch(APIGW_DECORATOR_CHECK_WHITE_LIST, MagicMock(return_value=True))
     @mock.patch(
         APIGW_IMPORT_COMMON_TEMPLATE_READ_ENCODED_TEMPLATE_DATA,
         MagicMock(return_value={"result": True, "data": {"template_data": "token"}}),
@@ -110,7 +106,9 @@ class ImportCommonTemplateAPITest(APITest):
     def test_import_common_template__success(self):
         response = self.client.post(
             path=self.url(),
-            data=json.dumps({"override": True, "template_data": "xxx"}),
+            HTTP_X_BK_TENANT_ID="tenant-a",
+            HTTP_BK_USERNAME="alice",
+            data=json.dumps({"override": True, "template_data": "xxx", "tenant_id": "tenant-b"}),
             content_type="application/json",
         )
 
@@ -119,4 +117,24 @@ class ImportCommonTemplateAPITest(APITest):
         self.assertTrue(data["result"], msg=data)
         self.assertEqual(data["message"], "token")
 
-        CommonTemplate.objects.import_templates.assert_called_once_with("token", True, "")
+        CommonTemplate.objects.import_templates.assert_called_once_with("token", True, "alice", tenant_id="tenant-a")
+
+    @mock.patch(COMMONTEMPLATE_IMPORT_TEMPLATES)
+    def test_missing_tenant_cannot_be_replaced_by_body(self, write):
+        response = self.client.post(
+            self.url(),
+            {"tenant_id": "tenant-b", "template_data": "xxx", "override": True},
+            HTTP_X_BK_TENANT_ID="",
+            content_type="application/json",
+        )
+        self.assertEqual(response.json()["code"], err_code.REQUEST_FORBIDDEN_INVALID.code)
+        write.assert_not_called()
+
+    @mock.patch(COMMONTEMPLATE_IMPORT_TEMPLATES)
+    @mock.patch(APIGW_IMPORT_COMMON_TEMPLATE_READ_ENCODED_TEMPLATE_DATA, return_value={"result": True})
+    def test_invalid_override_is_rejected(self, read, write):
+        response = self.client.post(
+            self.url(), {"template_data": "xxx", "override": "invalid"}, content_type="application/json"
+        )
+        self.assertEqual(response.json()["code"], err_code.REQUEST_PARAM_INVALID.code)
+        write.assert_not_called()
