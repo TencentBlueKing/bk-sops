@@ -14,7 +14,7 @@ specific language governing permissions and limitations under the License.
 
 import logging
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import ujson as json
 from bamboo_engine import api as bamboo_engine_api
@@ -23,6 +23,7 @@ from celery import current_app
 from celery.schedules import crontab
 from django.conf import settings
 from django.core.paginator import Paginator
+from django.utils import timezone
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
 from pipeline.contrib.statistics.utils import count_pipeline_tree_nodes
 from pipeline.core.constants import PE
@@ -34,6 +35,7 @@ from pipeline.models import PipelineTemplate
 
 from gcloud.analysis_statistics import variable
 from gcloud.analysis_statistics.models import (
+    TaskExecutionTrace,
     TaskflowExecutedNodeStatistics,
     TaskflowStatistics,
     TemplateCustomVariableSummary,
@@ -171,7 +173,11 @@ def recursive_collect_components_execution(activities, status_tree, task_instanc
 def taskflowinstance_post_save_statistics_task(task_instance_id, created):
     try:
         taskflow_instance = TaskFlowInstance.objects.get(id=task_instance_id)
-        if taskflow_instance.template_source == ONETIME:
+        if (
+            settings.TASK_EXECUTION_TRACE_ENABLED
+            and taskflow_instance.template_source == ONETIME
+            and not taskflow_instance.template_id
+        ):
             return True
         # pipeline数据
         pipeline_instance = taskflow_instance.pipeline_instance
@@ -311,31 +317,81 @@ def tasktemplate_post_save_statistics_task(template_id):
     return True
 
 
-@current_app.task(bind=True, max_retries=4)
-def report_execution_trace(self, task_id):
-    from gcloud.analysis_statistics.execution_trace import report
+@current_app.task
+def report_execution_trace(task_id):
+    if not settings.TASK_EXECUTION_TRACE_ENABLED:
+        return
+    from gcloud.analysis_statistics.execution_trace import breaker, report
 
+    if breaker.is_open():
+        # 待补偿时间已在投递前落库。熔断期间不再加载任务和快照。
+        return
     try:
         task = TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").get(pk=task_id)
-        report(task)
     except TaskFlowInstance.DoesNotExist:
         return
-    except Exception as exc:
-        logger.exception("Task trace export failed for task %s", task_id)
-        raise self.retry(exc=exc, countdown=30 * 2**self.request.retries)
+    report(task)
+
+
+def _publish_trace(task_id):
+    # 发布失败由定时任务接管。
+    report_execution_trace.apply_async(
+        args=[task_id],
+        queue=settings.TASK_TRACE_QUEUE,
+        routing_key=settings.TASK_TRACE_QUEUE,
+        retry=False,
+    )
+
+
+def mark_trace_pending(task, publish=True):
+    if not eligible(task):
+        return
+    now = timezone.now()
+    due = now + timedelta(minutes=5) if publish else now
+    record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": due})
+    if not created and not TaskExecutionTrace.objects.filter(
+        pk=record.pk, reported_at=None, next_attempt_at=None, failures=0
+    ).update(next_attempt_at=due):
+        return
+    if publish:
+        _publish_trace(task.id)
+
+
+@current_app.task
+def sweep_execution_traces():
+    if not settings.TASK_EXECUTION_TRACE_ENABLED:
+        return
+    from gcloud.analysis_statistics.execution_trace import breaker
+
+    if breaker.is_open():
+        return
+    now = timezone.now()
+    due = TaskExecutionTrace.objects.filter(next_attempt_at__lte=now, reported_at=None, task_id__isnull=False)
+    rows = list(due.order_by("next_attempt_at").values_list("pk", "task_id")[:200])
+    if rows:
+        logger.info("Requeueing up to %d pending task traces", len(rows))
+    for pk, task_id in rows:
+        # 原子占用本次投递窗口，消息丢失或进程退出后仍可恢复。
+        if due.filter(pk=pk).update(next_attempt_at=now + timedelta(minutes=5)):
+            try:
+                _publish_trace(task_id)
+            except Exception:
+                logger.exception("Failed to republish task trace %s", task_id)
+                break
 
 
 @current_app.task
 def pipeline_archive_statistics_task(instance_id):
     taskflow_instance = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
-    # 复用归档入口，导出失败和重试均不重跑原有统计或影响回调。
-    if eligible(taskflow_instance):
-        try:
-            options = {"queue": settings.TASK_TRACE_QUEUE} if settings.TASK_TRACE_QUEUE else {}
-            report_execution_trace.apply_async(args=[taskflow_instance.id], **options)
-        except Exception:
-            logger.exception("Failed to enqueue task trace for %s", instance_id)
-    if taskflow_instance.template_source == ONETIME:
+    try:
+        mark_trace_pending(taskflow_instance)
+    except Exception:
+        logger.exception("Failed to enqueue task trace for %s", instance_id)
+    if (
+        settings.TASK_EXECUTION_TRACE_ENABLED
+        and taskflow_instance.template_source == ONETIME
+        and not taskflow_instance.template_id
+    ):
         return True
     # 更新taskflowinstance统计数据start_time finish_time elapsed_time
     taskflow_statistic = TaskflowStatistics.objects.filter(task_instance_id=taskflow_instance.id).first()

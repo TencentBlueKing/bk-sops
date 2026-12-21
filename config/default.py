@@ -711,6 +711,15 @@ from gcloud.contrib.cleaner import settings as cleaner_settings  # noqa
 from gcloud.taskflow3.celery import settings as taskflow3_celery_settings  # noqa
 from gcloud.taskflow3.domains.queues import PrepareAndStartTaskQueueResolver  # noqa
 
+TASK_TRACE_QUEUE = "task_execution_trace"
+CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
+CELERY_ROUTES.update(
+    {
+        "gcloud.analysis_statistics.tasks." + name: {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE}
+        for name in ("report_execution_trace", "sweep_execution_traces")
+    }
+)
+
 API_TASK_QUEUE_NAME_V2 = "api"
 PERIODIC_TASK_QUEUE_NAME_V2 = "periodic_task"
 CELERY_QUEUES.extend(eri_queues.CELERY_QUEUES)
@@ -993,7 +1002,12 @@ TASK_TRACE_AGENT_APPS = dict(
     pair.split("=", 1) for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",") if "=" in pair
 )
 TASK_TRACE_AGENT_PLUGINS = set(filter(None, os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",")))
-TASK_TRACE_QUEUE = os.getenv("BKAPP_TASK_TRACE_QUEUE", "")
+CELERYBEAT_SCHEDULE["sweep_execution_traces"] = {
+    "task": "gcloud.analysis_statistics.tasks.sweep_execution_traces",
+    "schedule": 30.0,
+    "options": {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE, "expire_seconds": 30},
+    "enabled": TASK_EXECUTION_TRACE_ENABLED,
+}
 
 
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API

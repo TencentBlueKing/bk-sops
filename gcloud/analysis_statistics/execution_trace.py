@@ -11,11 +11,15 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
 import os
+import threading
+import time
 from datetime import timedelta
 from hashlib import sha256
 from itertools import islice
 
+import grpc
 from blueapps.settings import blueapps_settings
 from django.conf import settings
 from django.db.models import Q
@@ -23,7 +27,6 @@ from django.utils import timezone
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
@@ -31,7 +34,55 @@ from gcloud.analysis_statistics.execution_nodes import collect_attempts, effecti
 from gcloud.analysis_statistics.models import TaskExecutionTrace
 from gcloud.analysis_statistics.trace_context import eligible
 
+logger = logging.getLogger("celery")
 BATCH_SIZE = 256
+LEASE = timedelta(minutes=2)
+RENEW_SECONDS = 20
+EXPORT_SECONDS = 45
+MAX_FAILURES = 8
+
+
+class CollectorUnavailable(RuntimeError):
+    pass
+
+
+class CircuitBreaker:
+    """每个专用 Worker 独立熔断，避免接收端不可用时持续请求。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.failures = 0
+        self.until = 0
+
+    def is_open(self):
+        with self.lock:
+            return time.monotonic() < self.until
+
+    def failed(self):
+        with self.lock:
+            self.failures += 1
+            if self.failures >= 3:
+                self.until = time.monotonic() + 60
+
+    def succeeded(self):
+        with self.lock:
+            self.failures = 0
+            self.until = 0
+
+
+breaker = CircuitBreaker()
+
+
+class TaskSpanExporter(OTLPSpanExporter):
+    def send_batch(self, batch, timeout):
+        # 复用固定版本 SDK 的 TLS、认证和编码。1.29 的 export 丢弃部分拒收响应且同步睡眠重试。
+        try:
+            response = self._client.Export(request=self._translate_data(batch), metadata=self._headers, timeout=timeout)
+        except grpc.RpcError as exc:
+            raise CollectorUnavailable(f"OTLP request failed: {exc.code()}") from None
+        rejected = response.partial_success.rejected_spans
+        if rejected:
+            raise CollectorUnavailable(f"OTLP rejected {rejected} spans")
 
 
 def stable_id(key, length=8):
@@ -59,7 +110,9 @@ def build_spans(task, context, resource):
         "async_task.template_id": task.template_id or None,
         "async_task.create_method": task.create_method,
         "async_task.create_source": context.get("source", task.create_method),
-        "async_task.creator_app": context.get("creator_app"),
+        "async_task.creator_app": context.get("creator_app", context.get("caller")),
+        "async_task.starter_app": context.get("starter_app"),
+        "async_task.start_source": context.get("start_source"),
         "caller.app_code": context.get("caller")
         or (task.create_info if task.create_method in ("api", "mcp") else None),
         "agent.info.code": context.get("agent"),
@@ -83,7 +136,8 @@ def build_spans(task, context, resource):
             attributes={k: v for k, v in {**attrs, **fields}.items() if v is not None and v != ""},
         )
 
-    attempts = list(collect_attempts(task))
+    completeness = {}
+    attempts = list(collect_attempts(task, completeness))
     for attempt in attempts:
         state = attempt.attrs["node.status"]
         yield span(
@@ -99,6 +153,7 @@ def build_spans(task, context, resource):
 
     success = instance.is_finished and not instance.is_revoked
     fields = {
+        **completeness,
         "async_task.name": instance.name,
         "async_task.template_name": instance.template.name if instance.template_id else None,
         "async_task.executor": instance.executor,
@@ -123,7 +178,7 @@ def build_spans(task, context, resource):
     yield span("async_task.execution", root_id, parent_id, start, end, success, fields, SpanKind.SERVER)
 
 
-def export_task(task, context):
+def export_task(task, record, progress):
     # 使用同步批量导出获取每批 OTLP 响应，避免全局异步处理器队列满时静默丢弃。
     if settings.TASK_TRACE_ENDPOINT:
         # 指定独立接收端时禁止把默认 APM 的凭证转发到其他地址。
@@ -141,12 +196,35 @@ def export_task(task, context):
     resource = Resource(
         attributes={"service.name": settings.APP_CODE, "bk.data.token": token, "bk_data_id": int(data_id or 0)}
     )
-    exporter = OTLPSpanExporter(endpoint=endpoint, timeout=10)
+    exporter = TaskSpanExporter(endpoint=endpoint, timeout=5)
+    deadline = time.monotonic() + EXPORT_SECONDS
     try:
-        spans = build_spans(task, context, resource)
+        spans = build_spans(task, record.context, resource)
+        # 按执行记录校验已确认前缀。补报前快照被清理时允许从头重放，防止跳过汇总。
+        digest = sha256(f"{endpoint}:{data_id}".encode())
+        index = 0
         while batch := list(islice(spans, BATCH_SIZE)):
-            if exporter.export(batch) != SpanExportResult.SUCCESS:
-                raise RuntimeError("Task trace OTLP export failed")
+            index += 1
+            for span in batch:
+                digest.update(span.context.trace_id.to_bytes(16, "big"))
+                digest.update(span.context.span_id.to_bytes(8, "big"))
+            if index <= record.sent_batches:
+                if index == record.sent_batches and digest.hexdigest() != record.batch_digest:
+                    progress(0, "")
+                    raise RuntimeError("Task trace batch order changed")
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Task trace export budget exhausted")
+            if breaker.is_open():
+                raise CollectorUnavailable("Task trace circuit open")
+            exporter.send_batch(batch, min(5, remaining))
+            # 汇总总是最后一条，最后一批由 reported_at 确认。
+            if batch[-1].name != "async_task.execution":
+                progress(index, digest.hexdigest())
+        if index <= record.sent_batches:
+            progress(0, "")
+            raise RuntimeError("Task trace batch count changed")
     finally:
         exporter.shutdown()
 
@@ -155,25 +233,71 @@ def report(task):
     if not eligible(task):
         return
     instance = task.pipeline_instance
-    if not instance or instance.is_expired or not task.project_id:
-        return
-    if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
-        # 归档消息可能在事务提交前被消费。
-        raise RuntimeError("Task terminal state is not visible")
-    if not instance.start_time:
+    if (
+        not instance
+        or instance.is_expired
+        or not instance.execution_snapshot_id
+        or not task.project_id
+        or (not instance.start_time and (instance.is_finished or instance.is_revoked))
+    ):
+        TaskExecutionTrace.objects.filter(task=task).update(next_attempt_at=None)
+        logger.warning("No execution data available for task trace %s", task.pk)
         return
     record, _ = TaskExecutionTrace.objects.get_or_create(task=task)
     if record.reported_at:
         return
     now = timezone.now()
-    lease = now + timedelta(minutes=10)
     pending = TaskExecutionTrace.objects.filter(pk=record.pk, reported_at__isnull=True)
-    if not pending.filter(Q(lease_until=None) | Q(lease_until__lt=now)).update(lease_until=lease):
+    available = pending.filter(Q(lease_until=None) | Q(lease_until__lt=now))
+    if record.starting_until and record.starting_until > now:
+        # 启动 Worker 尚未提交最终归属。异常退出时超时释放，避免永久漏报。
+        available.update(next_attempt_at=now + timedelta(seconds=15))
         return
-    owned = pending.filter(lease_until=lease)
+    if breaker.is_open():
+        available.update(next_attempt_at=now + timedelta(minutes=1))
+        return
+    lease = now + LEASE
+    if not available.update(lease_until=lease, next_attempt_at=lease):
+        return
+
+    renew_at = time.monotonic() + RENEW_SECONDS
+
+    def progress(index, digest):
+        nonlocal lease, renew_at
+        # 正常的小任务只在结束时写一次结果。长任务定时续租，失败时随重试状态保存进度。
+        record.sent_batches, record.batch_digest = index, digest
+        if time.monotonic() < renew_at:
+            return
+        renew_at = time.monotonic() + RENEW_SECONDS
+        renewed = timezone.now() + LEASE
+        if not pending.filter(lease_until=lease).update(
+            lease_until=renewed, next_attempt_at=renewed, sent_batches=index, batch_digest=digest
+        ):
+            raise RuntimeError("Lost task trace lease")
+        lease = renewed
+
     try:
-        export_task(task, record.context)
-    except Exception:
-        owned.update(lease_until=None)
+        if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
+            raise RuntimeError("Task terminal state is not visible")
+        export_task(task, record, progress)
+    except Exception as exc:
+        if isinstance(exc, CollectorUnavailable) and not breaker.is_open():
+            breaker.failed()
+        failures = record.failures + 1
+        retry_at = None
+        if failures < MAX_FAILURES:
+            retry_at = timezone.now() + timedelta(seconds=min(1800, 30 * 2**failures))
+        else:
+            logger.error("Task trace requires manual replay: %s", task.pk)
+        pending.filter(lease_until=lease).update(
+            lease_until=None,
+            next_attempt_at=retry_at,
+            failures=failures,
+            sent_batches=record.sent_batches,
+            batch_digest=record.batch_digest,
+        )
         raise
-    owned.update(lease_until=None, reported_at=timezone.now())
+    breaker.succeeded()
+    pending.filter(lease_until=lease).update(
+        lease_until=None, next_attempt_at=None, reported_at=timezone.now(), sent_batches=0, batch_digest=""
+    )

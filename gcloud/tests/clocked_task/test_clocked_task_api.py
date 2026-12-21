@@ -125,7 +125,10 @@ class ClockedTaskTestCase(
         self.assertEqual(test_clocked_task.task_name, response.data["data"]["task_name"])
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
+    @patch("django.conf.settings.TASK_EXECUTION_TRACE_ENABLED", True)
     def test_create_clocked_task(self):
+        from gcloud.analysis_statistics.models import TaskExecutionTrace
+
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
         task_serialized_data.pop("id")
         plan_start_time = datetime.datetime.now(tz=pytz.timezone(settings.TIME_ZONE)) + datetime.timedelta(hours=1)
@@ -139,6 +142,9 @@ class ClockedTaskTestCase(
         response = self.client.post(url, data=data, content_type="application/json")
         self.assertStandardSuccessResponse(response)
         self.assertEqual(ClockedTask.objects.count(), self.INITIAL_CLOCKED_TASK_NUMBER + 1)
+        self.assertEqual(
+            TaskExecutionTrace.objects.get(clocked_id=response.data["data"]["id"]).context["source"], "web"
+        )
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
     def test_create_clocked_task_with_multiple_appoint_method(self):

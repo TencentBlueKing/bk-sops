@@ -12,9 +12,11 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -58,40 +60,69 @@ def request_context(request):
     return context
 
 
-def capture(request, *, task=None, clocked=None, start_id=None):
-    """在网关鉴权成功后调用。独立保存，不改动任务参数或可见的 API 字段。"""
+def capture(request=None, *, task=None, clocked=None):
+    """创建来源只写一次。Web 预约显式标记，未采集的老预约保持未知。"""
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
         return
     try:
         with transaction.atomic():
-            context = request_context(request)
-            if start_id is not None:
-                from gcloud.taskflow3.models import TaskFlowInstance
-
-                task = TaskFlowInstance.objects.filter(
-                    pk=start_id,
-                    project_id=request.project.id,
-                    project__tenant_id=request.user.tenant_id,
-                    pipeline_instance__is_started=False,
-                ).first()
-                if not task or not eligible(task):
-                    return
-                record = TaskExecutionTrace.objects.select_for_update().filter(task=task).first()
-                if record:
-                    # 启动请求无上游时保留创建链路，也不让普通 API 覆盖 Agent 归属。
-                    if not context.get("upstream") or (record.context.get("agent") and not context.get("agent")):
-                        return
-                    record.context = {
-                        **record.context,
-                        **context,
-                        "source": record.context["source"],
-                        "creator_app": record.context.get("caller"),
-                    }
-                    record.save(update_fields=["context"])
-                    return
+            context = request_context(request) if request is not None else {"source": "web"}
             TaskExecutionTrace.objects.create(task=task, clocked=clocked, context=context)
     except Exception:
         logger.exception("Failed to capture task trace context")
+
+
+def start_options(request):
+    # 使用 Celery 消息头，兼容仍在消费原参数签名的旧 Worker。
+    if settings.TASK_EXECUTION_TRACE_ENABLED:
+        try:
+            return {"headers": {"sops_start_context": request_context(request)}}
+        except Exception:
+            logger.exception("Failed to capture start context")
+    return {}
+
+
+def mark_starting(task):
+    """短任务可能先归档后返回启动结果。只标记正在启动，不提前绑定调用方。"""
+    if not eligible(task):
+        return
+    try:
+        if task.pipeline_instance.is_started:
+            return
+        until = timezone.now() + timedelta(minutes=2)
+        if not TaskExecutionTrace.objects.filter(task=task, reported_at=None).update(starting_until=until):
+            TaskExecutionTrace.objects.get_or_create(task=task, defaults={"starting_until": until})
+    except Exception:
+        logger.exception("Failed to mark task trace start %s", task.pk)
+
+
+def record_start(task, starter):
+    """只有引擎启动成功的请求能够绑定启动者。Agent 身份与上游链路独立判断。"""
+    if not starter or not eligible(task):
+        return
+    try:
+        with transaction.atomic():
+            record, _ = TaskExecutionTrace.objects.select_for_update().get_or_create(task=task)
+            context = record.context
+            context.setdefault("source", task.create_method)
+            context.setdefault(
+                "creator_app",
+                context.get("caller") or (task.create_info if task.create_method in ("api", "mcp") else None),
+            )
+            context["starter_app"] = starter.get("caller")
+            context["start_source"] = starter.get("source")
+            if starter.get("agent") or not context.get("agent"):
+                context["caller"] = starter.get("caller")
+                if starter.get("agent"):
+                    context.update(agent=starter["agent"], executor=starter["executor"])
+                if starter.get("upstream") or not context.get("trace_id"):
+                    for key in ("trace_id", "parent_id", "upstream"):
+                        if key in starter:
+                            context[key] = starter[key]
+            record.starting_until = None
+            record.save(update_fields=["context", "starting_until"])
+    except Exception:
+        logger.exception("Failed to record successful task start %s", task.pk)
 
 
 def bind_clocked_task(clocked, task):
@@ -100,7 +131,7 @@ def bind_clocked_task(clocked, task):
     try:
         with transaction.atomic():
             record = TaskExecutionTrace.objects.filter(clocked=clocked).first()
-            context = record.context if record else {"source": "web"}
+            context = record.context if record else {"source": "unknown"}
             context.update(clocked_id=clocked.pk, planned_ms=int(clocked.plan_start_time.timestamp() * 1000))
             if record:
                 record.clocked = None

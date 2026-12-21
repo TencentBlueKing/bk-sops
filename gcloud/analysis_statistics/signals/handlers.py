@@ -13,20 +13,21 @@ specific language governing permissions and limitations under the License.
 
 import logging
 
+from django.conf import settings
 from django.db.models.signals import post_save
 from django.dispatch import receiver
-
-from pipeline.signals import post_pipeline_finish, post_pipeline_revoke
 from pipeline.models import PipelineInstance
+from pipeline.signals import post_pipeline_finish, post_pipeline_revoke
 
-from gcloud.taskflow3.models import TaskFlowInstance
-from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.tasktmpl3 import signals as task_template_signals
 from gcloud.analysis_statistics.tasks import (
+    mark_trace_pending,
+    pipeline_archive_statistics_task,
     taskflowinstance_post_save_statistics_task,
     tasktemplate_post_save_statistics_task,
-    pipeline_archive_statistics_task,
 )
+from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.tasktmpl3 import signals as task_template_signals
+from gcloud.tasktmpl3.models import TaskTemplate
 
 logger = logging.getLogger("root")
 
@@ -64,31 +65,24 @@ def task_template_post_save_commit_handler(sender, project_id, template_id, is_d
         )
 
 
-@receiver(post_pipeline_finish, sender=PipelineInstance)
-def pipeline_instance_finish_handler(sender, instance_id, **kwargs):
-    """
-    @summary:TaskflowExecutedNodeStatistics执行状态更新为已完成
-    """
+def _archive(instance_id):
     try:
         pipeline_archive_statistics_task.delay(instance_id=instance_id)
     except Exception:
-        logger.exception(
-            ("[pipeline_instance_finish_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance_id
-            )
-        )
+        logger.exception("Failed to enqueue archive for %s", instance_id)
+        if settings.TASK_EXECUTION_TRACE_ENABLED:
+            try:
+                task = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
+                mark_trace_pending(task, publish=False)
+            except Exception:
+                logger.exception("Failed to persist task trace for %s", instance_id)
+
+
+@receiver(post_pipeline_finish, sender=PipelineInstance)
+def pipeline_instance_finish_handler(sender, instance_id, **kwargs):
+    _archive(instance_id)
 
 
 @receiver(post_pipeline_revoke, sender=PipelineInstance)
 def pipeline_instance_revoke_handler(sender, instance_id, **kwargs):
-    """
-    @summary:TaskflowExecutedNodeStatistics执行状态更新为已撤销
-    """
-    try:
-        pipeline_archive_statistics_task.delay(instance_id=instance_id)
-    except Exception:
-        logger.exception(
-            ("[pipeline_instance_revoke_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance_id
-            )
-        )
+    _archive(instance_id)

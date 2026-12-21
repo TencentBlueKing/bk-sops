@@ -21,7 +21,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
-from gcloud.analysis_statistics.trace_context import capture
+from gcloud.analysis_statistics.trace_context import start_options
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit, get_audit_event_kwargs
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -78,17 +78,17 @@ def operate_task(request, task_id, project_id):
             settings.API_TASK_QUEUE_NAME_V2
         ).resolve_task_queue_and_routing_key()
 
-        capture(request, start_id=task_id)
         prepare_and_start_task.apply_async(
             kwargs=dict(task_id=task_id, project_id=project.id, username=username, tenant_id=tenant_id),
             queue=queue,
             routing_key=routing_key,
+            **start_options(request),
         )
         bk_audit_add_event_on_commit(
             action_id=IAMMeta.TASK_OPERATE_ACTION,
             resource_id=IAMMeta.TASK_RESOURCE,
             instance=task,
-            **get_audit_event_kwargs(request)
+            **get_audit_event_kwargs(request),
         )
 
         return {
@@ -106,6 +106,6 @@ def operate_task(request, task_id, project_id):
             action_id=IAMMeta.TASK_OPERATE_ACTION,
             resource_id=IAMMeta.TASK_RESOURCE,
             instance=task,
-            **get_audit_event_kwargs(request)
+            **get_audit_event_kwargs(request),
         )
     return ctx

@@ -85,7 +85,14 @@ def prepare_and_start_task(task_id, project_id, username, tenant_id):
         project_id=task.project.id,
         call_from=CallFrom.BACKEND.value,
     ):
+        starter = (prepare_and_start_task.request.headers or {}).get("sops_start_context")
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED:
+            from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+            mark_starting(task)
         result = task.task_action("start", username)
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
+            record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(
                 task_id, project_id, result

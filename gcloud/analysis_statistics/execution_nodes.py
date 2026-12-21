@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 # 从实例快照、当前状态和历史记录还原执行区间。
 
 import json
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -62,7 +63,7 @@ def effective_ms(attempts, start, end):
     return round(elapsed * 1000)
 
 
-def definitions(tree, parent="", depth=0):
+def definitions(tree, manual_codes, parent="", depth=0):
     for node_id, node in tree.get("gateways", {}).items():
         yield node_id, {
             "node.id": node_id,
@@ -88,6 +89,8 @@ def definitions(tree, parent="", depth=0):
         plugin = None if remote else ComponentLibrary.components.get(code, {}).get(version)
         if node["type"] == "SubProcess":
             category = "subprocess"
+        elif code in manual_codes and CATEGORIES.get(code) not in EXCLUDED:
+            category = "manual"
         elif code in settings.TASK_TRACE_AGENT_PLUGINS:
             category = "agent"
         else:
@@ -113,7 +116,7 @@ def definitions(tree, parent="", depth=0):
             "plugin.type": "bk_plugin" if remote else "builtin",
         }
         if node["type"] == "SubProcess":
-            yield from definitions(node["pipeline"], node_id, depth + 1)
+            yield from definitions(node["pipeline"], manual_codes, node_id, depth + 1)
 
 
 def batches(keys):
@@ -149,7 +152,7 @@ def execution_rows(tasks, nodes):
                 ).iterator()
 
 
-def task_attempts(task, nodes, grouped):
+def task_attempts(task, nodes, grouped, gaps):
     attempts = defaultdict(list)
     for node_id in nodes:
         rows = grouped.pop(node_id, [])
@@ -160,10 +163,12 @@ def task_attempts(task, nodes, grouped):
             status = row.get("status")
             if not end:
                 if not task.pipeline_instance.is_revoked:
+                    gaps.add((task.pk, node_id))
                     continue
                 end = task.pipeline_instance.finish_time
                 status = "REVOKED"
             if not end or end < start:
+                gaps.add((task.pk, node_id))
                 continue
             if not status:
                 # 历史表无单独的结果列。同轮重试或跳过前是失败，新一轮重入前已完成。
@@ -187,34 +192,72 @@ def task_attempts(task, nodes, grouped):
     return attempts
 
 
-def collect_attempts(root):
-    """独立子流程按回调中的节点版本挂到对应调用，根任务仅汇总一次。"""
-    tasks = {root.id: root}
-    relations = dict(TaskFlowRelation.objects.filter(root_task_id=root.id).values_list("task_id", "parent_task_id"))
-    callbacks = {}
-    if relations:
-        children = TaskFlowInstance.objects.filter(
-            pk__in=relations, project_id=root.project_id, is_child_taskflow=True
-        ).select_related("pipeline_instance__execution_snapshot")
-        tasks.update((child.id, child) for child in children if child.pipeline_instance_id)
-        if relations.keys() - tasks.keys():
-            raise ValueError("Missing independent subprocess")
-        callbacks = {
-            pk: json.loads(info)
-            for pk, info in TaskCallBackRecord.objects.filter(task_id__in=relations, url="").values_list(
-                "task_id", "extra_info"
-            )
-        }
+def collect_attempts(root, completeness=None):
+    """仅对有缺失证据的节点计数，不能将未走到的条件分支视为数据丢失。"""
+    from gcloud.analysis_statistics.service import _get_excluded_component_codes
 
-    definitions_by_task = {pk: dict(definitions(task.pipeline_instance.execution_data)) for pk, task in tasks.items()}
+    manual_codes = set(_get_excluded_component_codes())
+    tasks = {root.id: root}
+    relations = dict(
+        TaskFlowRelation.objects.filter(root_task_id=root.id)
+        .order_by("task_id")
+        .values_list("task_id", "parent_task_id")
+    )
+    callbacks = {}
+    for ids in batches(relations):
+        children = (
+            TaskFlowInstance.objects.filter(
+                pk__in=ids,
+                project_id=root.project_id,
+                is_child_taskflow=True,
+                pipeline_instance__is_expired=False,
+                pipeline_instance__execution_snapshot__data__isnull=False,
+            )
+            .select_related("pipeline_instance__execution_snapshot")
+            .order_by("pk")
+        )
+        tasks.update((child.id, child) for child in children if child.pipeline_instance_id)
+        for pk, info in TaskCallBackRecord.objects.filter(task_id__in=ids, url="").values_list("task_id", "extra_info"):
+            try:
+                callback = json.loads(info)
+                if isinstance(callback, dict):
+                    callbacks[pk] = callback
+            except (TypeError, ValueError):
+                continue
+
+    missing_children = relations.keys() - tasks.keys()
+    missing_nodes = set()
+    nodes_by_task = {}
+    for pk, task in tasks.items():
+        instance = task.pipeline_instance
+        if instance.is_expired or not instance.execution_snapshot_id:
+            missing_children.add(pk)
+            continue
+        try:
+            nodes_by_task[pk] = dict(definitions(instance.execution_data, manual_codes))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            if pk == root.pk:
+                raise
+            missing_children.add(pk)
     grouped = defaultdict(list)
-    for row in execution_rows(tasks, definitions_by_task):
+    for row in execution_rows({pk: tasks[pk] for pk in nodes_by_task}, nodes_by_task):
         if row["started_time"]:
             grouped[row["node_id"]].append(row)
-    executions = {pk: task_attempts(task, definitions_by_task[pk], grouped) for pk, task in tasks.items()}
+        elif row["archived_time"]:
+            missing_nodes.add((None, row["node_id"]))
+    executions = {}
+    for pk, definitions_for_task in nodes_by_task.items():
+        executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes)
+        if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
+            if pk != root.pk:
+                missing_children.add(pk)
+            else:
+                missing_nodes.add((pk, None))
+
+    # 每个容器只建立一次有序索引。一次执行的同一节点不会同时处于两个循环。
+    starts, versions = {}, {}
     for pk, nodes in executions.items():
-        depth = 0
-        ancestor = pk
+        depth, ancestor = 0, pk
         while ancestor in relations:
             depth += 1
             if depth > len(relations):
@@ -227,20 +270,35 @@ def collect_attempts(root):
                 if pk != root.id:
                     item.attrs["async_task.parent_task_id"] = relations[pk]
                 parent_id = item.attrs["node.parent_id"]
+                parent = None
                 if parent_id:
-                    # 同一个子流程可能被多次执行，按实际包含区间选取父节点。
+                    key = (pk, parent_id)
                     candidates = nodes.get(parent_id, ())
-                    parent = next((p for p in candidates if p.start <= item.start and p.end >= item.end), None)
+                    if key not in starts:
+                        starts[key] = [p.start for p in candidates]
+                    index = bisect_right(starts[key], item.start) - 1
+                    if index >= 0 and candidates[index].end >= item.end:
+                        parent = candidates[index]
                 elif pk in relations:
                     callback = callbacks.get(pk, {})
                     parent_id = callback.get("node_id")
                     item.attrs["node.parent_id"] = parent_id
-                    candidates = executions.get(relations[pk], {}).get(parent_id, ())
-                    parent = next(
-                        (p for p in candidates if p.attrs["node.version"] == callback.get("node_version")), None
-                    )
-                else:
-                    parent = None
+                    key = (relations[pk], parent_id)
+                    if key not in versions:
+                        candidates = executions.get(relations[pk], {}).get(parent_id, ())
+                        versions[key] = {p.attrs["node.version"]: p for p in candidates if p.attrs["node.version"]}
+                    parent = versions[key].get(callback.get("node_version"))
                 if parent:
                     item.parent = parent.key
+                elif parent_id or pk in relations:
+                    missing_nodes.add((pk, parent_id))
                 yield item
+
+    if completeness is not None:
+        completeness.update(
+            {
+                "async_task.data_complete": not (missing_children or missing_nodes),
+                "async_task.missing_child_count": len(missing_children),
+                "async_task.missing_node_count": len(missing_nodes),
+            }
+        )
