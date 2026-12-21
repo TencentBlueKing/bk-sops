@@ -103,3 +103,14 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         has_biz_set.side_effect = APIError(system="cc", api="list_business_set", message="cc error", result={})
         self.assertFalse(self.fetch("all_biz_job_fast_execute_script")["result"])
         self.get_job_instance_log.assert_not_called()
+
+    @patch("pipeline_plugins.components.utils.cc.get_bk_username_by_tenant", return_value="admin")
+    @patch("pipeline_plugins.components.utils.cc.get_client_by_username")
+    def test_biz_set_lookup_preserves_empty_and_nonempty_results(self, cc_client, username):
+        self.node.inputs = {"all_biz_cc_id": 21}
+        self.node.outputs = {"job_inst_id": 7}
+        for info, scope in [(None, "biz"), ([], "biz"), ([{"bk_biz_set_id": 21}], "biz_set")]:
+            with self.subTest(info=info):
+                cc_client.return_value.api.list_business_set.return_value = {"result": True, "data": {"info": info}}
+                self.assertTrue(self.fetch(None)["result"])
+                self.assertEqual(self.get_job_instance_log.call_args[0][4:7], (21, None, scope))

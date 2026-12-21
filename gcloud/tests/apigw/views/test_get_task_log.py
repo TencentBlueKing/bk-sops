@@ -223,19 +223,34 @@ class GetNodeJobExecutedLogAPITest(APITest):
     @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
     @patch(TASKINSTANCE_GET)
     @patch("gcloud.apigw.views.get_node_job_executed_log.get_execution_data_for_node")
-    @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
+    @patch("pipeline_plugins.components.utils.cc.get_bk_username_by_tenant", return_value="admin")
+    @patch("pipeline_plugins.components.utils.cc.get_client_by_username")
     @patch("gcloud.apigw.views.get_node_job_executed_log.get_client_by_username")
-    def test_biz_set_request_error_returns_empty_logs(self, job_client, has_biz_set, execution, get_task, get_project):
+    def test_biz_set_request_error_returns_empty_logs(
+        self, job_client, cc_client, username, execution, get_task, get_project
+    ):
         inputs = {"all_biz_job_config": {"all_biz_cc_id": "456"}, "biz_cc_id": 456}
         execution.return_value = (MagicMock(inputs=inputs, outputs={"job_inst_id": 7}), None)
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_BIZ_CC_ID)
         headers = {"HTTP_BK_USERNAME": "tester", "HTTP_X_BK_TENANT_ID": "tenant-a"}
-        for error in (ReadTimeout("CMDB timeout"), HTTPResponseError(response=MagicMock(status_code=503))):
-            with self.subTest(error=type(error).__name__):
-                has_biz_set.reset_mock()
-                has_biz_set.side_effect = error
+        lookup = cc_client.return_value.api.list_business_set
+        for reply in (
+            ReadTimeout("CMDB timeout"),
+            HTTPResponseError(response=MagicMock(status_code=503)),
+            {},
+            {"data": {"info": []}},
+            {"result": False, "message": "CMDB error"},
+            {"result": True},
+            {"result": True, "data": None},
+            {"result": True, "data": {}},
+        ):
+            with self.subTest(reply=reply):
+                lookup.reset_mock()
+                lookup.side_effect = [reply]
                 response = self.client.get(url, {"node_id": TEST_NODE_ID}, **headers)
-                has_biz_set.assert_called_once_with("tenant-a", 456)
+                lookup.assert_called_once()
+                self.assertEqual(lookup.call_args[1]["headers"], {"X-Bk-Tenant-Id": "tenant-a"})
+                self.assertEqual(lookup.call_args[0][0]["bk_biz_set_filter"]["rules"][0]["value"], 456)
                 job_client.assert_not_called()
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(

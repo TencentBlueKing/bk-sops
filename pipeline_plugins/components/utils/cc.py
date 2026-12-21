@@ -34,6 +34,13 @@ def has_biz_set(tenant_id, bk_scope_id: int):
         },
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
+    if not isinstance(resp, dict) or "result" not in resp:
+        raise APIError(system="cc", api="list_business_set", message="missing result", result=resp)
     if not resp["result"]:
         raise APIError(system="cc", api="list_business_set", message=resp.get("message"), result=resp)
-    return resp["data"]["info"] is not None and len(resp["data"]["info"]) > 0
+    data = resp.get("data")
+    # 空列表或 null 表示未查到业务集，缺少 info 则无法确定作用域。
+    if not isinstance(data, dict) or "info" not in data:
+        raise APIError(system="cc", api="list_business_set", message="missing data.info", result=resp)
+    info = data["info"]
+    return info is not None and len(info) > 0
