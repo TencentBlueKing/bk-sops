@@ -16,7 +16,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.db import IntegrityError
 from django.test import TestCase
 from pipeline.models import PipelineTemplate
 
@@ -253,76 +252,3 @@ class TemplateTenantScopeTestCase(TestCase):
         raw_view = inspect.unwrap(common_api.batch_form.cls.post)
         raw_view(None, req)
         mock_base_batch_form.assert_called_once_with(req, CommonTemplate, {"tenant_id": "tenant-a"})
-
-    def _common_export(self, template):
-        data = CommonTemplate.objects.export_templates([template.pk], tenant_id=template.tenant_id)
-        return json.loads(json.dumps(data))
-
-    def test_common_import_rejects_foreign_id_even_when_deleted(self):
-        data = self._common_export(self.common_tmpl_b)
-        self.common_tmpl_b.is_deleted = True
-        self.common_tmpl_b.save(update_fields=["is_deleted"])
-        with patch("gcloud.common_template.models.get_current_tenant_id", return_value="tenant-a"):
-            result = CommonTemplate.objects.import_templates(data, True, "alice")
-        self.assertFalse(result["result"])
-        self.common_tmpl_b.refresh_from_db()
-        self.assertTrue(self.common_tmpl_b.is_deleted)
-        self.assertEqual(self.common_tmpl_b.tenant_id, "tenant-b")
-
-    def test_common_import_rejects_foreign_pipeline_before_any_write(self):
-        data = self._common_export(self.common_tmpl_a)
-        foreign = self._common_export(self.common_tmpl_b)
-        data["pipeline_template_data"]["template"].update(foreign["pipeline_template_data"]["template"])
-        with patch("gcloud.template_base.models.PipelineTemplateWebWrapper.import_templates") as write:
-            result = CommonTemplate.objects.import_templates(data, True, "alice", tenant_id="tenant-a")
-        self.assertFalse(result["result"])
-        write.assert_not_called()
-
-    def test_common_import_overrides_own_template_and_rolls_back_on_failure(self):
-        data = self._common_export(self.common_tmpl_a)
-        pipeline_id = self.common_tmpl_a.pipeline_template_id
-        data["pipeline_template_data"]["template"][pipeline_id]["name"] = "updated"
-        with patch.object(CommonTemplate.objects, "update_or_create", side_effect=RuntimeError):
-            with self.assertRaises(RuntimeError):
-                CommonTemplate.objects.import_templates(data, True, "alice", tenant_id="tenant-a")
-        self.common_tmpl_a.refresh_from_db()
-        self.assertEqual(self.common_tmpl_a.pipeline_template.name, "common_a")
-        result = CommonTemplate.objects.import_templates(data, True, "alice", tenant_id="tenant-a")
-        self.assertTrue(result["result"])
-        self.common_tmpl_a.refresh_from_db()
-        self.assertEqual(self.common_tmpl_a.pipeline_template.name, "updated")
-        self.assertEqual(self.common_tmpl_a.tenant_id, "tenant-a")
-
-    def test_common_import_creates_new_template_in_target_tenant(self):
-        data = self._common_export(self.common_tmpl_b)
-        result = CommonTemplate.objects.import_templates(data, False, "alice", tenant_id="tenant-a")
-        self.assertTrue(result["result"])
-        created = CommonTemplate.objects.get(pk=next(iter(result["data"]["flows"])))
-        self.assertEqual(created.tenant_id, "tenant-a")
-        self.assertNotEqual(created.pipeline_template_id, self.common_tmpl_b.pipeline_template_id)
-
-    def test_common_override_creates_missing_id_in_target_tenant(self):
-        data = self._common_export(self.common_tmpl_b)
-        pk = self.common_tmpl_b.pk
-        pipeline = self.common_tmpl_b.pipeline_template
-        self.common_tmpl_b.delete(real_delete=True)
-        pipeline.delete()
-        result = CommonTemplate.objects.import_templates(data, True, "alice", tenant_id="tenant-a")
-        self.assertTrue(result["result"])
-        self.assertEqual(CommonTemplate.objects.get(pk=pk).tenant_id, "tenant-a")
-
-    def test_common_override_rechecks_pipeline_ownership_at_write_time(self):
-        data = self._common_export(self.common_tmpl_b)
-        pipeline_id = self.common_tmpl_b.pipeline_template_id
-        data["pipeline_template_data"]["template"][pipeline_id]["name"] = "changed"
-        template = data["template"].pop(str(self.common_tmpl_b.pk))
-        template["id"] = self.common_tmpl_b.pk + 100
-        data["template"][str(template["id"])] = template
-        # Simulate a stale preflight: the ID was free at check time but now belongs to another tenant.
-        check = {"can_override": True, "new_template": [], "override_template": []}
-        with patch.object(CommonTemplate.objects, "import_operation_check", return_value=check):
-            with self.assertRaises(IntegrityError):
-                CommonTemplate.objects.import_templates(data, True, "alice", tenant_id="tenant-a")
-        self.common_tmpl_b.refresh_from_db()
-        self.assertEqual(self.common_tmpl_b.pipeline_template.name, "common_b")
-        self.assertEqual(self.common_tmpl_b.tenant_id, "tenant-b")

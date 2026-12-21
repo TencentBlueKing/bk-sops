@@ -329,13 +329,12 @@ class PipelineTemplateWebWrapper(object):
                 draw_pipeline(tree)
 
     @classmethod
-    def import_templates(cls, template_data, override=False, tid_to_reuse=None, updatable_ids=None):
+    def import_templates(cls, template_data, override=False, tid_to_reuse=None):
         """
         导入模板数据
         @param template_data: 模板数据
         @param override: 是否复用数据中的模板 ID
         @param tid_to_reuse: 能够重用的模板 ID
-        @param updatable_ids: 允许更新的已有流程定义 ID，其他 ID 只允许新建
         @return: 模板导入后模板数据旧 ID -> 新 ID 的映射
         """
         template_data_copy = copy.deepcopy(template_data)
@@ -506,12 +505,9 @@ class PipelineTemplateWebWrapper(object):
             cls._update_or_create_version(template, cls._update_order_from_refs(refs, tid_to_reuse))
 
             # override
-            pipeline_templates = PipelineTemplate.objects
-            if updatable_ids is not None:
-                pipeline_templates = pipeline_templates.filter(template_id__in=updatable_ids)
             for tid, template_dict in list(template.items()):
                 defaults = cls._kwargs_for_template_dict(template_dict, include_str_id=False)
-                pipeline_template, _ = pipeline_templates.update_or_create(template_id=tid, defaults=defaults)
+                pipeline_template, _ = PipelineTemplate.objects.update_or_create(template_id=tid, defaults=defaults)
                 temp_id_old_to_new[template_dict.get("old_id", tid)] = tid
 
                 # create node in template
