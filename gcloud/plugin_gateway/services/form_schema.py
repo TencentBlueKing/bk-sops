@@ -22,10 +22,13 @@ UNIFORM_TYPE_MAP = {
 
 
 def normalize_uniform_type(field_type):
-    return UNIFORM_TYPE_MAP.get(field_type or "string", "string")
+    # 可空类型可以是 ["string", "null"]，兼容字段只展示一种类型。
+    if isinstance(field_type, list):
+        field_type = next((value for value in field_type if value != "null"), None)
+    return UNIFORM_TYPE_MAP.get(field_type, "string") if isinstance(field_type, str) else "string"
 
 
-def convert_component_io(io_format):
+def convert_component_io(io_format, *, include_schema=False):
     fields = []
     for raw_item in io_format or []:
         item = _item_as_dict(raw_item)
@@ -37,11 +40,15 @@ def convert_component_io(io_format):
             schema=schema,
             required=item.get("required"),
         )
+        if include_schema:
+            field["schema"] = _json_safe(schema)
+            if not field["description"]:
+                field["desc"] = field["description"] = _stringify(item.get("description") or item.get("desc"))
         fields.append(field)
     return fields
 
 
-def convert_json_schema_fields(schema, required=None):
+def convert_json_schema_fields(schema, required=None, *, include_schema=False):
     if not isinstance(schema, dict):
         return []
 
@@ -49,15 +56,16 @@ def convert_json_schema_fields(schema, required=None):
     fields = []
     for key, field_schema in (schema.get("properties") or {}).items():
         field_schema = field_schema if isinstance(field_schema, dict) else {}
-        fields.append(
-            _build_uniform_field(
-                key=key,
-                name=field_schema.get("title") or key,
-                field_type=field_schema.get("type"),
-                schema=field_schema,
-                required=key in required_fields,
-            )
+        field = _build_uniform_field(
+            key=key,
+            name=field_schema.get("title") or key,
+            field_type=field_schema.get("type"),
+            schema=field_schema,
+            required=key in required_fields,
         )
+        if include_schema:
+            field["schema"] = _json_safe(field_schema)
+        fields.append(field)
     return fields
 
 
@@ -80,7 +88,7 @@ def build_structured_form_schema(inputs_schema, renderform=None):
 
 def _build_uniform_field(key, name, field_type, schema, required=None):
     normalized_type = normalize_uniform_type(field_type or schema.get("type"))
-    description = _stringify(schema.get("description", ""))
+    description = _stringify(schema.get("description") or schema.get("desc", ""))
     field = {
         "key": _stringify(key),
         "name": _stringify(name),

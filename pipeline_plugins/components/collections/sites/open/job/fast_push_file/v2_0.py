@@ -204,31 +204,6 @@ class JobFastPushFileService(JobScheduleService, GetJobTargetServerMixin):
         data.outputs.final_res = task_count == len(job_result_list)
         return True
 
-    def outputs_format(self):
-        return [
-            self.OutputItem(
-                name=_("总任务数"), key="task_count", type="string", schema=StringItemSchema(description=_("总任务数"))
-            ),
-            self.OutputItem(
-                name=_("分发请求成功数"),
-                key="request_success_count",
-                type="string",
-                schema=StringItemSchema(description=_("分发请求成功数")),
-            ),
-            self.OutputItem(
-                name=_("分发成功数"), key="success_count", type="string", schema=StringItemSchema(description=_("上传成功数"))
-            ),
-            self.OutputItem(
-                name=_("任务id"),
-                key="job_instance_id_list",
-                type="string",
-                schema=StringItemSchema(description=_("任务id")),
-            ),
-            self.OutputItem(
-                name=_("任务url"), key="job_inst_url", type="string", schema=StringItemSchema(description=_("任务url"))
-            ),
-        ]
-
 
 class JobFastPushFileComponent(Component):
     name = _("快速分发文件")

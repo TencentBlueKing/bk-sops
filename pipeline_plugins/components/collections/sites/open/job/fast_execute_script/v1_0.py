@@ -34,7 +34,7 @@ from functools import partial
 from django.utils import translation
 from django.utils.translation import ugettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import BooleanItemSchema, ObjectItemSchema, StringItemSchema
+from pipeline.core.flow.io import BooleanItemSchema, StringItemSchema
 
 from api.utils.request import batch_request
 from gcloud.conf import settings
@@ -42,6 +42,7 @@ from gcloud.constants import JobBizScopeType
 from gcloud.exceptions import ApiRequestError
 from gcloud.utils.handlers import handle_api_error
 from pipeline_plugins.components.collections.sites.open.job import JobService
+from pipeline_plugins.components.collections.sites.open.job.base import JobLogOutputSchema
 from pipeline_plugins.components.collections.sites.open.job.ipv6_base import GetJobTargetServerMixin
 from pipeline_plugins.components.utils import get_job_instance_url, get_node_callback_url
 
@@ -143,14 +144,10 @@ class JobFastExecuteScriptService(JobService, GetJobTargetServerMixin):
                 name=_("JOB全局变量"),
                 key="log_outputs",
                 type="dict",
-                schema=ObjectItemSchema(
+                schema=JobLogOutputSchema(
                     description=_(
                         "输出日志中提取的全局变量，日志中形如 <SOPS_VAR>key:val</SOPS_VAR> 的变量会被提取到 log_outputs['key'] 中，值为 val"
                     ),
-                    property_schemas={
-                        "name": StringItemSchema(description=_("全局变量名称")),
-                        "value": StringItemSchema(description=_("全局变量值")),
-                    },
                 ),
             ),
         ]

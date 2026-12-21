@@ -14,10 +14,37 @@ from gcloud.plugin_gateway.constants import (
 )
 from gcloud.plugin_gateway.services.builtin_catalog import BuiltinCatalogService
 from pipeline_plugins.components.collections.http.v1_0 import HttpComponent
+from pipeline_plugins.components.collections.sites.open.cc.batch_transfer_host_module.v1_1 import (
+    CCBatchTransferHostModule,
+)
 from pipeline_plugins.components.collections.sites.open.job.execute_task.v2_0 import JobExecuteTaskComponent
 from pipeline_plugins.components.collections.sites.open.job.fast_execute_script.v2_0 import (
     JobFastExecuteScriptComponent,
 )
+
+
+class TestBuiltinOutputs(TestCase):
+    def test_host_transfer_uses_runtime_keys_and_array_items(self):
+        schemas = {field.key: field.schema.as_dict() for field in CCBatchTransferHostModule().outputs_format()}
+        self.assertEqual(set(schemas), {"transfer_host_module_success", "transfer_host_module_failed"})
+        row = schemas["transfer_host_module_success"]["items"]
+        self.assertTrue(row["properties"]["cc_transfer_host_ip"]["description"])
+        self.assertEqual(schemas["transfer_host_module_failed"]["items"]["type"], "string")
+
+    def test_job_batch_outputs_follow_version(self):
+        from pipeline_plugins.components.collections.sites.open.job.fast_push_file.v2_0 import (
+            JobFastPushFileService as PushV2,
+        )
+        from pipeline_plugins.components.collections.sites.open.job.fast_push_file.v3_1 import (
+            JobFastPushFileService as PushV31,
+        )
+
+        for service in (PushV2(), PushV31()):
+            schemas = {field.key: field.schema.as_dict() for field in service.outputs_format()}
+            self.assertEqual(schemas["task_count"]["type"], "int")
+            self.assertEqual(schemas["job_instance_id_list"]["items"]["type"], "int")
+            self.assertEqual(schemas["job_inst_url"]["items"]["type"], "string")
+            self.assertEqual("failure_inst_url" in schemas, isinstance(service, PushV31))
 
 
 class TestPluginIdCodec(TestCase):
@@ -119,6 +146,20 @@ class TestBuiltinCatalog(TestCase):
             "codeEditor",
         )
         json.dumps(detail["form_schema"])
+        outputs = {field["key"]: field for field in detail["outputs"]}
+        self.assertEqual(outputs["job_inst_name"]["schema"]["type"], "string")
+        groups = outputs["job_tagged_ip_dict"]["schema"]["properties"]["value"]["properties"]
+        self.assertTrue(groups["SUCCESS"]["properties"]["TAGS"]["properties"]["ALL"]["description"])
+        self.assertIn("desc", groups["OTHER_FAILED"]["properties"])
+        logs = outputs["log_outputs"]
+        self.assertEqual(logs["type"], "json")
+        self.assertEqual(logs["schema"]["type"], "object")
+        self.assertEqual(logs["schema"]["description"], logs["description"])
+        self.assertEqual(logs["schema"]["properties"], {})
+        self.assertEqual(logs["schema"]["additionalProperties"]["type"], "string")
+        self.assertTrue(logs["schema"]["additionalProperties"]["description"])
+        self.assertEqual(detail["output_schema"]["properties"]["log_outputs"], logs["schema"])
+        json.dumps(detail["output_schema"])
 
     @patch("gcloud.plugin_gateway.services.builtin_catalog.ComponentLibrary")
     @override_settings(BK_SOPS_HOST="https://bksops.example.com/")
@@ -146,3 +187,14 @@ class TestBuiltinCatalog(TestCase):
                 },
             },
         )
+
+    @patch("gcloud.plugin_gateway.services.builtin_catalog.ComponentLibrary")
+    @patch.object(FakeService, "outputs_format")
+    def test_builtin_output_without_schema_keeps_description(self, outputs_format, mock_lib):
+        """没有 schema 的旧输出仍保留顶层说明。"""
+        mock_lib.get_component_class.return_value = FakeComponent
+        outputs_format.return_value = [{"name": "ID", "key": "id", "type": "string", "desc": "实例标识"}]
+        detail = BuiltinCatalogService.get_plugin_detail("job_execute_task", "legacy")
+        self.assertEqual(detail["outputs"][0]["description"], "实例标识")
+        self.assertEqual(detail["outputs"][0]["desc"], "实例标识")
+        self.assertEqual(detail["output_schema"]["properties"]["id"], {})

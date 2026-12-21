@@ -61,16 +61,27 @@ class CCBatchUpdateSetService(BasePluginService):
     def outputs_format(self):
         return [
             self.OutputItem(
-                name=_("更新成功的set"),
+                name=_("更新集群成功的配置列表"),
                 key="set_update_success",
-                type="object",
-                schema=ObjectItemSchema(description=_("更新成功的set"), property_schemas={}),
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("更新集群成功的配置列表"),
+                    item_schema=ObjectItemSchema(
+                        description=_("成功处理的原始配置行"),
+                        property_schemas={
+                            "bk_set_name": StringItemSchema(description=_("原集群名称")),
+                            "bk_new_set_name": StringItemSchema(description=_("修改后的集群名称（如有）")),
+                        },
+                    ),
+                ),
             ),
             self.OutputItem(
-                name=_("更新失败的set"),
+                name=_("更新集群失败的错误信息列表"),
                 key="set_update_failed",
-                type="object",
-                schema=ObjectItemSchema(description=_("更新失败的set"), property_schemas={}),
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("更新集群失败的错误信息列表"), item_schema=StringItemSchema(description=_("单条失败原因"))
+                ),
             ),
         ]
 

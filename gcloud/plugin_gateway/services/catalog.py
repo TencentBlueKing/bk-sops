@@ -126,6 +126,7 @@ class PluginGatewayCatalogService:
             detail_schema = BuiltinCatalogService.get_plugin_detail(plugin["plugin_code"], selected_version)
             inputs = detail_schema.get("inputs", [])
             outputs = detail_schema.get("outputs", [])
+            output_schema = detail_schema.get("output_schema", {})
             form_schema = detail_schema.get("form_schema")
             forms = detail_schema.get("forms") or {"input": None, "output": None}
         else:
@@ -134,7 +135,10 @@ class PluginGatewayCatalogService:
                 detail_schema.get("inputs"),
                 required=detail_schema.get("inputs", {}).get("required", []),
             )
-            outputs = convert_json_schema_fields(detail_schema.get("outputs"), required=[])
+            # 保留根级 definitions、$defs 和约束，字段中的本地 $ref 以该文档为根。
+            raw_outputs = detail_schema.get("outputs")
+            output_schema = copy.deepcopy(raw_outputs) if isinstance(raw_outputs, dict) else {}
+            outputs = convert_json_schema_fields(output_schema, required=[], include_schema=True)
             provider_forms = detail_schema.get("forms") if isinstance(detail_schema.get("forms"), dict) else {}
             form_schema = build_structured_form_schema(detail_schema.get("inputs"), provider_forms.get("renderform"))
             forms = build_third_party_forms(plugin["plugin_code"], detail_schema)
@@ -152,6 +156,7 @@ class PluginGatewayCatalogService:
             "methods": ["POST"],
             "inputs": inputs,
             "outputs": outputs,
+            "output_schema": output_schema,
             "forms": forms,
             "polling": {
                 "url": "",
