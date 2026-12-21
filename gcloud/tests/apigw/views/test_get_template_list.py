@@ -13,6 +13,8 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
+from iam import IAM, Resource
+from iam.exceptions import AuthAPIError
 
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, IAMMeta
@@ -222,3 +224,78 @@ class GetTemplateListAPITest(APITest):
             request = call[0][0]
             self.assertEqual(request.action.id, action)
             self.assertEqual([(r.type, r.id) for r in request.resources], [("common_flow", "42"), ("project", "456")])
+
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_common_list_with_empty_iam_policies(self, get_project):
+        # 只替换 IAM 的网络调用，保留 SDK 对批量资源和空策略的实际处理。
+        sdk = IAM("test", "test", "http://localhost", "http://localhost")
+        templates = [
+            MagicMock(
+                spec=CommonTemplate,
+                id=tid,
+                category="test",
+                pipeline_template=MockPipelineTemplate(id=tid),
+                extra_info={"project_scope": ["*"]},
+            )
+            for tid in (41, 42)
+        ]
+        resources = [[Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(t.id), {})] for t in templates]
+        with patch(COMMONTEMPLATE_SELECT_RELATE, return_value=MockQuerySet(filter_result=templates)), patch(
+            "gcloud.iam_auth.utils.get_iam_client", return_value=sdk
+        ), patch(
+            "gcloud.iam_auth.utils.res_factory.resources_list_for_common_flows", return_value=resources
+        ), patch.object(
+            sdk._client, "policy_query", return_value=(True, "", None)
+        ), patch.object(
+            sdk._client, "policy_query_by_actions"
+        ) as query:
+            for policies in ([], None, [{"action": {"id": IAMMeta.COMMON_FLOW_VIEW_ACTION}, "condition": None}]):
+                with self.subTest(policies=policies):
+                    query.return_value = (True, "", policies)
+                    response = self.client.get(
+                        self.url().format(project_id=TEST_BIZ_CC_ID),
+                        {"template_source": "common"},
+                        HTTP_BK_USERNAME="empty_policy_user",
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    data = json.loads(response.content)
+                    self.assertTrue(data["result"])
+                    self.assertEqual([(row["id"], row["auth_actions"]) for row in data["data"]], [(41, []), (42, [])])
+            self.assertEqual(query.call_count, 3)
+
+    def test_common_list_sdk_preserves_grants_and_iam_errors(self):
+        sdk = IAM("test", "test", "http://localhost", "http://localhost")
+        view = IAMMeta.COMMON_FLOW_VIEW_ACTION
+        create = IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION
+        resources = [[Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(tid), {})] for tid in (41, 42)]
+        with patch("gcloud.iam_auth.utils.get_iam_client", return_value=sdk), patch(
+            "gcloud.iam_auth.utils.res_factory.resources_list_for_common_flows", return_value=resources
+        ), patch.object(sdk._client, "policy_query_by_actions") as query, patch.object(
+            sdk._client, "policy_query"
+        ) as pair:
+            query.return_value = (
+                True,
+                "",
+                [
+                    {
+                        "action": {"id": view},
+                        "condition": {
+                            "op": "eq",
+                            "field": "common_flow.id",
+                            "value": "41",
+                        },
+                    }
+                ],
+            )
+            result = get_common_flow_allowed_actions_for_user_and_project("viewer", [view], [41, 42], 456)
+            self.assertEqual(result, {"41": {view: True}, "42": {view: False}})
+            query.return_value = (False, "IAM unavailable", None)
+            with self.assertRaises(AuthAPIError):
+                get_common_flow_allowed_actions_for_user_and_project("viewer", [view], [41, 42], 456)
+            query.return_value = (True, "", [])
+            pair.return_value = (True, "", {"op": "eq", "field": "common_flow.id", "value": "42"})
+            result = get_common_flow_allowed_actions_for_user_and_project("creator", [view, create], [41, 42], 456)
+            self.assertEqual(result, {"41": {view: False}, "42": {view: False, create: True}})
+            pair.return_value = (False, "IAM unavailable", None)
+            with self.assertRaises(AuthAPIError):
+                get_common_flow_allowed_actions_for_user_and_project("viewer", [view, create], [41, 42], 456)

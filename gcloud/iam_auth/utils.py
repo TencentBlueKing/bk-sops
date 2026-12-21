@@ -58,6 +58,14 @@ def get_flow_allowed_actions_for_user(username, actions, flow_id_list):
     )
 
 
+class _CommonFlowResources(list):
+    # bk-iam 1.2.0 正常分支遍历 [Resource]，空策略分支却直接读取这组资源的 id。
+    # 每组只有一个公共流程，兼容两种访问方式并保留 SDK 的批量鉴权和异常处理。
+    @property
+    def id(self):
+        return self[0].id
+
+
 def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list):
     resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list)
 
@@ -68,12 +76,12 @@ def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_l
         username,
         IAMMeta.SYSTEM_ID,
         actions,
-        resources_list,
+        [_CommonFlowResources(group) for group in resources_list],
     )
 
 
 def get_allowed_common_template_ids(
-    username, project_id, common_template_ids, common_flow_action, *, cache_policy=False
+    username, project_id, common_template_ids, common_flow_action, *, for_gateway=False
 ):
     if not project_id:
         return []
@@ -81,7 +89,7 @@ def get_allowed_common_template_ids(
     system = IAMMeta.SYSTEM_ID
 
     # V3 的批量接口只支持同类资源。网关列表复用同一动作的策略，逐对计算公共流程和项目权限。
-    check = getattr(iam, "is_allowed_with_policy_cache", iam.is_allowed) if cache_policy else iam.is_allowed
+    check = getattr(iam, "is_allowed_with_policy_cache", iam.is_allowed) if for_gateway else iam.is_allowed
     allowed_template_ids = []
     for template_id in common_template_ids:
         resource = [
@@ -99,6 +107,9 @@ def get_allowed_common_template_ids(
                 )
             )
         except Exception as e:
+            # 网关要区分 IAM 故障和正常拒绝，Web 列表沿用原有的降级行为。
+            if for_gateway:
+                raise
             logger.exception(f"[iam_is_allowed]: {e}")
             is_allow = False
         if is_allow:
@@ -115,7 +126,7 @@ def get_common_flow_allowed_actions_for_user_and_project(username, actions, comm
     for action in paired_actions:
         if action in actions:
             allowed_ids = get_allowed_common_template_ids(
-                username, project_id, common_flow_id_list, Action(action), cache_policy=True
+                username, project_id, common_flow_id_list, Action(action), for_gateway=True
             )
             for template_id in allowed_ids:
                 result.setdefault(str(template_id), {})[action] = True
