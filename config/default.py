@@ -986,6 +986,16 @@ CELERY_SEND_EVENTS = env.CELERY_SEND_EVENTS
 
 ENABLE_OTEL_TRACE = env.ENABLE_OTEL_TRACE
 
+# 独立于技术诊断 Trace，可指定工时统计专用的 OTLP gRPC 应用。
+TASK_EXECUTION_TRACE_ENABLED = os.getenv("BKAPP_TASK_EXECUTION_TRACE_ENABLED", "0") == "1"
+TASK_TRACE_ENDPOINT = os.getenv("BKAPP_TASK_TRACE_ENDPOINT", "")
+TASK_TRACE_AGENT_APPS = dict(
+    pair.split("=", 1) for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",") if "=" in pair
+)
+TASK_TRACE_AGENT_PLUGINS = set(filter(None, os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",")))
+TASK_TRACE_QUEUE = os.getenv("BKAPP_TASK_TRACE_QUEUE", "")
+
+
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API
 
 # 系统访问地址

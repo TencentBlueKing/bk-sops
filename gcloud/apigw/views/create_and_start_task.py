@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.schemas import APIGW_CREATE_AND_START_TASK_PARAMS
 from gcloud.apigw.validators import CreateTaskValidator
@@ -184,6 +185,8 @@ def create_and_start_task(request, template_id, project_id):
         )
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
+
+    capture(request, task=task)
 
     # create callback url record
     if callback_url:

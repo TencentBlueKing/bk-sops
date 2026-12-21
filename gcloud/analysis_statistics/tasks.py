@@ -21,6 +21,7 @@ from bamboo_engine import api as bamboo_engine_api
 from blueapps.contrib.celery_tools.periodic import periodic_task
 from celery import current_app
 from celery.schedules import crontab
+from django.conf import settings
 from django.core.paginator import Paginator
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
 from pipeline.contrib.statistics.utils import count_pipeline_tree_nodes
@@ -40,7 +41,9 @@ from gcloud.analysis_statistics.models import (
     TemplateStatistics,
     TemplateVariableStatistics,
 )
+from gcloud.analysis_statistics.trace_context import eligible
 from gcloud.common_template.models import CommonTemplate
+from gcloud.constants import ONETIME
 from gcloud.taskflow3.domains.dispatchers.task import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
@@ -168,6 +171,8 @@ def recursive_collect_components_execution(activities, status_tree, task_instanc
 def taskflowinstance_post_save_statistics_task(task_instance_id, created):
     try:
         taskflow_instance = TaskFlowInstance.objects.get(id=task_instance_id)
+        if taskflow_instance.template_source == ONETIME:
+            return True
         # pipeline数据
         pipeline_instance = taskflow_instance.pipeline_instance
         # template数据
@@ -306,9 +311,32 @@ def tasktemplate_post_save_statistics_task(template_id):
     return True
 
 
+@current_app.task(bind=True, max_retries=4)
+def report_execution_trace(self, task_id):
+    from gcloud.analysis_statistics.execution_trace import report
+
+    try:
+        task = TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").get(pk=task_id)
+        report(task)
+    except TaskFlowInstance.DoesNotExist:
+        return
+    except Exception as exc:
+        logger.exception("Task trace export failed for task %s", task_id)
+        raise self.retry(exc=exc, countdown=30 * 2**self.request.retries)
+
+
 @current_app.task
 def pipeline_archive_statistics_task(instance_id):
     taskflow_instance = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
+    # 复用归档入口，导出失败和重试均不重跑原有统计或影响回调。
+    if eligible(taskflow_instance):
+        try:
+            options = {"queue": settings.TASK_TRACE_QUEUE} if settings.TASK_TRACE_QUEUE else {}
+            report_execution_trace.apply_async(args=[taskflow_instance.id], **options)
+        except Exception:
+            logger.exception("Failed to enqueue task trace for %s", instance_id)
+    if taskflow_instance.template_source == ONETIME:
+        return True
     # 更新taskflowinstance统计数据start_time finish_time elapsed_time
     taskflow_statistic = TaskflowStatistics.objects.filter(task_instance_id=taskflow_instance.id).first()
     if taskflow_statistic:

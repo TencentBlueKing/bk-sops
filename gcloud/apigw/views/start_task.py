@@ -19,6 +19,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -67,6 +68,7 @@ def start_task(request, task_id, project_id):
         settings.API_TASK_QUEUE_NAME_V2
     ).resolve_task_queue_and_routing_key()
 
+    capture(request, start_id=task_id)
     prepare_and_start_task.apply_async(
         kwargs=dict(task_id=task_id, project_id=project.id, username=username, tenant_id=tenant_id),
         queue=queue,

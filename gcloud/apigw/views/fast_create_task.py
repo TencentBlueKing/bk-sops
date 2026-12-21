@@ -19,6 +19,7 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.validators import FastCreateTaskValidator
 from gcloud.apigw.views.utils import logger
@@ -109,6 +110,7 @@ def fast_create_task(request, project_id):
         taskflow_kwargs["flow_type"] = "common"
         taskflow_kwargs["current_flow"] = "execute_task"
     task = TaskFlowInstance.objects.create(**taskflow_kwargs)
+    capture(request, task=task)
     bk_audit_add_event_on_commit(
         username=request.user.username,
         action_id=get_task_create_action(ONETIME),
