@@ -34,8 +34,12 @@ from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, Trace
 
 from gcloud.analysis_statistics.execution_nodes import classification_policy, collect_attempts, effective_ms
 from gcloud.analysis_statistics.models import TaskExecutionTrace
-from gcloud.analysis_statistics.trace_context import START_GRACE, eligible, resolve_clocked_context
-from gcloud.constants import TaskCreateMethod
+from gcloud.analysis_statistics.trace_context import (
+    GATEWAY_CREATE_METHODS,
+    START_GRACE,
+    eligible,
+    resolve_clocked_context,
+)
 
 logger = logging.getLogger("celery")
 BATCH_SIZE = 256
@@ -104,6 +108,8 @@ def build_spans(task, context, resource, collected=None):
     parent_id = int(context["parent_id"], 16) if context.get("parent_id") else None
     root_id = stable_id(execution_id)
     scope = InstrumentationScope("gcloud.task_execution")
+    # 仅网关任务的 create_info 是应用编码，不能据此推断 Agent 或实际启动者。
+    gateway_creator = task.create_info if task.create_method in GATEWAY_CREATE_METHODS else None
     attrs = {
         "app_code": settings.APP_CODE,
         "async_task.id": task.id,
@@ -116,11 +122,10 @@ def build_spans(task, context, resource, collected=None):
         "async_task.template_id": task.template_id or None,
         "async_task.create_method": task.create_method,
         "async_task.create_source": context.get("source", task.create_method),
-        "async_task.creator_app": context.get("creator_app", context.get("caller")),
+        "async_task.creator_app": context.get("creator_app", context.get("caller")) or gateway_creator,
         "async_task.starter_app": context.get("starter_app"),
         "async_task.start_source": context.get("start_source"),
-        "caller.app_code": context.get("caller")
-        or (task.create_info if task.create_method in ("api", "mcp") else None),
+        "caller.app_code": context.get("caller") or gateway_creator,
         "agent.info.code": context.get("agent"),
         "agent.session.executor": context.get("executor"),
     }
@@ -254,15 +259,14 @@ def export_task(task, record, progress, collected):
 
 def start_confirmation_deadline(task, record):
     # 成功回写优先于竞争请求的保护标记。预约来源由预约记录确认。
-    if "starter_app" in record.context:
+    if "starter_app" in record.context or record.context.get("start_source") == "web":
         return None
-    if record.starting_until is not None:
-        return record.starting_until
-    if task.create_method in (TaskCreateMethod.API.value, TaskCreateMethod.MCP.value):
-        # 预写和补写都失败时，以真实启动时间为准。重复投递不能延长等待窗口。
-        if task.pipeline_instance.start_time:
-            return task.pipeline_instance.start_time + START_GRACE
-    return None
+    deadline = record.starting_until
+    if task.create_method in GATEWAY_CREATE_METHODS and task.pipeline_instance.start_time:
+        # 排队期间预写的保护可能已经过期。按实际启动时间兜底，重复投递不会延长等待。
+        fallback = task.pipeline_instance.start_time + START_GRACE
+        return max(deadline, fallback) if deadline else fallback
+    return deadline
 
 
 def prepare_export(task, record, lease, policy):

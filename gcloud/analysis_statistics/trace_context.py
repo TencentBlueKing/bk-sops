@@ -26,6 +26,7 @@ from gcloud.constants import ONETIME, TaskCreateMethod
 
 logger = logging.getLogger("celery")
 START_GRACE = timedelta(minutes=2)
+GATEWAY_CREATE_METHODS = (TaskCreateMethod.API.value, TaskCreateMethod.MCP.value)
 
 
 def eligible(task):
@@ -33,8 +34,7 @@ def eligible(task):
         return False
     method = task.create_method
     return method != TaskCreateMethod.PERIODIC.value and (
-        task.template_source == ONETIME
-        or method in {TaskCreateMethod.API.value, TaskCreateMethod.MCP.value, TaskCreateMethod.CLOCKED.value}
+        task.template_source == ONETIME or method in GATEWAY_CREATE_METHODS or method == TaskCreateMethod.CLOCKED.value
     )
 
 
@@ -140,11 +140,13 @@ def record_start(task, starter):
             context.setdefault("source", task.create_method)
             context.setdefault(
                 "creator_app",
-                context.get("caller") or (task.create_info if task.create_method in ("api", "mcp") else None),
+                context.get("caller") or (task.create_info if task.create_method in GATEWAY_CREATE_METHODS else None),
             )
-            context["starter_app"] = starter.get("caller")
+            # Web 只确认启动来源，保留网关创建者和上游链路。实际执行人由实例记录。
             context["start_source"] = starter.get("source")
-            if starter.get("agent") or not context.get("agent"):
+            if context["start_source"] != "web":
+                context["starter_app"] = starter.get("caller")
+            if context["start_source"] != "web" and (starter.get("agent") or not context.get("agent")):
                 context["caller"] = starter.get("caller")
                 if starter.get("agent"):
                     context.update(agent=starter["agent"], executor=starter["executor"])

@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import inspect
 import json
 from contextlib import nullcontext
 from datetime import timedelta
@@ -25,7 +26,7 @@ from celery.contrib.testing.worker import start_worker
 from celery.result import allow_join_result
 from celery.signals import task_postrun, task_prerun
 from django.db import OperationalError, connections
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.sdk.resources import Resource
@@ -1245,6 +1246,162 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertFalse(attrs["async_task.context_complete"])
         self.assertEqual(attrs["async_task.data_completeness"], "unknown")
         self.assertEqual(attrs["execute_time"], 10)
+
+    def web_action(self, action="start", success=True):
+        from gcloud.taskflow3.apis.django import api
+
+        request = RequestFactory().post(
+            f"/taskflow/api/action/{action}/{self.project.pk}/",
+            {"instance_id": self.task.pk},
+            content_type="application/json",
+        )
+        request.user = SimpleNamespace(username="operator")
+        with patch.object(api.env, "TASK_OPERATION_THROTTLE", False), patch.object(
+            api, "bk_audit_add_event_on_commit"
+        ), patch.object(TaskFlowInstance, "task_action", return_value={"result": success}) as dispatch:
+            response = inspect.unwrap(api.task_action)(request, action, self.project.pk)
+        dispatch.assert_called_once_with(action, "operator")
+        self.assertEqual(json.loads(response.content)["result"], success)
+
+    @patch.object(execution_trace, "export_task")
+    def test_gateway_created_web_started_keeps_creator_and_execution(self, send):
+        self.start = timezone.now() - timedelta(seconds=20)
+        self.state("job", 0, 10)
+        self.state("approval", 10, 20)
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+            start_time=self.start, finish_time=timezone.now(), executor="operator"
+        )
+        capture(self.request, task=self.task)
+        # 已投递的竞争启动请求不能遮蔽 Web 端确认的启动结果。
+        start_options(self.request, task_id=self.task.pk)
+        self.web_action()
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        task, record, _, collected = send.call_args.args
+        spans = list(execution_trace.build_spans(task, record.context, Resource({}), collected))
+        for span in spans:
+            self.assertEqual(span.attributes["async_task.start_source"], "web")
+            self.assertEqual(span.attributes["async_task.creator_app"], "ai-test")
+            self.assertEqual(span.attributes["agent.info.code"], "ai-test")
+            self.assertEqual(span.attributes["agent.session.executor"], "user")
+            self.assertNotIn("async_task.starter_app", span.attributes)
+            self.assertEqual(span.context.trace_id, int("a" * 32, 16))
+        self.assertEqual(spans[-1].attributes["async_task.executor"], "operator")
+        self.assertTrue(spans[-1].attributes["async_task.data_complete"])
+        self.assertEqual(spans[-1].attributes["execute_time"], 10)
+
+    @patch.object(execution_trace, "export_task")
+    def test_mcp_created_web_started_without_agent(self, send):
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method="mcp")
+        self.request.app.bk_app_code = "v_mcp_shared"
+        capture(self.request, task=self.task)
+        self.web_action()
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        record = send.call_args.args[1]
+        self.assertEqual(record.context["start_source"], "web")
+        self.assertEqual(record.context["caller"], "v_mcp_shared")
+        self.assertNotIn("agent", record.context)
+        self.assertNotIn("start_unconfirmed", record.context)
+
+    def test_web_non_start_and_losing_start_do_not_replace_gateway(self):
+        capture(self.request, task=self.task)
+        self.assertTrue(self.start_request())
+        original = TaskExecutionTrace.objects.get(task=self.task).context
+        self.web_action("resume")
+        self.web_action(success=False)
+        self.assertEqual(TaskExecutionTrace.objects.get(task=self.task).context, original)
+
+    def test_web_start_trace_write_failure_does_not_fail_start(self):
+        with patch.object(
+            TaskExecutionTrace.objects, "select_for_update", side_effect=OperationalError("busy")
+        ) as lock:
+            self.web_action()
+        lock.assert_called_once()
+        self.assertFalse(TaskExecutionTrace.objects.exists())
+
+    def test_web_start_leaves_non_gateway_and_disabled_tasks_alone(self):
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=False):
+            self.web_action()
+        for method in ("app", "periodic", "clocked"):
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method=method)
+            self.web_action()
+        self.assertFalse(TaskExecutionTrace.objects.exists())
+
+    @patch.object(execution_trace, "export_task")
+    def test_expired_reservation_and_failed_renewal_wait_for_start(self, send):
+        from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+        capture(self.request, task=self.task)
+        self.request.app.bk_app_code = "ai-real"
+        started = timezone.now() - timedelta(seconds=20)
+        with patch.object(timezone, "now", return_value=started - timedelta(seconds=180)):
+            starter = start_options(self.request, task_id=self.task.pk)["headers"]["sops_start_context"]
+        self.task.pipeline_instance.is_started = False
+        with patch.object(TaskExecutionTrace.objects, "filter", side_effect=OperationalError("busy")), patch.object(
+            TaskExecutionTrace.objects, "select_for_update", side_effect=OperationalError("busy")
+        ):
+            mark_starting(self.task, starter)
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+            start_time=started, finish_time=timezone.now()
+        )
+        self.assertLess(TaskExecutionTrace.objects.get(task=self.task).starting_until, started)
+        report_execution_trace(self.task.pk)
+        send.assert_not_called()
+        record_start(self.task, starter)
+        with patch.object(timezone, "now", return_value=started + timedelta(seconds=51)), patch.object(
+            tasks, "_publish_trace", side_effect=report_execution_trace.run
+        ):
+            tasks.sweep_execution_traces()
+        report_execution_trace(self.task.pk, force=True)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1].context["agent"], "ai-real")
+
+    def test_start_deadline_uses_later_fixed_time(self):
+        record = TaskExecutionTrace(task=self.task)
+        for seconds in (-60, 95, 160):
+            record.starting_until = self.start + timedelta(seconds=seconds)
+            self.assertEqual(
+                execution_trace.start_confirmation_deadline(self.task, record),
+                self.start + timedelta(seconds=max(120, seconds)),
+            )
+
+    def test_missing_context_recovers_gateway_creator_only(self):
+        self.state("job", 0, 10)
+        self.task.create_info = "ai-creator"
+        for method in ("api", "mcp"):
+            self.task.create_method = method
+            for span in self.spans():
+                self.assertEqual(span.attributes["async_task.creator_app"], "ai-creator")
+                self.assertEqual(span.attributes["caller.app_code"], "ai-creator")
+                self.assertNotIn("agent.info.code", span.attributes)
+                self.assertNotIn("async_task.starter_app", span.attributes)
+        self.task.create_method = "app"
+        self.assertNotIn("async_task.creator_app", self.spans()[-1].attributes)
+
+    @patch.object(execution_trace, "export_task")
+    def test_web_start_recovers_creator_without_inferring_agent(self, send):
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_info="ai-old")
+        self.state("job", 0, 10)
+        self.state("approval", 10, 20)
+        self.web_action()
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        task, record, _, collected = send.call_args.args
+        spans = list(execution_trace.build_spans(task, record.context, Resource({}), collected))
+        for span in spans:
+            self.assertEqual(span.attributes["async_task.creator_app"], "ai-old")
+            self.assertEqual(span.attributes["caller.app_code"], "ai-old")
+            self.assertEqual(span.attributes["async_task.start_source"], "web")
+            self.assertNotIn("async_task.starter_app", span.attributes)
+            self.assertNotIn("agent.info.code", span.attributes)
+        self.assertTrue(spans[-1].attributes["async_task.data_complete"])
+
+    def test_captured_creator_takes_precedence_over_create_info(self):
+        self.task.create_info = "legacy"
+        ctx = {"creator_app": "creator", "caller": "starter", "starter_app": "starter"}
+        self.assertEqual(self.spans(ctx)[-1].attributes["async_task.creator_app"], "creator")
+        self.assertEqual(self.spans({"caller": "creator"})[-1].attributes["async_task.creator_app"], "creator")
 
     @patch.object(execution_trace, "export_task")
     def test_web_onetime_does_not_require_start_marker(self, send):
