@@ -22,7 +22,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
-from gcloud.analysis_statistics.trace_context import capture
+from gcloud.analysis_statistics.trace_context import capture, start_options
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.schemas import APIGW_CREATE_AND_START_TASK_PARAMS
 from gcloud.apigw.validators import CreateTaskValidator
@@ -216,6 +216,7 @@ def create_and_start_task(request, template_id, project_id):
         ),
         queue=queue,
         routing_key=routing_key,
+        **start_options(request),
     )
     bk_audit_add_event_on_commit(
         username=request.user.username,

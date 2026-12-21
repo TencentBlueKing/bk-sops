@@ -25,6 +25,7 @@ from gcloud.analysis_statistics.models import TaskExecutionTrace
 from gcloud.constants import ONETIME, TaskCreateMethod
 
 logger = logging.getLogger("celery")
+START_GRACE = timedelta(minutes=2)
 
 
 def eligible(task):
@@ -84,7 +85,7 @@ def start_options(request, *, task_id=None):
             # 仅在网关已校验任务、项目和租户后调用。先保护已采集的创建者，防止 Worker
             # 落库失败时短任务抢先把创建者当成启动者。没有记录或队列积压时由 Worker 补写。
             try:
-                until = timezone.now() + timedelta(minutes=2)
+                until = timezone.now() + START_GRACE
                 with transaction.atomic():
                     protected = TaskExecutionTrace.objects.filter(
                         task_id=task_id,
@@ -109,7 +110,7 @@ def mark_starting(task, starter=None):
             return
         if task.pipeline_instance.is_started:
             return
-        until = timezone.now() + timedelta(minutes=2)
+        until = timezone.now() + START_GRACE
         try:
             with transaction.atomic():
                 if TaskExecutionTrace.objects.filter(task=task, reported_at=None).update(starting_until=until):

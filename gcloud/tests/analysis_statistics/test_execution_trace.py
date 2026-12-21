@@ -51,7 +51,7 @@ class TraceFixtures:
     def setUp(self):
         execution_trace.breaker.succeeded()
         self.addCleanup(execution_trace.breaker.succeeded)
-        self.start = timezone.now().replace(microsecond=0)
+        self.start = timezone.now().replace(microsecond=0) - timedelta(days=3)
         self.project = Project.objects.create(name="test", bk_biz_id=2)
         self.request = SimpleNamespace(
             user=SimpleNamespace(username="user", tenant_id=self.project.tenant_id),
@@ -100,6 +100,15 @@ class TraceFixtures:
 
 @override_settings(TASK_EXECUTION_TRACE_ENABLED=True)
 class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
+    def test_real_worker_keeps_winning_starter(self):
+        self.run_start_race()
+
+    def test_real_worker_combined_start_wins_against_reserved_split_start(self):
+        self.run_start_race(combined_caller="ai-winner")
+
+    def test_real_worker_split_start_wins_against_combined_start(self):
+        self.run_start_race(combined_caller="ai-loser")
+
     @patch.dict(
         "os.environ",
         {
@@ -114,10 +123,19 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
     )
     @override_settings(TASK_TRACE_ENDPOINT="http://127.0.0.1:4317")
     @patch.object(execution_trace, "TaskSpanExporter")
-    def test_real_worker_keeps_winning_starter(self, factory):
+    def run_start_race(self, factory, *, combined_caller=None):
         PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
-        self.request.app.bk_app_code = "creator"
+        creator = combined_caller or "creator"
+        self.request.app.bk_app_code = creator
         capture(self.request, task=self.task)
+        # 两条消息都在引擎启动前准备好。分步请求已经预写保护，实际归属取决于消费结果。
+        messages = []
+        for caller, trace_id in (("ai-winner", "1"), ("ai-loser", "2")):
+            self.request.app.bk_app_code = caller
+            self.request.META["HTTP_TRACEPARENT"] = "00-" + trace_id * 32 + "-" + "3" * 16 + "-01"
+            one_click = caller == combined_caller
+            messages.append(start_options(self.request, task_id=None if one_click else self.task.pk))
+        self.assertTrue(any("protected_until" in msg["headers"]["sops_start_context"] for msg in messages))
         queue = "sops_trace_test_" + uuid4().hex
         # SQLite 内存库跨线程可能没有共享表。单线程消费，主线程等待结果时借用测试连接。
         db = connections["default"]
@@ -171,21 +189,17 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
                 with start_worker(
                     app, pool="threads", concurrency=1, perform_ping_check=False, queues=[queue], loglevel="ERROR"
                 ), allow_join_result():
-                    for caller, trace_id in (("ai-winner", "1"), ("ai-loser", "2")):
-                        self.request.app.bk_app_code = caller
-                        self.request.META["HTTP_TRACEPARENT"] = "00-" + trace_id * 32 + "-" + "3" * 16 + "-01"
-                        options = (
-                            start_options(self.request, task_id=self.task.pk)
-                            if caller == "ai-winner"
-                            else start_options(self.request)
-                        )
+                    for options in messages:
                         result = worker_task.apply_async(args=args, queue=queue, **options)
                         results.append(result.get(timeout=10, propagate=False))
                     PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_finished=True)
                     result = export.apply_async(args=[self.task.pk], queue=queue)
                     results.append(result.get(timeout=10, propagate=False))
         self.assertEqual(results, [None, None, None])
+        factory.return_value.send_batch.assert_called_once()
         job, approval, root = factory.return_value.send_batch.call_args.args[0]
+        self.assertTrue(root.attributes["async_task.data_complete"])
+        self.assertEqual(root.attributes["async_task.starter_app"], "ai-winner")
         self.assertEqual(job.parent.span_id, root.context.span_id)
         self.assertEqual(approval.attributes["node.category"], "approval")
         self.assertEqual(root.attributes["execute_time"], 20)
@@ -198,7 +212,7 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
         self.assertIsNone(record.starting_until)
         self.assertEqual(record.context.get("agent"), "ai-winner")
         self.assertEqual(record.context["starter_app"], "ai-winner")
-        self.assertEqual(record.context["creator_app"], "creator")
+        self.assertEqual(record.context["creator_app"], creator)
         self.assertEqual(record.context["trace_id"], "1" * 32)
         self.assertEqual(record.context["parent_id"], "3" * 16)
 
@@ -298,6 +312,37 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(script.parent.span_id, sub.context.span_id)
         self.assertEqual(pause.attributes["node.task_id"], child.id)
         self.assertEqual(pause.attributes["node.subprocess_depth"], 1)
+
+    def test_child_callback_and_invalid_parent_count_one_gap(self):
+        self.task = self.create_task("parent", {"sub": activity("subprocess_plugin")})
+        sub = self.state("sub", 0, 90, "parent")
+        child = self.create_task("child", {"script": activity("job")}, True)
+        TaskFlowRelation.objects.create(root_task_id=self.task.id, parent_task_id=self.task.id, task_id=child.id)
+        TaskCallBackRecord.objects.create(
+            task_id=child.id, url="", extra_info=json.dumps({"node_id": "sub", "node_version": "vsub"})
+        )
+        self.state("script", 10, 20, "child")
+        self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+        State.objects.filter(pk=sub.pk).update(started_time=None)
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                if missing:
+                    sub.delete()
+                root = self.spans()[-1].attributes
+                self.assertEqual(root["async_task.missing_node_count"], 1)
+                self.assertEqual(root["async_task.data_completeness"], "incomplete")
+                self.assertEqual(root["execute_time"], 10)
+
+    def test_distinct_missing_parents_are_not_merged(self):
+        self.task = self.create_task("parent", {key: activity("subprocess_plugin") for key in ("a", "b")})
+        for key in ("a", "b"):
+            child = self.create_task("child" + key, {"job" + key: activity("job")}, True)
+            TaskFlowRelation.objects.create(root_task_id=self.task.id, parent_task_id=self.task.id, task_id=child.id)
+            TaskCallBackRecord.objects.create(
+                task_id=child.id, url="", extra_info=json.dumps({"node_id": key, "node_version": "v" + key})
+            )
+            self.state("job" + key, 0, 10, "child" + key)
+        self.assertEqual(self.spans()[-1].attributes["async_task.missing_node_count"], 2)
 
     def test_revoke(self):
         self.task.pipeline_instance.is_revoked = True
@@ -939,6 +984,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
 
         self.task = self.create_task("large", {str(i): activity("job") for i in range(501)})
         self.state("0", 0, 10, "large")
+        now = timezone.now()
         offset = 0
         windows = []
         original = execution_nodes.batches
@@ -955,7 +1001,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
                 yield ids
 
         with patch.object(execution_nodes, "batches", side_effect=slow_batches), patch.object(
-            timezone, "now", side_effect=lambda: self.start + timedelta(seconds=offset)
+            timezone, "now", side_effect=lambda: now + timedelta(seconds=offset)
         ), patch.object(execution_trace.time, "monotonic", side_effect=lambda: offset), patch.object(
             tasks, "_publish_trace"
         ) as publish:
@@ -1133,6 +1179,92 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(root.context.trace_id, int("1" * 32, 16))
         self.assertEqual(root.parent.span_id, int("2" * 16, 16))
         self.assertTrue(root.attributes["async_task.data_complete"])
+
+    @patch.object(execution_trace, "export_task")
+    def test_all_start_markers_fail_then_beat_uses_confirmed_starter(self, send):
+        from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+        capture(self.request, task=self.task)
+        self.request.app.bk_app_code = "ai-real"
+        self.task.pipeline_instance.is_started = False
+        with patch.object(TaskExecutionTrace.objects, "filter", side_effect=OperationalError("busy")), patch.object(
+            TaskExecutionTrace.objects, "select_for_update", side_effect=OperationalError("busy")
+        ):
+            starter = start_options(self.request, task_id=self.task.pk)["headers"]["sops_start_context"]
+            mark_starting(self.task, starter)
+        self.assertIsNone(TaskExecutionTrace.objects.get(task=self.task).starting_until)
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+            start_time=timezone.now() - timedelta(seconds=1), finish_time=timezone.now()
+        )
+        report_execution_trace(self.task.pk)
+        send.assert_not_called()
+        waiting = TaskExecutionTrace.objects.get(task=self.task)
+        self.assertIsNone(waiting.lease_until)
+        self.assertIsNone(waiting.reported_at)
+        self.assertEqual(waiting.failures, 0)
+        self.assertGreater(waiting.next_attempt_at, timezone.now())
+        record_start(self.task, starter)
+        with patch.object(timezone, "now", return_value=waiting.next_attempt_at + timedelta(seconds=1)), patch.object(
+            tasks, "_publish_trace", side_effect=report_execution_trace.run
+        ):
+            tasks.sweep_execution_traces()
+        report_execution_trace(self.task.pk, force=True)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1].context["agent"], "ai-real")
+        self.assertEqual(send.call_args.args[1].context["creator_app"], "ai-test")
+
+    @patch.object(execution_trace, "export_task")
+    def test_missing_start_marker_times_out_once_for_mcp(self, send):
+        self.start = timezone.now() - timedelta(seconds=20)
+        self.state("job", 0, 10)
+        self.state("approval", 10, 20)
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+            start_time=self.start, finish_time=timezone.now()
+        )
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method="mcp")
+        self.task.refresh_from_db()
+        TaskExecutionTrace.objects.create(
+            task=self.task, context={"source": "mcp", "caller": "creator", "agent": "ai-creator", "executor": "user"}
+        )
+        report_execution_trace(self.task.pk)
+        send.assert_not_called()
+        with patch.object(timezone, "now", return_value=self.start + timedelta(seconds=100)):
+            report_execution_trace(self.task.pk)
+        send.assert_not_called()
+        with patch.object(timezone, "now", return_value=self.start + timedelta(seconds=121)):
+            report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        task, record, _, collected = send.call_args.args
+        spans = list(execution_trace.build_spans(task, record.context, Resource({}), collected))
+        for span in spans:
+            self.assertNotIn("agent.info.code", span.attributes)
+            self.assertNotIn("agent.session.executor", span.attributes)
+            self.assertNotIn("async_task.starter_app", span.attributes)
+        attrs = spans[-1].attributes
+        self.assertEqual(attrs["async_task.creator_app"], "creator")
+        self.assertFalse(attrs["async_task.context_complete"])
+        self.assertEqual(attrs["async_task.data_completeness"], "unknown")
+        self.assertEqual(attrs["execute_time"], 10)
+
+    @patch.object(execution_trace, "export_task")
+    def test_web_onetime_does_not_require_start_marker(self, send):
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method="app")
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+            start_time=timezone.now() - timedelta(seconds=1)
+        )
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        self.assertNotIn("start_unconfirmed", send.call_args.args[1].context)
+
+    @patch.object(execution_trace, "export_task")
+    def test_clocked_gateway_creator_does_not_require_start_marker(self, send):
+        clock = ClockedTask.objects.create(project_id=self.project.id, template_id=1, plan_start_time=self.start)
+        capture(self.request, clocked=clock)
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method="clocked")
+        bind_clocked_task(clock, self.task)
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1].context["agent"], "ai-test")
 
     @patch.object(execution_trace, "export_task")
     def test_gateway_protects_creator_when_worker_cannot_write(self, send):

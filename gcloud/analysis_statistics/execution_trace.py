@@ -34,7 +34,8 @@ from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, Trace
 
 from gcloud.analysis_statistics.execution_nodes import classification_policy, collect_attempts, effective_ms
 from gcloud.analysis_statistics.models import TaskExecutionTrace
-from gcloud.analysis_statistics.trace_context import eligible, resolve_clocked_context
+from gcloud.analysis_statistics.trace_context import START_GRACE, eligible, resolve_clocked_context
+from gcloud.constants import TaskCreateMethod
 
 logger = logging.getLogger("celery")
 BATCH_SIZE = 256
@@ -251,9 +252,17 @@ def export_task(task, record, progress, collected):
         exporter.shutdown()
 
 
-def unconfirmed_start(record):
-    # 竞争请求可能晚于成功请求写入启动标记。已确认的启动者优先。
-    return record.starting_until is not None and "starter_app" not in record.context
+def start_confirmation_deadline(task, record):
+    # 成功回写优先于竞争请求的保护标记。预约来源由预约记录确认。
+    if "starter_app" in record.context:
+        return None
+    if record.starting_until is not None:
+        return record.starting_until
+    if task.create_method in (TaskCreateMethod.API.value, TaskCreateMethod.MCP.value):
+        # 预写和补写都失败时，以真实启动时间为准。重复投递不能延长等待窗口。
+        if task.pipeline_instance.start_time:
+            return task.pipeline_instance.start_time + START_GRACE
+    return None
 
 
 def prepare_export(task, record, lease, policy):
@@ -267,7 +276,8 @@ def prepare_export(task, record, lease, policy):
         now = timezone.now()
         if latest is None or lease <= now:
             raise RuntimeError("Lost task trace lease")
-        if unconfirmed_start(latest) and latest.starting_until > now:
+        deadline = start_confirmation_deadline(task, latest)
+        if deadline and deadline > now:
             # 取得租约期间新出现的启动保护仍然有效。
             latest.lease_until = None
             latest.next_attempt_at = now + timedelta(seconds=15)
@@ -280,7 +290,7 @@ def prepare_export(task, record, lease, policy):
             fields.append("context")
         latest.save(update_fields=fields)
 
-    if unconfirmed_start(latest):
+    if deadline:
         # 超时后仍导出已知工时。仅调整本次导出副本，保留数据库中的原始创建信息。
         latest.context = {**latest.context, "start_unconfirmed": True}
         for key in ("agent", "executor", "start_source"):
@@ -313,7 +323,8 @@ def report(task, *, force=False):
         available = available.filter(failures__lt=MAX_FAILURES).filter(Q(retry_after=None) | Q(retry_after__lte=now))
     else:
         logger.info("Requested manual task trace replay for %s", task.pk)
-    if unconfirmed_start(record) and record.starting_until > now:
+    deadline = start_confirmation_deadline(task, record)
+    if deadline and deadline > now:
         # 启动 Worker 尚未提交最终归属。异常退出时超时释放，避免永久漏报。
         available.update(next_attempt_at=now + timedelta(seconds=15))
         return

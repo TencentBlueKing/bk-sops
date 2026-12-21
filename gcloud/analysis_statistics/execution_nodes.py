@@ -302,16 +302,16 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
             grouped[row["node_id"]].append(row)
     executions = {}
     unknown_nodes = 0
+    empty_root = False
     for pk, definitions_for_task in nodes_by_task.items():
-        gaps_before = len(missing_nodes)
         executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes, checkpoint)
         # 快照包含条件分支，仅凭状态表无法区分未执行与被清理的节点。
         unknown_nodes += len(definitions_for_task.keys() - executions[pk].keys())
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
             if pk != root.pk:
                 missing_children.add(pk)
-            elif len(missing_nodes) == gaps_before:
-                missing_nodes.add((pk, None))
+            else:
+                empty_root = True
 
     # 每个容器只建立一次有序索引。一次执行的同一节点不会同时处于两个循环。
     starts, versions = {}, {}
@@ -343,6 +343,7 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
                     expected_children.add(item.key)
                 parent_id = item.attrs["node.parent_id"]
                 parent = None
+                owner = pk
                 if parent_id:
                     key = (pk, parent_id)
                     candidates = nodes.get(parent_id, ())
@@ -355,9 +356,12 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
                     callback = callbacks.get(pk, {})
                     parent_id = callback.get("node_id")
                     item.attrs["node.parent_id"] = parent_id
-                    key = (relations[pk], parent_id)
+                    # 独立子任务的回调引用父任务节点。缺少回调时只能按子任务记录缺口。
+                    if parent_id:
+                        owner = relations[pk]
+                    key = (owner, parent_id)
                     if key not in versions:
-                        candidates = executions.get(relations[pk], {}).get(parent_id, ())
+                        candidates = executions.get(owner, {}).get(parent_id, ())
                         versions[key] = {p.attrs["node.version"]: p for p in candidates if p.attrs["node.version"]}
                     parent = versions[key].get(callback.get("node_version"))
                     if parent:
@@ -365,10 +369,13 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
                 if parent:
                     item.parent = parent.key
                 elif parent_id or pk in relations:
-                    missing_nodes.add((pk, parent_id))
+                    missing_nodes.add((owner, parent_id))
                 yield item
 
     if completeness is not None:
+        # 子任务回调可能已定位到缺失的父节点，最后再为没有任何线索的空根任务兜底。
+        if empty_root and not any(pk == root.pk for pk, _ in missing_nodes):
+            missing_nodes.add((root.pk, None))
         # 丢失的子任务可能就是缺少匹配的那次调用，取可证实的下限，避免重复计数。
         missing_count = max(len(missing_children), len(expected_children - linked_children))
         quality = "incomplete" if missing_count or missing_nodes else "unknown" if unknown_nodes else "complete"
