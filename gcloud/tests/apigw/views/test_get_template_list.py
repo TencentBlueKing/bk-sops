@@ -14,13 +14,18 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-from gcloud.utils.dates import format_datetime
+from gcloud.common_template.models import CommonTemplate
+from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, IAMMeta
+from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
+from gcloud.utils.dates import format_datetime
 
-from .utils import APITest, TEST_USERNAME
+from .utils import TEST_USERNAME, APITest
 
-
+MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS = (
+    "gcloud.apigw.views.get_template_list.get_common_flow_allowed_actions_for_user_and_project"
+)
 MOCK_GET_FLOW_ALLOWED_ACTIONS = "gcloud.apigw.views.get_template_list.get_flow_allowed_actions_for_user"
 
 
@@ -118,7 +123,7 @@ class GetTemplateListAPITest(APITest):
         PROJECT_GET,
         MagicMock(
             return_value=MockProject(
-                project_id=TEST_PROJECT_ID,
+                project_id=456,
                 name=TEST_PROJECT_NAME,
                 bk_biz_id=TEST_BIZ_CC_ID,
                 from_cmdb=True,
@@ -129,15 +134,23 @@ class GetTemplateListAPITest(APITest):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
         pt2 = MockPipelineTemplate(id=2, name="pt2")
 
-        task_tmpl1 = MockCommonTemplate(id=1, pipeline_template=pt1)
-        task_tmpl2 = MockCommonTemplate(id=2, pipeline_template=pt2)
-
+        task_tmpl1 = MagicMock(
+            spec=CommonTemplate, id=1, category="test", pipeline_template=pt1, extra_info={"project_scope": ["*"]}
+        )
+        task_tmpl2 = MagicMock(
+            spec=CommonTemplate, id=2, category="test", pipeline_template=pt2, extra_info={"project_scope": ["456"]}
+        )
+        excluded = MagicMock(spec=CommonTemplate, id=3, extra_info={"project_scope": [TEST_BIZ_CC_ID]})
+        unscoped = MagicMock(spec=CommonTemplate, id=4, extra_info={})
         task_templates = [task_tmpl1, task_tmpl2]
-
-        with patch(
-            COMMONTEMPLATE_SELECT_RELATE,
-            MagicMock(return_value=MockQuerySet(filter_result=task_templates)),
-        ):
+        queryset = MockQuerySet(filter_result=task_templates + [excluded, unscoped])
+        decisions = {
+            "1": {IAMMeta.COMMON_FLOW_VIEW_ACTION: True, IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: False},
+            "2": {IAMMeta.COMMON_FLOW_VIEW_ACTION: True, IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: False},
+        }
+        with patch(COMMONTEMPLATE_SELECT_RELATE, return_value=queryset), patch(
+            MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS, return_value=decisions
+        ) as get_actions, patch(MOCK_GET_FLOW_ALLOWED_ACTIONS) as get_project_actions:
             assert_data = [
                 {
                     "id": tmpl.id,
@@ -147,11 +160,11 @@ class GetTemplateListAPITest(APITest):
                     "editor": tmpl.pipeline_template.editor,
                     "edit_time": format_datetime(tmpl.pipeline_template.edit_time),
                     "category": tmpl.category,
-                    "project_id": TEST_PROJECT_ID,
+                    "project_id": 456,
                     "project_name": TEST_PROJECT_NAME,
                     "bk_biz_id": TEST_PROJECT_ID,
                     "bk_biz_name": TEST_PROJECT_NAME,
-                    "auth_actions": [],
+                    "auth_actions": [IAMMeta.COMMON_FLOW_VIEW_ACTION],
                     "description": tmpl.pipeline_template.description,
                 }
                 for tmpl in task_templates
@@ -165,7 +178,14 @@ class GetTemplateListAPITest(APITest):
             )
 
             self.assertEqual(response.status_code, 200)
-
+            queryset.filter.assert_called_once_with(is_deleted=False)
+            get_actions.assert_called_once_with(
+                TEST_USERNAME,
+                [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
+                TEST_TASK_ID_LIST,
+                project_id=456,
+            )
+            get_project_actions.assert_not_called()
             data = json.loads(response.content)
 
             self.assertTrue(data["result"], msg=data)
@@ -188,3 +208,17 @@ class GetTemplateListAPITest(APITest):
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(data["data"], assert_data)
+
+    @patch("gcloud.iam_auth.utils.get_iam_client")
+    @patch("gcloud.iam_auth.utils.get_common_flow_allowed_actions_for_user", return_value={})
+    def test_common_create_actions_check_template_and_project_together(self, instance_actions, client):
+        actions = [IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION]
+        check = client.return_value.is_allowed_with_policy_cache
+        check.side_effect = [True, False]
+        result = get_common_flow_allowed_actions_for_user_and_project(TEST_USERNAME, actions, [42], 456)
+        self.assertEqual(result, {"42": {IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: True}})
+        self.assertEqual(check.call_count, 2)
+        for call, action in zip(check.call_args_list, actions):
+            request = call[0][0]
+            self.assertEqual(request.action.id, action)
+            self.assertEqual([(r.type, r.id) for r in request.resources], [("common_flow", "42"), ("project", "456")])

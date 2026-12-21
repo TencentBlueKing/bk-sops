@@ -11,6 +11,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from unittest.mock import patch
+
 import factory
 from django.db.models import signals
 from django_test_toolkit.mixins.account import SuperUserMixin
@@ -20,7 +22,6 @@ from django_test_toolkit.testcases import ToolkitApiTestCase
 from pipeline.models import PipelineTemplate, Snapshot
 
 from gcloud.common_template.models import CommonTemplate
-from unittest.mock import patch
 
 
 class TestCommonTemplateView(
@@ -33,7 +34,9 @@ class TestCommonTemplateView(
     @factory.django.mute_signals(signals.pre_save, signals.post_save)
     def setUp(self):
         super(TestCommonTemplateView, self).setUp()
-        self.test_snapshot = Snapshot.objects.create_snapshot({})
+        self.test_snapshot = Snapshot.objects.create_snapshot(
+            {"activities": {}, "gateways": {}, "start_event": {"id": "start"}, "end_event": {"id": "end"}}
+        )
         self.pipeline_template = PipelineTemplate.objects.create(
             template_id="template_id", creator="creator", snapshot=self.test_snapshot
         )
@@ -43,7 +46,13 @@ class TestCommonTemplateView(
             pipeline_template=self.pipeline_template,
         )
         self.mock_referencer_data = [
-            {"template_type": "project", "id": 2, "name": "test_task_template", "project_id": 100},
+            {
+                "template_type": "project",
+                "id": 2,
+                "name": "test_task_template",
+                "project_id": 100,
+                "project_name": "test_project",
+            },
         ]
 
     def test_filter_project_template(self):

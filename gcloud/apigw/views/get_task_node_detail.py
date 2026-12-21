@@ -71,7 +71,7 @@ def get_task_node_detail(request, task_id, project_id):
         username=request.user.username,
         component_code=component_code,
         subprocess_stack=subprocess_stack,
-        project_id=project_id,
+        project_id=project.id,
         loop=loop,
     )
 

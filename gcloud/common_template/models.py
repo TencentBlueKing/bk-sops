@@ -89,7 +89,7 @@ class CommonTemplateManager(BaseTemplateManager):
         if not isinstance(template, CommonTemplate):
             template = self.get(id=template)
 
-        project_scope = template.extra_info.get("project_scope")
+        project_scope = template.extra_info.get("project_scope") or []
         if not ("*" in project_scope or project_id in project_scope):
             return {"result": False, "message": f"项目{project_id}不在公共流程{template.id}的使用范围内"}
         return {"result": True}
