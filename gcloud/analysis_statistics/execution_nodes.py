@@ -164,10 +164,33 @@ def execution_rows(tasks, nodes):
                 ).iterator()
 
 
+def has_attempt_gap(rows, engine_ver):
+    """已有执行证据时核对轮次和重试次数，不推断未走到的分支。"""
+    current = next((row for row in rows if "status" in row), None)
+    if not current:
+        # 仅剩历史记录时，最后一次执行的结果和耗时均无法还原。
+        return True
+    if len(rows) == 1:
+        return current["loop"] > 1 or current["retry"] > 0
+
+    loops = {row["loop"] for row in rows}
+    if len(loops) != current["loop"] or min(loops) != 1 or max(loops) != current["loop"]:
+        return True
+    if engine_ver == EngineConfig.ENGINE_VER_V1:
+        # V1 历史无 retry 列，当前状态的重试数跨轮累计。跳过标记不代表额外重试。
+        return sum(not row["skip"] for row in rows) < len(loops) + current["retry"]
+
+    # V2 每轮从 0 开始重试。按轮校验，避免其它轮次的记录掩盖中间缺口。
+    attempts = {(row["loop"], row["retry"]) for row in rows}
+    return any(retry > 0 and (loop, retry - 1) not in attempts for loop, retry in attempts)
+
+
 def task_attempts(task, nodes, grouped, gaps):
     attempts = defaultdict(list)
     for node_id in nodes:
         rows = grouped.pop(node_id, [])
+        if rows and has_attempt_gap(rows, task.engine_ver):
+            gaps.add((task.pk, node_id))
         rows.sort(key=lambda row: (row["started_time"], "status" in row, row.get("id", 0)))
         for i, row in enumerate(rows):
             start = row["started_time"]

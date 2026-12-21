@@ -23,6 +23,7 @@ from itertools import islice
 import grpc
 from blueapps.settings import blueapps_settings
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
@@ -141,11 +142,13 @@ def build_spans(task, context, resource):
 
     completeness = {}
     attempts = list(collect_attempts(task, completeness, policy))
-    if task.create_method == "clocked":
-        known = context.get("planned_ms") is not None and context.get("source") not in (None, "unknown")
-        completeness["async_task.context_complete"] = known
-        if not known and completeness["async_task.data_complete"]:
-            completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
+    if context.get("start_unconfirmed"):
+        completeness["async_task.context_complete"] = False
+    elif task.create_method == "clocked":
+        known_source = context.get("source") not in (None, "unknown")
+        completeness["async_task.context_complete"] = known_source and context.get("planned_ms") is not None
+    if not completeness.get("async_task.context_complete", True) and completeness["async_task.data_complete"]:
+        completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
     for attempt in attempts:
         state = attempt.attrs["node.status"]
         yield span(
@@ -244,6 +247,35 @@ def export_task(task, record, progress):
         exporter.shutdown()
 
 
+def unconfirmed_start(record):
+    # 竞争请求可能晚于成功请求写入启动标记。已确认的启动者优先。
+    return record.starting_until is not None and "starter_app" not in record.context
+
+
+def prepare_export(task, record, lease):
+    # 配置查询不占用归属行锁。与 record_start 使用同一行锁，基于最新上下文保存分类。
+    policy = record.context.get("classification") or classification_policy()
+    with transaction.atomic():
+        latest = TaskExecutionTrace.objects.select_for_update().get(pk=record.pk, lease_until=lease, reported_at=None)
+        now = timezone.now()
+        if unconfirmed_start(latest) and latest.starting_until > now:
+            # 取得租约期间新出现的启动保护仍然有效。
+            latest.lease_until = None
+            latest.next_attempt_at = now + timedelta(seconds=15)
+            latest.save(update_fields=["lease_until", "next_attempt_at"])
+            return None
+        if "classification" not in latest.context:
+            latest.context = {**resolve_clocked_context(task, latest.context), "classification": policy}
+            latest.save(update_fields=["context"])
+
+    if unconfirmed_start(latest):
+        # 超时后仍导出已知工时。仅调整本次导出副本，保留数据库中的原始创建信息。
+        latest.context = {**latest.context, "start_unconfirmed": True}
+        for key in ("agent", "executor", "start_source"):
+            latest.context.pop(key, None)
+    return latest
+
+
 def report(task, *, force=False):
     if not eligible(task):
         return
@@ -269,7 +301,7 @@ def report(task, *, force=False):
         available = available.filter(failures__lt=MAX_FAILURES).filter(Q(retry_after=None) | Q(retry_after__lte=now))
     else:
         logger.info("Requested manual task trace replay for %s", task.pk)
-    if record.starting_until and record.starting_until > now:
+    if unconfirmed_start(record) and record.starting_until > now:
         # 启动 Worker 尚未提交最终归属。异常退出时超时释放，避免永久漏报。
         available.update(next_attempt_at=now + timedelta(seconds=15))
         return
@@ -299,12 +331,10 @@ def report(task, *, force=False):
     try:
         if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
             raise RuntimeError("Task terminal state is not visible")
-        if "classification" not in record.context:
-            # 首批发送前冻结分类规则和预约归属，续报不得用新配置重算已确认节点的工时。
-            context = resolve_clocked_context(task, record.context)
-            record.context = {**context, "classification": classification_policy()}
-            if not pending.filter(lease_until=lease).update(context=record.context):
-                raise RuntimeError("Lost task trace lease")
+        prepared = prepare_export(task, record, lease)
+        if prepared is None:
+            return
+        record = prepared
         export_task(task, record, progress)
     except Exception as exc:
         if isinstance(exc, CollectorUnavailable) and not breaker.is_open():

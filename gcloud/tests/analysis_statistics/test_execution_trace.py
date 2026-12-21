@@ -456,6 +456,91 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(root.attributes["async_task.unknown_node_count"], 1)
         self.assertEqual(root.attributes["execute_time"], 10)
 
+    def add_history(self, start, end, loop=1, retry=0):
+        return ExecutionHistory.objects.create(
+            node_id="job",
+            version=f"old-{loop}-{retry}",
+            loop=loop,
+            retry=retry,
+            started_time=self.start + timedelta(seconds=start),
+            archived_time=self.start + timedelta(seconds=end),
+            inputs="",
+            outputs="",
+        )
+
+    def test_retry_history_gap_preserves_only_known_time(self):
+        self.state("approval", 21, 30)
+        self.state("job", 11, 21, retry=1)
+        old = self.add_history(0, 8)
+        full = self.spans()[-1].attributes
+        self.assertEqual(full["execute_time"], 18)
+        self.assertTrue(full["async_task.data_complete"])
+        old.delete()
+        with self.assertNumQueries(4):
+            root = self.spans()[-1].attributes
+        self.assertEqual(root["execute_time"], 10)
+        self.assertEqual(root["async_task.missing_node_count"], 1)
+        self.assertEqual(root["async_task.data_completeness"], "incomplete")
+        self.assertFalse(root["async_task.data_complete"])
+
+    def test_history_without_current_state_is_incomplete(self):
+        self.state("approval", 21, 30)
+        self.add_history(0, 8)
+        job, _, root = self.spans()
+        self.assertEqual(job.attributes["node.status"], "UNKNOWN")
+        self.assertEqual(root.attributes["execute_time"], 8)
+        self.assertFalse(root.attributes["async_task.data_complete"])
+        self.assertEqual(root.attributes["async_task.missing_node_count"], 1)
+
+    def test_missing_retry_in_previous_loop_and_missing_loop(self):
+        self.state("approval", 21, 30)
+        self.add_history(0, 2)
+        middle = self.add_history(3, 5, retry=1)
+        self.add_history(6, 8, retry=2)
+        second = self.add_history(9, 11, loop=2)
+        self.state("job", 12, 21, loop=3)
+        self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+        middle.delete()
+        self.assertFalse(self.spans()[-1].attributes["async_task.data_complete"])
+        self.add_history(3, 5, retry=1)
+        second.delete()
+        self.assertFalse(self.spans()[-1].attributes["async_task.data_complete"])
+
+    def test_v1_retry_count_accumulates_across_loops(self):
+        from pipeline.engine.models import History, Status
+
+        self.task = self.create_task("legacy", {"job": activity("job")})
+        self.task.engine_ver = 1
+        Status.objects.create(
+            id="job",
+            state="FINISHED",
+            loop=2,
+            retry=1,
+            started_time=self.start + timedelta(seconds=8),
+            archived_time=self.start + timedelta(seconds=12),
+        )
+        for i in (0, 4):
+            History.objects.create(
+                identifier="job",
+                loop=1,
+                started_time=self.start + timedelta(seconds=i),
+                archived_time=self.start + timedelta(seconds=i + 3),
+            )
+        self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+        History.objects.filter(identifier="job", started_time=self.start).delete()
+        self.assertFalse(self.spans()[-1].attributes["async_task.data_complete"])
+
+    def test_skipped_attempt_does_not_replace_missing_retry(self):
+        self.state("approval", 21, 30)
+        self.state("job", 11, 21, retry=1, skip=True)
+        first = self.add_history(0, 8)
+        self.add_history(11, 16, retry=1)
+        full = self.spans()[-1].attributes
+        self.assertTrue(full["async_task.data_complete"])
+        self.assertEqual(full["execute_time"], 13)
+        first.delete()
+        self.assertFalse(self.spans()[-1].attributes["async_task.data_complete"])
+
     def test_missing_child_relation_and_skipped_call(self):
         self.task = self.create_task("parent", {"sub": activity("subprocess_plugin")})
         state = self.state("sub", 0, 100, "parent")
@@ -869,8 +954,116 @@ class TaskTraceTest(TraceFixtures, TestCase):
         send.assert_called_once()
         self.assertEqual(send.call_args.args[1].context["agent"], "ai-test")
 
+    @override_settings(TASK_TRACE_ENDPOINT="http://127.0.0.1:4317")
+    @patch.dict("os.environ", {"BKAPP_TASK_TRACE_TOKEN": "dummy", "BKAPP_TASK_TRACE_DATA_ID": "1"})
+    @patch.object(execution_trace, "TaskSpanExporter")
+    def test_late_starter_commits_while_export_loads_policy(self, factory):
+        from gcloud.analysis_statistics.trace_context import record_start
+
+        self.state("job", 0, 10)
+        self.state("approval", 10, 20)
+        self.request.app.bk_app_code = "creator"
+        capture(self.request, task=self.task)
+        TaskExecutionTrace.objects.filter(task=self.task).update(starting_until=timezone.now() - timedelta(seconds=1))
+        self.request.app.bk_app_code = "ai-winner"
+        self.request.META["HTTP_TRACEPARENT"] = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+        starter = start_options(self.request)["headers"]["sops_start_context"]
+        policy = execution_trace.classification_policy()
+
+        def confirm_before_freeze():
+            # 确定性模拟导出读到旧上下文后，启动 Worker 提交成功归属。
+            record_start(self.task, starter)
+            return policy
+
+        with patch.object(execution_trace, "classification_policy", side_effect=confirm_before_freeze):
+            report_execution_trace(self.task.pk)
+        record = TaskExecutionTrace.objects.get(task=self.task)
+        self.assertEqual(record.context.get("agent"), "ai-winner")
+        self.assertEqual(record.context["creator_app"], "creator")
+        self.assertEqual(record.context["classification"], policy)
+        self.assertIsNone(record.starting_until)
+        self.assertIsNotNone(record.reported_at)
+        job, _, root = factory.return_value.send_batch.call_args.args[0]
+        self.assertEqual(job.attributes["agent.info.code"], "ai-winner")
+        self.assertEqual(root.attributes["async_task.starter_app"], "ai-winner")
+        self.assertEqual(root.context.trace_id, int("1" * 32, 16))
+        self.assertEqual(root.parent.span_id, int("2" * 16, 16))
+        self.assertTrue(root.attributes["async_task.data_complete"])
+
     @patch.object(execution_trace, "export_task")
-    def test_abandoned_start_does_not_block_export(self, send):
-        TaskExecutionTrace.objects.create(task=self.task, starting_until=timezone.now() - timedelta(seconds=1))
+    def test_start_protection_appears_after_lease_acquired(self, send):
+        from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+        self.task.pipeline_instance.is_started = False
+        policy = execution_trace.classification_policy()
+
+        def start_before_freeze():
+            mark_starting(self.task)
+            return policy
+
+        with patch.object(execution_trace, "classification_policy", side_effect=start_before_freeze):
+            report_execution_trace(self.task.pk)
+        send.assert_not_called()
+        row = TaskExecutionTrace.objects.get(task=self.task)
+        self.assertIsNone(row.lease_until)
+        self.assertGreater(row.next_attempt_at, timezone.now())
+        self.assertEqual(row.failures, 0)
+        record_start(self.task, start_options(self.request)["headers"]["sops_start_context"])
         report_execution_trace(self.task.pk)
         send.assert_called_once()
+        self.assertEqual(send.call_args.args[1].context["agent"], "ai-test")
+
+    @patch.object(execution_trace, "export_task")
+    def test_late_confirmation_before_retry_preserves_frozen_policy(self, send):
+        from gcloud.analysis_statistics.trace_context import record_start
+
+        capture(self.request, task=self.task)
+        TaskExecutionTrace.objects.filter(task=self.task).update(starting_until=timezone.now() - timedelta(seconds=1))
+        send.side_effect = execution_trace.CollectorUnavailable("retry")
+        with self.assertRaises(execution_trace.CollectorUnavailable):
+            report_execution_trace(self.task.pk)
+        first = send.call_args.args[1].context
+        self.assertTrue(first["start_unconfirmed"])
+        saved = TaskExecutionTrace.objects.get(task=self.task).context
+        self.assertEqual(saved["agent"], "ai-test")
+        self.assertNotIn("start_unconfirmed", saved)
+        self.request.app.bk_app_code = "ai-winner"
+        record_start(self.task, start_options(self.request)["headers"]["sops_start_context"])
+        self.retry_due()
+        send.side_effect = None
+        with patch.object(execution_trace, "classification_policy", side_effect=AssertionError):
+            report_execution_trace(self.task.pk)
+        confirmed = send.call_args.args[1].context
+        self.assertNotIn("start_unconfirmed", confirmed)
+        self.assertEqual(confirmed["agent"], "ai-winner")
+        self.assertEqual(confirmed["classification"], first["classification"])
+
+    @patch.object(execution_trace, "export_task")
+    def test_losing_request_cannot_hide_confirmed_starter(self, send):
+        from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+        self.task.pipeline_instance.is_started = False
+        mark_starting(self.task)
+        record_start(self.task, start_options(self.request)["headers"]["sops_start_context"])
+        # 竞争请求读到的是启动前的任务，可能在成功归属写入之后才打上启动标记。
+        mark_starting(self.task)
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1].context["agent"], "ai-test")
+
+    @patch.object(execution_trace, "export_task")
+    def test_abandoned_start_does_not_block_export(self, send):
+        self.state("job", 0, 10)
+        self.state("approval", 10, 20)
+        capture(self.request, task=self.task)
+        TaskExecutionTrace.objects.filter(task=self.task).update(starting_until=timezone.now() - timedelta(seconds=1))
+        report_execution_trace(self.task.pk)
+        send.assert_called_once()
+        node, _, root = self.spans(send.call_args.args[1].context)
+        self.assertEqual(root.attributes["async_task.creator_app"], "ai-test")
+        self.assertNotIn("agent.info.code", node.attributes)
+        self.assertNotIn("agent.info.code", root.attributes)
+        self.assertFalse(root.attributes["async_task.context_complete"])
+        self.assertFalse(root.attributes["async_task.data_complete"])
+        self.assertEqual(root.attributes["async_task.data_completeness"], "unknown")
+        self.assertEqual(root.attributes["execute_time"], 10)
