@@ -24,7 +24,7 @@ from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_CHOICES, TENANT_MODE_
 from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.exceptions import FlowExportError
 from gcloud.template_base.models import BaseTemplate, BaseTemplateManager
-from gcloud.template_base.utils import fill_default_version_to_service_activities
+from gcloud.template_base.utils import fill_default_version_to_service_activities, filter_shared_notifications
 
 logger = logging.getLogger("root")
 
@@ -183,7 +183,7 @@ class CommonTemplateManager(BaseTemplateManager):
         return data
 
     def export_templates(self, template_id_list, **kwargs):
-        tenant_id = kwargs.get("tenant_id", get_current_tenant_id())
+        tenant_id = kwargs.setdefault("tenant_id", get_current_tenant_id())
         visible = self.visible_to(tenant_id)
         qs = visible
         if not kwargs.get("is_full"):
@@ -219,6 +219,8 @@ class CommonTemplateManager(BaseTemplateManager):
         resolved_tenant_id = tenant_id if tenant_id is not None else get_current_tenant_id()
 
         def defaults_getter(template_dict):
+            # 兼容升级前已经导出的 DAT 文件。
+            template_dict = filter_shared_notifications(template_dict, resolved_tenant_id)
             return {
                 "category": template_dict["category"],
                 "notify_type": template_dict["notify_type"],
@@ -275,12 +277,12 @@ class CommonTemplate(BaseTemplate):
     def bind_business(self, pipeline_tree, project, *, supplied=()):
         """仅为全租户流程绑定执行项目，不改变私有流程原有的业务配置。"""
         if self.tenant_mode == TENANT_MODE_GLOBAL:
-            from gcloud.template_base.utils import replace_biz_id_value
+            from gcloud.template_base.utils import bind_shared_business
 
             # 历史版本、已保存的子流程也要检查，不静默切换执行身份。
             if _has_executor_proxy(pipeline_tree):
                 raise PipelineException(_("全租户流程不能使用节点执行代理人，请移除代理人后重试"))
-            replace_biz_id_value(pipeline_tree, project.bk_biz_id, supplied=supplied)
+            bind_shared_business(pipeline_tree, project.bk_biz_id, supplied=supplied)
 
     class Meta(BaseTemplate.Meta):
         verbose_name = _("公共流程模板 CommonTemplate")

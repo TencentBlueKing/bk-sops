@@ -44,7 +44,7 @@ def get_common_template_list(request):
         .filter(is_deleted=False)
     )
     templates_data, common_templates_id_list = format_template_list_data(
-        templates, return_id_list=True, tz=request.tz, include_notify=include_notify
+        templates, return_id_list=True, tz=request.tz, include_notify=include_notify, tenant_id=request.user.tenant_id
     )
     # 注入用户有权限的actions
     common_templates_allowed_actions = get_common_flow_allowed_actions_for_user(

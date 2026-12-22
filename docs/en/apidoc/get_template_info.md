@@ -6,6 +6,8 @@ The common template must also be visible to your tenant and available to the tar
 
 Viewing a common template requires permission to view both the template and the current project.
 
+When a tenant reads another tenant's shared template, notification recipients include only business roles. Fixed groups and named recipients are omitted.
+
 ### Request Parameters
 
 #### Interface Parameters

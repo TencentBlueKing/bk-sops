@@ -24,7 +24,8 @@ from pipeline.core.constants import PE
 
 from gcloud import err_code
 from gcloud.conf import settings
-from gcloud.constants import COMMON, PROJECT
+from gcloud.constants import COMMON, PROJECT, SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
+from gcloud.core import roles
 
 logger = logging.getLogger("root")
 
@@ -153,6 +154,38 @@ def inject_original_template_info(pipeline_tree: dict):
             act["original_template_version"] = template.version
 
 
+def _shared_receivers(raw):
+    """跨租户只保留能在目标业务重新解析的角色，过滤原项目人员组、指定接收人和固定群。"""
+    try:
+        receivers = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        receivers = {}
+    groups = receivers.get("receiver_group") if isinstance(receivers, dict) else None
+    if not isinstance(groups, list):
+        groups = []
+    return {
+        "receiver_group": [group for group in groups if isinstance(group, str) and group in roles.CC_V2_ROLE_MAP],
+        "more_receiver": "",
+        "extra_info": {},
+    }
+
+
+def filter_shared_notifications(data, tenant_id):
+    """处理序列化副本，保留 Web 和导入导出文件原有的字段类型。"""
+    if data.get("tenant_mode") != TENANT_MODE_GLOBAL or tenant_id == SYSTEM_TENANT_ID:
+        return data
+    raw = data.get("notify_receivers")
+    safe = _shared_receivers(raw)
+    return dict(data, notify_receivers=json.dumps(safe) if isinstance(raw, str) else safe, ai_notify_group={})
+
+
+def task_notify_receivers(template, tenant_id):
+    raw = template.notify_receivers
+    if getattr(template, "tenant_mode", None) == TENANT_MODE_GLOBAL and tenant_id != SYSTEM_TENANT_ID:
+        return _shared_receivers(raw)
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
 def is_business_constant(constant):
     return (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id"))
 
@@ -162,30 +195,48 @@ def is_variable_reference(constant):
     return constant.get("hook") or (isinstance(value, str) and value.startswith("${"))
 
 
-def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int, *, supplied=None):
+def can_set_template_input(template, constant):
+    """共享流程的隐藏业务字段只能由服务端绑定，不能先被外部传值覆盖。"""
+    return (
+        getattr(template, "tenant_mode", None) != TENANT_MODE_GLOBAL
+        or constant.get("show_type") == "show"
+        or not is_business_constant(constant)
+    )
+
+
+def bind_shared_business(pipeline_tree: dict, bk_biz_id: int, *, supplied=()):
+    """执行时只绑定固定业务 ID，保留模板定义的引用和显式填写的可见参数。"""
     for act in pipeline_tree.get("activities", {}).values():
         if act.get("type") == "SubProcess" and isinstance(act.get("pipeline"), dict):
-            replace_biz_id_value(act["pipeline"], bk_biz_id, supplied=() if supplied is not None else None)
+            bind_shared_business(act["pipeline"], bk_biz_id)
         if act.get("type") != "ServiceActivity":
             continue
         data = act["component"]["data"]
         for key in ("biz_cc_id", "bk_biz_id"):
             field = data.get(key)
-            if isinstance(field, dict) and not field.get("hook"):
+            if isinstance(field, dict) and not is_variable_reference(field):
                 field["value"] = bk_biz_id
     for key, constant in pipeline_tree.get("constants", {}).items():
-        if not is_business_constant(constant):
+        if not is_business_constant(constant) or is_variable_reference(constant):
             continue
-        if supplied is not None:
-            # 共享流程保留变量引用和用户显式填写的可见参数，隐藏参数不能通过 API 改写。
-            if key in supplied:
-                if constant.get("show_type") == "show":
-                    continue
-            elif is_variable_reference(constant):
-                continue
-        elif not constant.get("value"):
+        if constant.get("show_type") == "show" and key in supplied:
             continue
         constant["value"] = bk_biz_id
+
+
+def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int):
+    service_acts = [act for act in pipeline_tree["activities"].values() if act["type"] == "ServiceActivity"]
+    for act in service_acts:
+        act_info = act["component"]["data"]
+        bk_biz_id_field = act_info.get("biz_cc_id") or act_info.get("bk_biz_id")
+        if bk_biz_id_field and (not bk_biz_id_field["hook"]):
+            bk_biz_id_field["value"] = bk_biz_id
+
+        for constant in pipeline_tree["constants"].values():
+            if (
+                constant["source_tag"].endswith(".biz_cc_id") or constant["source_tag"].endswith(".bk_biz_id")
+            ) and constant["value"]:
+                constant["value"] = bk_biz_id
 
 
 def fill_default_version_to_service_activities(pipeline_tree):

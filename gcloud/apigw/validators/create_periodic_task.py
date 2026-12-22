@@ -11,7 +11,20 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.utils.validate import ObjectJsonBodyValidator
+
+
+def periodic_template_source(params):
+    """鉴权和落库共用同一来源，兼容旧版 business 别名。"""
+    source = params.get("template_source", PROJECT)
+    if isinstance(source, str):
+        source = source.strip()
+        if source in NON_COMMON_TEMPLATE_TYPES:
+            return PROJECT
+        if source == COMMON:
+            return COMMON
+    raise ValueError("template_source must be project, business or common")
 
 
 class CreatePriodicTaskValidator(ObjectJsonBodyValidator):
@@ -22,4 +35,8 @@ class CreatePriodicTaskValidator(ObjectJsonBodyValidator):
         if not valid:
             return valid, err
 
+        try:
+            periodic_template_source(self.data)
+        except ValueError as exc:
+            return False, str(exc)
         return True, ""

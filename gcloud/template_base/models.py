@@ -28,7 +28,7 @@ from gcloud.core.utils import convert_readable_username
 from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
-from gcloud.template_base.utils import fetch_templates_info, replace_template_id
+from gcloud.template_base.utils import fetch_templates_info, filter_shared_notifications, replace_template_id
 from gcloud.utils import managermixins
 from pipeline_web.core.abstract import NodeAttr
 from pipeline_web.core.models import NodeInTemplate
@@ -109,7 +109,8 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             template[sub_temp["id"]] = sub_temp
 
         result = {
-            "template": template,
+            # 项目流程也可能携带全租户公共子流程。无租户上下文时不导出固定通知配置。
+            "template": {pk: filter_shared_notifications(row, kwargs.get("tenant_id")) for pk, row in template.items()},
             "pipeline_template_data": pipeline_temp_data,
             "exporter_version": TEMPLATE_EXPORTER_VERSION,
             "template_source": template_source_type,

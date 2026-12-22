@@ -4,6 +4,8 @@ Query common flow template details
 
 You can query private templates in your tenant and shared templates across tenants. View permission is required.
 
+When a tenant reads another tenant's shared template, notification recipients include only business roles. Fixed groups and named recipients are omitted.
+
 ### Request Parameters
 
 #### Interface Parameters

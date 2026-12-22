@@ -4,6 +4,8 @@
 
 公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
 
+模板来源去除首尾空格后只接受 project、business 和 common。前两者统一保存为 project。隐藏业务变量的引用保持不变。
+
 ### 请求参数
 
 #### 接口参数
@@ -11,7 +13,7 @@
 | 字段          |  类型       | 必选   |  描述             |
 |---------------|------------|--------|------------------|
 |   template_id    |   string     |   是   |  用于创建任务的模板ID |
-| template_source | string   | 否     | 流程模板来源，business:默认值，业务流程，common：公共流程 |
+| template_source | string   | 否     | 模板来源。默认 project（项目流程），兼容 business，公共流程填 common。 |
 |   bk_biz_id    |   string     |   是   |  任务所属业务ID |
 |   name    |   string     |   是   |  要创建的周期任务名称 |
 |   cron    |   dict     |   是   |  要创建的周期任务调度策略 |
@@ -216,7 +218,7 @@
         "enabled": false,
         "id": 11,
         "template_id": 2,
-        "template_source": "business"
+        "template_source": "project"
     },
     "result": true,
     "trace_id": "xxx"
@@ -244,7 +246,7 @@
 |  enabled      |    bool    |    是否激活   |
 |  id      |    int    |    周期任务 ID   |
 |  template_id      |    string    |    用于创建该任务的模板 ID   |
-| template_source | string    | 流程模板来源，business:默认值，业务流程，common：公共流程 |
+| template_source | string    | 模板来源，project 为项目流程，common 为公共流程。 |
 |  form      |    dict    |    该周期任务的参数表单对象   |
 |  pipeline_tree      |    dict    |    该周期任务的实例树   |
 

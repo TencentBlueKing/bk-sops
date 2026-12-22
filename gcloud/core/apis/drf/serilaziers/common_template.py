@@ -27,6 +27,7 @@ from gcloud.constants import (
 )
 from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
+from gcloud.template_base.utils import filter_shared_notifications
 
 
 class CommonTemplateListSerializer(BaseTemplateSerializer):
@@ -49,6 +50,10 @@ class CommonTemplateListSerializer(BaseTemplateSerializer):
     class Meta:
         model = CommonTemplate
         exclude = ["extra_info"]
+
+    def to_representation(self, instance):
+        user = getattr(self.context.get("request"), "user", None)
+        return filter_shared_notifications(super().to_representation(instance), getattr(user, "tenant_id", None))
 
     def get_project_scope(self, obj):
         return obj.extra_info.get("project_scope")

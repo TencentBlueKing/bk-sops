@@ -34,6 +34,7 @@ from gcloud.template_base.utils import (
     inject_template_node_id,
     is_business_constant,
     is_variable_reference,
+    task_notify_receivers,
 )
 from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
 from pipeline_plugins.components.collections.subprocess_plugin.converter import PipelineTreeSubprocessConverter
@@ -295,7 +296,10 @@ class PeriodicTask(models.Model):
             self.set_enabled(True)
 
     def modify_constants(self, constants):
-        if self.template_source == COMMON and self.template_for_existing_task.tenant_mode == TENANT_MODE_GLOBAL:
+        if (
+            self.template_source not in NON_COMMON_TEMPLATE_TYPES
+            and self.template_for_existing_task.tenant_mode == TENANT_MODE_GLOBAL
+        ):
             # 使用保存时的定义，不能信任调用方传入的参数，也不能用新版模板覆盖旧任务。
             constants = constants.copy()
             for key, field in self.task.execution_data["constants"].items():
@@ -309,12 +313,13 @@ class PeriodicTask(models.Model):
 
     @property
     def template_for_existing_task(self):
-        if self.template_source == COMMON:
+        # 旧网关将 project/business 之外的来源按公共流程创建，但可能原样保存了带空格的来源。
+        if self.template_source not in NON_COMMON_TEMPLATE_TYPES:
             return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
         return self.template
 
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template_for_existing_task.notify_receivers)
+        notify_receivers = task_notify_receivers(self.template_for_existing_task, self.project.tenant_id)
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.creator]
 

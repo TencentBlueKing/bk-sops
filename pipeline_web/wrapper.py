@@ -25,6 +25,7 @@ from pipeline.models import PipelineTemplate, Snapshot, TemplateScheme
 from pipeline.parser.utils import replace_all_id
 from pipeline.utils.uniqid import uniqid
 
+from gcloud.constants import TENANT_MODE_GLOBAL
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.algorithms import topology_sort
 from pipeline_web.constants import PWE
@@ -115,6 +116,7 @@ class PipelineTemplateWebWrapper(object):
                     subprocess_template_model = (
                         common_model if act.get("template_source") == "common" else template_model
                     )
+                    child = None
                     if project is not None and subprocess_template_model is common_model:
                         try:
                             child = common_model.objects.usable_by(project, pipeline_id=act["template_id"])
@@ -126,6 +128,7 @@ class PipelineTemplateWebWrapper(object):
                             pipeline_template__template_id=act["template_id"]
                         ).get_pipeline_tree_by_version(version)
 
+                    supplied = set()
                     if "constants" in subproc_data:
                         # 处理子流程中为下拉框并且隐藏的变量:
                         for key, constant in subproc_data.get("constants", {}).items():
@@ -138,6 +141,18 @@ class PipelineTemplateWebWrapper(object):
                         # replace show constants with inputs
                         subproc_constants = {}
                         for key, info in subproc_inputs.items():
+                            if child is not None and child.tenant_mode == TENANT_MODE_GLOBAL:
+                                # 父流程快照可能已过期。共享子流程只接收可见输入值，参数定义以子流程为准。
+                                field = subproc_data["constants"].get(key)
+                                if (
+                                    field
+                                    and field.get("show_type") == "show"
+                                    and field.get("source_type") != "component_outputs"
+                                    and "value" in info
+                                ):
+                                    field["value"] = info["value"]
+                                    supplied.add(key)
+                                continue
                             # ignore expired parent constants data
                             if always_use_latest and key not in subproc_data["constants"]:
                                 continue
@@ -152,8 +167,8 @@ class PipelineTemplateWebWrapper(object):
 
                         subproc_data["constants"].update(subproc_constants)
 
-                    if project is not None and subprocess_template_model is common_model:
-                        child.bind_business(subproc_data, project)
+                    if child is not None:
+                        child.bind_business(subproc_data, project, supplied=supplied)
                     replace_template_id(subprocess_template_model, subproc_data)
 
                     # 需要将父流程中修改的 constants 传到子流程的 act constants 中

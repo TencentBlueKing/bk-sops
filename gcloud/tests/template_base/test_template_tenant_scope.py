@@ -16,9 +16,10 @@ import json
 from copy import deepcopy
 from inspect import unwrap
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.conf import settings
+from django.core.serializers.json import DjangoJSONEncoder
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from pipeline.exceptions import PipelineException
@@ -26,12 +27,19 @@ from pipeline.models import PipelineTemplate, TemplateRelationship, TemplateSche
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from gcloud import err_code
+from gcloud.apigw.validators.create_periodic_task import CreatePriodicTaskValidator, periodic_template_source
+from gcloud.apigw.views.create_periodic_task import create_periodic_task
 from gcloud.apigw.views.modify_template_notify import TemplateNotifyUpdateSerializer, modify_template_notify
+from gcloud.apigw.views.utils import format_template_data, format_template_list_data
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
-from gcloud.core.apis.drf.serilaziers.common_template import CreateCommonTemplateSerializer
+from gcloud.core.apis.drf.serilaziers.common_template import (
+    CommonTemplateListSerializer,
+    CommonTemplateSerializer,
+    CreateCommonTemplateSerializer,
+)
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
 from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskPermission
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
@@ -43,6 +51,7 @@ from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
+from gcloud.iam_auth.view_interceptors.apigw.create_periodic_task import CreatePeriodicTaskInterceptor
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.shortcuts.message import send_periodic_task_message
 from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
@@ -554,7 +563,11 @@ class CommonSharingTest(TestCase):
         tree["constants"][key].update(source_tag="job.bk_biz_id", value=11)
         hidden = "${hidden_var}"
         tree["constants"][hidden] = dict(tree["constants"][key], key=hidden, show_type="hide")
+        ref = "${biz_ref}"
+        tree["constants"][ref] = dict(tree["constants"][hidden], key=ref, value=key)
+        tree["activities"]["act_1"]["component"]["data"]["biz_ref"] = {"hook": True, "value": ref}
         submitted = deepcopy(tree)
+        submitted["constants"][ref]["value"] = 333
         submitted["constants"][key]["value"] = 222
         serializer = CreateTaskFlowInstanceSerializer(context={"request": _make_request({}, username="bob")})
         with patch.object(CommonTemplate, "get_pipeline_tree_by_version", return_value=tree):
@@ -570,17 +583,31 @@ class CommonSharingTest(TestCase):
             TaskFlowInstanceManager.create_pipeline_instance_exclude_task_nodes(
                 self.shared,
                 {"execution_project": self.project},
-                constants={key: 222, hidden: 333},
+                constants={key: 222, hidden: "${other}", ref: 333},
                 exclude_task_nodes_id=[],
                 appointed_pipeline_tree=deepcopy(tree),
             )
         for resolved in (web, create.call_args.kwargs["pipeline_tree"]):
             self.assertEqual(resolved["constants"][key]["value"], 222)
             self.assertEqual(resolved["constants"][hidden]["value"], 101)
+            self.assertEqual(resolved["constants"][ref]["value"], key)
         tree["constants"][hidden]["value"] = key
         self.shared.bind_business(tree, self.project)
         self.assertEqual(tree["constants"][key]["value"], 101)
         self.assertEqual(tree["constants"][hidden]["value"], key)
+
+    def test_project_import_keeps_original_business_reset_rules(self):
+        tree = _dummy_pipeline_tree()
+        tree["constants"] = {"ref": {"source_tag": "job.bk_biz_id", "value": "${current}"}}
+        data = {"pipeline_template_data": {"template": {"x": {"tree": tree}}}}
+        TaskTemplate.objects._reset_biz_selector_value(data, 101)
+        self.assertEqual(tree["constants"]["ref"]["value"], "${current}")
+        fields = {"biz_cc_id": {"hook": False, "value": 11}, "bk_biz_id": {"hook": False, "value": 22}}
+        tree["activities"]["job"] = {"type": "ServiceActivity", "component": {"data": fields}}
+        TaskTemplate.objects._reset_biz_selector_value(data, 101)
+        self.assertEqual(fields["biz_cc_id"]["value"], 101)
+        self.assertEqual(fields["bk_biz_id"]["value"], 22)
+        self.assertEqual(tree["constants"]["ref"]["value"], 101)
 
     def test_fixed_chat_group_is_rejected_on_shared_templates_only(self):
         request = _make_request({}, tenant_id="system")
@@ -614,6 +641,46 @@ class CommonSharingTest(TestCase):
                 self.assertEqual(actual, receivers)
                 self.assertEqual(task.get_ai_notify_group(), template.ai_notify_group)
 
+    def test_shared_notifications_are_local_on_read_export_and_legacy_import(self):
+        self.shared.notify_receivers = json.dumps(
+            {
+                "receiver_group": ["Maintainers", 42, "42"],
+                "more_receiver": "old-user",
+                "extra_info": {"bkchat": {"success": "old-group"}},
+            }
+        )
+        self.shared.ai_notify_group = {"success": {"web_hook": "https://example.invalid/old-hook"}}
+        self.shared.save()
+        tenant = self.project.tenant_id
+        context = {"request": _make_request({}, tenant_id=tenant)}
+        exported = CommonTemplate.objects.export_templates([self.shared.pk], tenant_id=tenant)
+        row = exported["template"][self.shared.pk]
+        for result in (
+            CommonTemplateListSerializer(self.shared, context=context).data,
+            CommonTemplateSerializer(self.shared, context=context).data,
+            format_template_list_data([self.shared], tenant_id=tenant, include_notify=True),
+            format_template_data(self.shared, project=self.project, include_notify=True),
+            row,
+        ):
+            self.assertNotIn("old-group", str(result))
+            self.assertNotIn("old-user", str(result))
+            self.assertNotIn("old-hook", str(result))
+            self.assertIn("Maintainers", str(result))
+        self.assertEqual(json.loads(row["notify_receivers"])["receiver_group"], ["Maintainers"])
+        # 旧 DAT 仍含完整配置，不能被新租户导入后再次启用。
+        row.update(notify_receivers=self.shared.notify_receivers, ai_notify_group=self.shared.ai_notify_group)
+        data = json.loads(json.dumps(exported, cls=DjangoJSONEncoder))
+        result = CommonTemplate.objects.import_templates(data, False, operator="bob", tenant_id=tenant)
+        self.assertTrue(result["result"], result)
+        clone = CommonTemplate.objects.get(tenant_id=tenant, pipeline_template__name="shared")
+        task = TaskFlowInstance(project=self.project, template_source="common", template_id=str(clone.pk))
+        self.assertNotIn("bkchat", task.get_notify_receivers()["extra_info"])
+        self.assertFalse(task.get_ai_notify_group())
+        self.shared.refresh_from_db()
+        owner = CommonTemplateSerializer(self.shared, context={"request": _make_request({}, tenant_id="system")}).data
+        self.assertIn("old-group", owner["notify_receivers"])
+        self.assertIn("old-hook", str(owner["ai_notify_group"]))
+
     def make_schedule(self, template, constants=None):
         tree = _dummy_pipeline_tree()
         tree["constants"] = constants or {}
@@ -644,6 +711,44 @@ class CommonSharingTest(TestCase):
             expected = dict(changes, fixed=101, ref="${visible}") if template == self.shared else changes
             self.assertEqual({k: f["value"] for k, f in saved.items()}, expected)
         self.assertEqual(changes["fixed"], 222)
+
+    def test_periodic_source_is_checked_before_iam_and_saved_canonically(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        self.project.tenant_id = tenant
+        self.project.save()
+        request = _make_request({}, username="bob", tenant_id=tenant)
+        request.project = self.project
+        request.is_trust = False
+        for invalid in ("", "unknown", None, [], 1):
+            request.body = json.dumps({"template_source": invalid})
+            self.assertFalse(CreatePriodicTaskValidator().validate(request)[0])
+        self.assertEqual(periodic_template_source({}), "project")
+        for alias in ("business", " project "):
+            self.assertEqual(periodic_template_source({"template_source": alias}), "project")
+
+        key = "${hidden_var}"
+        request.body = json.dumps(
+            {"template_source": "common ", "name": "task", "constants": {key: "${other}"}, "cron": {"minute": "0"}}
+        )
+        self.assertTrue(CreatePriodicTaskValidator().validate(request)[0])
+        with patch.object(PermissionService, "require_all") as authorize:
+            CreatePeriodicTaskInterceptor().process(request, template_id=self.shared.pk, project_id=self.project.pk)
+            authorize.assert_called_once()
+        tree = _build_two_node_tree()
+        tree["constants"][key].update(source_tag="job.bk_biz_id", value=99)
+        tree["activities"]["act_1"]["component"]["data"]["hidden_param"]["hook"] = True
+        with patch.object(CommonTemplate, "pipeline_tree", new_callable=PropertyMock, return_value=tree), patch(
+            "gcloud.apigw.views.create_periodic_task.bk_audit_add_event_on_commit"
+        ):
+            result = unwrap(create_periodic_task)(request, self.shared.pk, self.project.pk)
+        self.assertTrue(result["result"], result)
+        schedule = PeriodicTask.objects.get()
+        self.assertEqual(schedule.template_source, "common")
+        self.assertEqual(schedule.task.execution_data["constants"][key]["value"], 101)
+        # 旧网关已保存带空格的来源，修改时仍以原公共流程为准。
+        PeriodicTask.objects.filter(pk=schedule.pk).update(template_source="common ")
+        PeriodicTask.objects.get(pk=schedule.pk).modify_constants({key: 222})
+        self.assertEqual(PeriodicTask.objects.get(pk=schedule.pk).task.execution_data["constants"][key]["value"], 101)
 
     def test_periodic_rebinding_checks_target_and_original_edit_right(self):
         tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
@@ -873,15 +978,28 @@ class CommonSharingTest(TestCase):
             "template_source": "common",
             "template_id": self.shared.pipeline_template_id,
             "constants": {
-                "biz": {"source_type": "custom", "source_tag": "job.bk_biz_id", "value": 99, "show_type": "show"}
+                "biz": {"source_type": "custom", "source_tag": "input.input", "value": 99, "show_type": "show"},
+                "text": {"value": "parent", "show_type": "hide"},
+                "expired": {"value": 123},
+                "output": {"value": 123},
             },
         }
         child_tree = _dummy_pipeline_tree()
-        child_tree["outputs"] = ["biz"]
+        child_tree["constants"] = {
+            "biz": {"source_type": "custom", "source_tag": "job.bk_biz_id", "value": 11, "show_type": "hide"},
+            "text": {"source_type": "custom", "show_type": "show", "value": "child"},
+            "output": {"source_type": "component_outputs", "show_type": "show", "value": 0, "index": 2},
+        }
+        child_tree["outputs"] = ["biz", "text", "output"]
         with patch.object(CommonTemplate, "get_pipeline_tree_by_version", return_value=child_tree):
             PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
         child = tree["activities"]["child"]["pipeline"]
         self.assertEqual(child["constants"]["biz"]["value"], self.project.bk_biz_id)
+        self.assertEqual(child["constants"]["biz"]["source_tag"], "job.bk_biz_id")
+        self.assertEqual(child["constants"]["text"]["value"], "parent")
+        self.assertEqual(child["constants"]["text"]["show_type"], "show")
+        self.assertEqual(child["constants"]["output"]["value"], 0)
+        self.assertNotIn("expired", child["constants"])
 
     @patch("gcloud.contrib.template_market.permission.PermissionService.is_allowed")
     def test_market_checks_switch_visibility_and_iam(self, allowed):

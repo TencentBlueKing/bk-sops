@@ -24,9 +24,10 @@ from gcloud.apigw.decorators import mark_request_whether_is_trust, project_injec
 from gcloud.apigw.schemas import APIGW_CREATE_PERIODIC_TASK_PARAMS
 from gcloud.apigw.serializers import IncludeTaskSerializer
 from gcloud.apigw.validators import CreatePriodicTaskValidator
+from gcloud.apigw.validators.create_periodic_task import periodic_template_source
 from gcloud.apigw.views.utils import info_data_from_period_task, logger
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
+from gcloud.constants import PROJECT
 from gcloud.contrib.audit.mappings import get_periodic_task_create_action
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.core.models import ProjectConfig
@@ -35,7 +36,7 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import CreatePeriodicTaskInterceptor
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import replace_template_id
+from gcloud.template_base.utils import can_set_template_input, replace_template_id
 from gcloud.utils.decorators import request_validate
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
@@ -66,7 +67,7 @@ def create_periodic_task(request, template_id, project_id):
     if not serializer.is_valid():
         return {"result": False, "message": serializer.errors, "code": err_code.REQUEST_PARAM_INVALID.code}
     include_edit_info = serializer.validated_data["include_edit_info"]
-    template_source = params.get("template_source", PROJECT)
+    template_source = periodic_template_source(params)
     logger.info(
         "[API] apigw create_periodic_task info, "
         "template_id: {template_id}, project_id: {project_id}, params: {params}".format(
@@ -74,8 +75,7 @@ def create_periodic_task(request, template_id, project_id):
         )
     )
 
-    if template_source in NON_COMMON_TEMPLATE_TYPES:
-        template_source = PROJECT
+    if template_source == PROJECT:
         try:
             template = TaskTemplate.objects.get(
                 pk=template_id, project_id=project.id, is_deleted=False, project__tenant_id=tenant_id
@@ -118,7 +118,7 @@ def create_periodic_task(request, template_id, project_id):
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
 
     for key, val in list(params["constants"].items()):
-        if key in pipeline_tree["constants"]:
+        if key in pipeline_tree["constants"] and can_set_template_input(template, pipeline_tree["constants"][key]):
             pipeline_tree["constants"][key]["value"] = val
 
     name = params["name"]

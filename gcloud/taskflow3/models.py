@@ -57,7 +57,13 @@ from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
 from gcloud.taskflow3.utils import fetch_node_id__auto_retry_info_map, parse_node_timeout_configs
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import inject_original_template_info, inject_template_node_id, replace_template_id
+from gcloud.template_base.utils import (
+    can_set_template_input,
+    inject_original_template_info,
+    inject_template_node_id,
+    replace_template_id,
+    task_notify_receivers,
+)
 from gcloud.utils.components import format_component_name_with_remote, get_remote_plugin_name
 from gcloud.utils.dates import format_datetime, timestamp_to_datetime
 from gcloud.utils.managermixins import ClassificationCountMixin
@@ -713,7 +719,7 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
                         default_val = [item.strip() for item in default_val.split(",") if item.strip()]
 
                     constant["value"] = default_val
-            if key in constants:
+            if key in constants and can_set_template_input(template, constant):
                 constant["value"] = constants[key]
 
         if isinstance(template, CommonTemplate) and task_info.get("execution_project") is not None:
@@ -1326,12 +1332,7 @@ class TaskFlowInstance(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_receivers(self):
-        template = self.template
-        receivers = json.loads(template.notify_receivers)
-        # 旧共享流程可能配置了原租户的固定群，跨租户执行时只使用本项目的动态接收人。
-        if isinstance(template, CommonTemplate) and not template.owned_by_tenant(self.project.tenant_id):
-            receivers.get("extra_info", {}).pop("bkchat", None)
-        return receivers
+        return task_notify_receivers(self.template, self.project.tenant_id)
 
     def get_notify_type(self):
         notify_type = json.loads(self.template.notify_type)

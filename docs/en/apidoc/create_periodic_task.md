@@ -4,6 +4,8 @@ Create a periodic task
 
 The common template must be visible to the current tenant and available to the target project. Fixed business IDs in shared templates use the target project's business ID. Visible business variables keep explicitly supplied values. Shared templates and their subprocesses cannot specify node execution proxies.
 
+After trimming whitespace, only project, business and common are accepted. Both project and business are stored as project. Hidden business variable references are preserved.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -11,7 +13,7 @@ The common template must be visible to the current tenant and available to the t
 | Field          |  Type       | Required   |  Description             |
 |---------------|------------|--------|------------------|
 |   template_id    |   string     |   YES   |  ID of template which used to create task |
-| template_source | string   |   NO    | source of flow，default value is business. business: from business, common: from common flow |
+| template_source | string   |   NO    | Template source. Defaults to project. The business alias is supported. Use common for a common template. |
 |   bk_biz_id    |   string     |   YES   |  business ID |
 |   name    |   string     |   YES   |  name of task |
 |   cron    |   dict     |   YES   |  crontab dict |
@@ -256,7 +258,7 @@ constant value
         "enabled": true,
         "id": 5,
         "template_id": 2,
-        "template_source": "business"
+        "template_source": "project"
     },
     "result": true,
     "trace_id": "xxx"
@@ -284,7 +286,7 @@ constant value
 |  enabled      |    bool    |   is the task enabled   |
 |  id      |    int    |    task id   |
 |  template_id      |    string    |    template id for the task   |
-| template_source | string  | source of flow，default value is business. business: from business, common: from common flow |
+| template_source | string  | Template source, either project or common. |
 |  form      |    dict    |    form dict for the task   |
 |  pipeline_tree      |    dict    |    flow tree for the task   |
 

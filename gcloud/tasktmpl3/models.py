@@ -36,7 +36,11 @@ from gcloud.constants import AE, TASK_CATEGORY, TASK_FLOW_TYPE
 from gcloud.core.models import Project
 from gcloud.shortcuts.cmdb import get_business_attrinfo
 from gcloud.template_base.models import BaseTemplate, BaseTemplateManager
-from gcloud.template_base.utils import fill_default_version_to_service_activities, replace_biz_id_value
+from gcloud.template_base.utils import (
+    fill_default_version_to_service_activities,
+    filter_shared_notifications,
+    replace_biz_id_value,
+)
 from gcloud.utils.components import format_component_name_with_remote
 from gcloud.utils.dates import format_datetime
 from gcloud.utils.managermixins import ClassificationCountMixin
@@ -493,6 +497,7 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 
         def defaults_getter(template_dict):
+            template_dict = filter_shared_notifications(template_dict, project.tenant_id)
             return {
                 "project": project,
                 "category": template_dict["category"],
