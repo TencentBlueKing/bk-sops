@@ -19,9 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from gcloud import err_code
-from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import PROJECT
 from gcloud.contrib.template_market.clients import MarketAPIClient
 from gcloud.contrib.template_market.models import TemplateSharedRecord
 from gcloud.contrib.template_market.permission import SharedTemplateRecordPermission, TemplatePreviewPermission
@@ -29,7 +27,6 @@ from gcloud.contrib.template_market.serializers import (
     FileUploadAddrSerializer,
     SceneLabelSerializer,
     TemplatePreviewSerializer,
-    TemplateProjectBaseSerializer,
     TemplateSharedRecordSerializer,
 )
 from gcloud.taskflow3.models import TaskTemplate
@@ -43,23 +40,7 @@ class TemplatePreviewAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, TemplatePreviewPermission]
 
     def get(self, request, *args, **kwargs):
-        request_serializer = TemplateProjectBaseSerializer(data=request.query_params)
-        request_serializer.is_valid(raise_exception=True)
-
-        template_id = request_serializer.validated_data["template_id"]
-        project_id = request_serializer.validated_data["project_id"]
-        template_source = request_serializer.validated_data["template_source"]
-
-        if template_source == PROJECT:
-            instance = self.queryset.get(id=template_id, project_id=project_id)
-        else:
-            instance = (
-                CommonTemplate.objects.visible_to(request.user.tenant_id)
-                .filter(pk=template_id, is_deleted=False)
-                .first()
-            )
-
-        serializer = self.serializer_class(instance)
+        serializer = self.serializer_class(self.preview_template)
         return Response({"result": True, "data": serializer.data, "code": err_code.SUCCESS.code})
 
 

@@ -234,15 +234,14 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
         username = request.user.username
 
         try:
-            pipeline_tree = build_pipeline_tree_from_template(
-                template, pipeline_tree, username, validate_web_tree=False
-            )
+            submitted = pipeline_tree
+            pipeline_tree = build_pipeline_tree_from_template(template, submitted, username, validate_web_tree=False)
+            if template_source == COMMON:
+                template.bind_business(pipeline_tree, project, supplied=submitted.get("constants", {}))
         except PipelineException as e:
             raise APIException(detail=str(e), code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
-            if template_source == COMMON:
-                template.bind_business(pipeline_tree, project)
             replace_template_id(model_cls, pipeline_tree)
         except model_cls.DoesNotExist:
             message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer")

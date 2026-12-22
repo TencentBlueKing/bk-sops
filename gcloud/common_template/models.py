@@ -16,6 +16,7 @@ import logging
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
+from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
 from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_CHOICES, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
@@ -30,6 +31,17 @@ logger = logging.getLogger("root")
 def get_default_project_scope():
     """获取默认的项目范围配置"""
     return {"project_scope": ["*"]}
+
+
+def _has_executor_proxy(tree):
+    from gcloud.taskflow3.utils import validate_executor_proxy
+
+    # 全租户流程没有可以跨租户继承的执行人。复用节点校验，同时检查子流程和内部保留字段。
+    try:
+        validate_executor_proxy(tree, username="")
+    except PipelineException:
+        return True
+    return False
 
 
 class CommonTemplateManager(BaseTemplateManager):
@@ -90,6 +102,8 @@ class CommonTemplateManager(BaseTemplateManager):
 
         if tenant_mode == TENANT_MODE_GLOBAL and project_scope != ["*"]:
             raise ValueError(_("全租户流程的使用范围必须为全部项目"))
+        if tenant_mode == TENANT_MODE_GLOBAL and _has_executor_proxy(pipeline_tree):
+            raise ValueError(_("全租户流程不能设置节点执行代理人"))
         project_scope_set = set(project_scope)
         conflict_details = set()
         subprocess = []
@@ -137,7 +151,8 @@ class CommonTemplateManager(BaseTemplateManager):
             for key in shared
             for act in pipelines[key]["tree"]["activities"].values()
         )
-        if has_business_template or has_other_tenant_template or invalid_child:
+        has_proxy = any(_has_executor_proxy(pipelines[key]["tree"]) for key in shared)
+        if has_business_template or has_other_tenant_template or invalid_child or has_proxy:
             data["can_override"] = False
             data["override_template"] = []
         return data
@@ -172,7 +187,7 @@ class CommonTemplateManager(BaseTemplateManager):
 
         # operation validation check
         if override and (not check_info["can_override"]):
-            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程, 请检查后重试 | import_templates")
+            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程或配置执行代理人, 请检查后重试 | import_templates")
             logger.error(message)
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 
@@ -232,12 +247,15 @@ class CommonTemplate(BaseTemplate):
     def owner_for(self, tenant_id):
         return self.creator if tenant_id and self.owned_by_tenant(tenant_id) else ""
 
-    def bind_business(self, pipeline_tree, project):
+    def bind_business(self, pipeline_tree, project, *, supplied=()):
         """仅为全租户流程绑定执行项目，不改变私有流程原有的业务配置。"""
         if self.tenant_mode == TENANT_MODE_GLOBAL:
             from gcloud.template_base.utils import replace_biz_id_value
 
-            replace_biz_id_value(pipeline_tree, project.bk_biz_id)
+            # 历史版本、已保存的子流程也要检查，不静默切换执行身份。
+            if _has_executor_proxy(pipeline_tree):
+                raise PipelineException(_("全租户流程不能使用节点执行代理人，请移除代理人后重试"))
+            replace_biz_id_value(pipeline_tree, project.bk_biz_id, supplied=supplied)
 
     class Meta(BaseTemplate.Meta):
         verbose_name = _("公共流程模板 CommonTemplate")

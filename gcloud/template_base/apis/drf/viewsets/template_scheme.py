@@ -21,17 +21,16 @@ from drf_yasg.utils import swagger_auto_schema
 from pipeline.models import TemplateRelationship, TemplateScheme
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ErrorDetail
+from rest_framework.exceptions import ErrorDetail, ValidationError
 from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import CLOCKED_TASK_NOT_STARTED
+from gcloud.constants import CLOCKED_TASK_NOT_STARTED, COMMON, NON_COMMON_TEMPLATE_TYPES
 from gcloud.contrib.appmaker.models import AppMaker
 from gcloud.core.apis.drf.viewsets.utils import ApiMixin
 from gcloud.periodictask.models import PeriodicTask
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.drf.permission import SchemeEditPermission
 from gcloud.template_base.apis.drf.serilaziers.template_scheme import (
     DefaultTemplateSchemeSerializer,
@@ -50,33 +49,28 @@ class DefaultTemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ("project_id", "template_id")
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.detail:
+            return qs  # 对象权限根据已保存的 project_id 和 template_id 校验
+        template = self.request.scheme_template
+        return qs.filter(project_id=getattr(template, "project_id", -1), template_id=template.pk)
+
+    def _save_for_template(self, serializer):
+        template = self.request.scheme_template
+        serializer.save(project_id=getattr(template, "project_id", -1), template_id=template.pk)
+
+    def perform_create(self, serializer):
+        self._save_for_template(serializer)
+
+    def perform_update(self, serializer):
+        self._save_for_template(serializer)
+
 
 class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
     queryset = TemplateScheme.objects.all()
     permission_classes = [permissions.IsAuthenticated, SchemeEditPermission]
     serializer_class = TemplateSchemeSerializer
-    params_serializer_class = ParamsSerializer
-
-    @staticmethod
-    def get_pipeline_template_id(template_id, *args, **kwargs):
-        # 如果是项目流程执行方案
-        if "project_id" in kwargs:
-            model_cls = TaskTemplate
-            _filter = {"pk": template_id, "project_id": kwargs["project_id"]}
-        # 如果是公共流程执行方案
-        else:
-            model_cls = CommonTemplate
-            _filter = {"pk": template_id}
-
-        template = (
-            model_cls.objects.filter(**_filter).only("pipeline_template__id", "pipeline_template__template_id").first()
-        )
-        if not template:
-            template_type = f'project[{kwargs["project_id"]}]' if "project_id" in kwargs else "common_template"
-            message = _(f"获取流程失败: 流程ID为[{template_id}]]的[{template_type}]类型流程不存在")
-            logger.error(message)
-            raise model_cls.DoesNotExist(ErrorDetail(message, err_code.UNKNOWN_ERROR.code))
-        return template.pipeline_template.id, template.pipeline_template.template_id
 
     @staticmethod
     def get_scheme_quote_count_dict(template_id):
@@ -110,15 +104,20 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
             }
         )
 
-    @staticmethod
-    def get_periodic_task_names_scheme_quote(template_id, remove_scheme_ids_set):
-        periodic_task_queryset = PeriodicTask.objects.filter(template_id=template_id)
+    def get_periodic_task_names_scheme_quote(self, template_id, remove_scheme_ids_set):
+        common = isinstance(self.request.scheme_template, CommonTemplate)
+        periodic_task_queryset = PeriodicTask.objects.select_related("project").filter(
+            template_id=template_id, template_source__in=[COMMON] if common else NON_COMMON_TEMPLATE_TYPES
+        )
         periodic_names = []
 
         for periodic_task in periodic_task_queryset:
-            template_scheme_ids = json.loads(periodic_task.template_scheme_ids)
+            template_scheme_ids = json.loads(periodic_task.template_scheme_ids or "[]")
             if set(template_scheme_ids) & remove_scheme_ids_set:
-                periodic_names.append(periodic_task.name)
+                if not periodic_task.project or periodic_task.project.tenant_id != self.request.user.tenant_id:
+                    periodic_names.append(_("其他租户的周期任务"))
+                else:
+                    periodic_names.append(periodic_task.name)
 
         return periodic_names
 
@@ -139,33 +138,26 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
         template_quote_scheme_ids_set = set(self.get_scheme_quote_count_dict(pipeline_template_template_id).keys())
 
         if remove_scheme_ids_set & template_quote_scheme_ids_set:
-            message = _(
-                f"执行方案删除失败: 待删除的[执行方案]已被引用[{template_quote_scheme_ids_set}], 请处理后重试 | batch_operate"
-            )
+            message = _(f"执行方案删除失败: 待删除的[执行方案]已被引用[{template_quote_scheme_ids_set}], 请处理后重试 | batch_operate")
             logger.error(message)
             return message
 
-        app_maker_names = self.get_app_maker_names_scheme_quote(template_id, remove_scheme_ids_set)
+        common = isinstance(self.request.scheme_template, CommonTemplate)
+        app_maker_names = [] if common else self.get_app_maker_names_scheme_quote(template_id, remove_scheme_ids_set)
         if app_maker_names:
-            message = _(
-                f"执行方案删除失败: 待删除的[执行方案]已被这些轻应用所引用{app_maker_names}, 请处理后重试 | batch_operate"
-            )
+            message = _(f"执行方案删除失败: 待删除的[执行方案]已被这些轻应用所引用{app_maker_names}, 请处理后重试 | batch_operate")
             logger.error(message)
             return message
 
         periodic_names = self.get_periodic_task_names_scheme_quote(template_id, remove_scheme_ids_set)
         if periodic_names:
-            message = _(
-                f"执行方案删除失败: 待删除的[执行方案]已被这些周期任务所引用{periodic_names}, 请处理后重试 | batch_operate"
-            )
+            message = _(f"执行方案删除失败: 待删除的[执行方案]已被这些周期任务所引用{periodic_names}, 请处理后重试 | batch_operate")
             logger.error(message)
             return message
 
-        clocked_names = self.get_clocked_task_names_scheme_quote(template_id, remove_scheme_ids_set)
+        clocked_names = [] if common else self.get_clocked_task_names_scheme_quote(template_id, remove_scheme_ids_set)
         if clocked_names:
-            message = _(
-                f"执行方案删除失败: 待删除的[执行方案]已被这些计划任务所引用{clocked_names}, 请处理后重试 | batch_operate"
-            )
+            message = _(f"执行方案删除失败: 待删除的[执行方案]已被这些计划任务所引用{clocked_names}, 请处理后重试 | batch_operate")
             logger.error(message)
             return message
 
@@ -173,12 +165,6 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
 
     def get_serializer_data(self, request):
         serializer = self.serializer_class(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        return serializer.validated_data
-
-    def get_serializer_params_data(self, request):
-        data = self.request.query_params or request.data
-        serializer = self.params_serializer_class(data=data)
         serializer.is_valid(raise_exception=True)
         return serializer.validated_data
 
@@ -190,15 +176,18 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
     )
     @action(methods=["post"], detail=False)
     def batch_operate(self, request, *args, **kwargs):
-        validated_data = self.get_serializer_params_data(request)
+        validated_data = request.scheme_params
         current_schemes = validated_data.get("schemes")
-        template_id = validated_data.get("template_id")
+        if current_schemes is None:
+            raise ValidationError(_("缺少执行方案列表"))
+        template_id = request.scheme_template.pk
 
         create_schemes = []
         update_schemes = []
         update_scheme_ids = []
 
-        pipeline_template_id, pipeline_template_template_id = self.get_pipeline_template_id(**validated_data)
+        pipeline_template_id = request.scheme_template.pipeline_template.id
+        pipeline_template_template_id = request.scheme_template.pipeline_template_id
 
         # 获取现有方案id列表
         existing_scheme_qs = TemplateScheme.objects.filter(template__id=pipeline_template_id)
@@ -207,12 +196,13 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
         for scheme in current_schemes:
             if "id" in scheme:
                 scheme_id = scheme.pop("id")
+                if scheme_id not in scheme_mappings:
+                    raise ValidationError(_("执行方案不属于当前流程"))
                 update_scheme_ids.append(scheme_id)
                 scheme_obj = scheme_mappings[scheme_id]
                 scheme_obj.unique_id = f'{template_id}-{scheme["name"]}'
                 scheme_obj.name = scheme["name"]
                 scheme_obj.data = scheme["data"]
-                scheme_obj.unique_id = "{}-{}".format(template_id, scheme["name"])
                 update_schemes.append(scheme_obj)
             else:
                 scheme.update(
@@ -249,8 +239,8 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
         return Response(serializer.data)
 
     def list(self, request, *args, **kwargs):
-        validated_data = self.get_serializer_params_data(request)
-        pipeline_template_id, pipeline_template_template_id = self.get_pipeline_template_id(**validated_data)
+        pipeline_template_id = request.scheme_template.pipeline_template.id
+        pipeline_template_template_id = request.scheme_template.pipeline_template_id
         queryset = self.get_queryset().filter(template__id=pipeline_template_id)
         serializer = self.get_serializer(queryset, many=True)
 
@@ -262,11 +252,10 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         validated_data = self.get_serializer_data(request)
-        params_validated_data = self.get_serializer_params_data(request)
-        pipeline_template_id, _ = self.get_pipeline_template_id(**params_validated_data)
+        pipeline_template_id = request.scheme_template.pipeline_template.id
         validated_data.update(
             {
-                "unique_id": "{}-{}".format(params_validated_data["template_id"], validated_data["name"]),
+                "unique_id": "{}-{}".format(request.scheme_template.pk, validated_data["name"]),
                 "template_id": pipeline_template_id,
             }
         )
@@ -278,7 +267,7 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
-        template_id = instance.unique_id.split("-")[0]
+        template_id = request.scheme_template.pk
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         # 防止用户不传name
@@ -290,7 +279,7 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
 
         scheme = self.get_object()
         # 获取流程所关联的模版id
-        template_id = scheme.unique_id.split("-")[0]
+        template_id = request.scheme_template.pk
         message = self.validate_batch_delete_scheme(scheme.template.template_id, template_id, {scheme.id})
 
         if message:

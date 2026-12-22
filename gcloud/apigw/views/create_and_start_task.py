@@ -144,8 +144,6 @@ def create_and_start_task(request, template_id, project_id):
         "description": params.get("description", ""),
     }
     pipeline_tree = tmpl.pipeline_tree
-    if template_source != BUSINESS:
-        tmpl.bind_business(pipeline_tree, project)
     try:
         exclude_task_nodes_id = resolve_exclude_task_nodes_id(tmpl, pipeline_tree, params)
     except TaskNodeSelectionValidationError as e:

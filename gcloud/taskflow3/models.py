@@ -716,6 +716,9 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
             if key in constants:
                 constant["value"] = constants[key]
 
+        if isinstance(template, CommonTemplate) and task_info.get("execution_project") is not None:
+            template.bind_business(pipeline_tree, task_info["execution_project"], supplied=constants)
+
         # simplify var
         for key in simplify_vars:
             if key in pipeline_tree[PE.constants]:

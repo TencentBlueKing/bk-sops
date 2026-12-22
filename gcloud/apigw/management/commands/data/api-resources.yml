@@ -41,7 +41,7 @@ paths:
   /create_periodic_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_periodic_task
-      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。
+      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
       tags:
         - 限制接口
         - periodic_task
@@ -116,7 +116,7 @@ paths:
   /create_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_task
-      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。
+      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
       tags:
         - task
       responses:
@@ -2578,7 +2578,7 @@ paths:
   /system/create_periodic_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: system_create_periodic_task
-      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。
+      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
       tags:
         - 限制接口
       responses:
@@ -2602,7 +2602,7 @@ paths:
   /system/create_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: system_create_task
-      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。
+      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
       tags:
         - 通用接口
       responses:
@@ -4547,7 +4547,7 @@ paths:
   /create_and_start_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_and_start_task
-      description: 通过业务流程模板创建并开始执行任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。
+      description: 通过业务流程模板创建并开始执行任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
       tags:
       - 通用接口
       responses:

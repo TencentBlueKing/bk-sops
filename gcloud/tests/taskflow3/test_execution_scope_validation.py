@@ -542,7 +542,7 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
             pipeline_template_id="pt_common",
             pipeline_tree=template_tree,
             version="v1",
-            bind_business=lambda tree, project: None,
+            bind_business=lambda tree, project, **kwargs: None,
         )
         request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="tenant-a"))
         serializer = SimpleNamespace(

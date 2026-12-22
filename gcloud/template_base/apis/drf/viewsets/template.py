@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 import logging
 
 from django.conf import settings
+from django.db import transaction
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -36,6 +37,7 @@ class TemplateViewSet(ApiMixin, viewsets.GenericViewSet):
 
     @swagger_auto_schema(method="post", request_body=TemplateIdsSerializer, responses={200: BatchDeleteSerialzer})
     @action(methods=["post"], detail=False)
+    @transaction.atomic
     def batch_delete(self, request, *args, **kwargs):
         """批量删除流程"""
         template_ids = request._authorized_batch_delete_template_ids
@@ -44,14 +46,14 @@ class TemplateViewSet(ApiMixin, viewsets.GenericViewSet):
             if settings.ENABLE_BK_AUDIT
             else {}
         )
-        clear_result = clear_scope_webhooks(template_ids)
-        if not clear_result["result"]:
-            raise APIException(f'[batch_delete] clear_webhooks False: {clear_result["message"]}')
-
         manager = TemplateManager(template_model_cls=self.tmpl_model)
         result = manager.batch_delete(template_ids, request.user.tenant_id)
         if not result["result"]:
             raise APIException(f'[batch_delete] result False: {result["message"]}')
+        if self.tmpl_model is TaskTemplate and result["data"]["success"]:
+            clear_result = clear_scope_webhooks(result["data"]["success"])
+            if not clear_result["result"]:
+                raise APIException(f'[batch_delete] clear_webhooks False: {clear_result["message"]}')
         audit_deleted_templates(
             request.user.username,
             self.tmpl_model,

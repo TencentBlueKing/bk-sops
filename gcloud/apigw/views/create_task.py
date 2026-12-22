@@ -163,7 +163,8 @@ def create_task(request, template_id, project_id):
 
         try:
             if template_source != PROJECT:
-                tmpl.bind_business(pipeline_tree, project)
+                supplied = params["pipeline_tree"].get("constants", {}).keys() | params["constants"].keys()
+                tmpl.bind_business(pipeline_tree, project, supplied=supplied)
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
         except Exception as e:
@@ -182,8 +183,6 @@ def create_task(request, template_id, project_id):
     else:
         # tmpl.pipeline_tree不能重复执行
         pipeline_tree = tmpl.pipeline_tree
-        if template_source != PROJECT:
-            tmpl.bind_business(pipeline_tree, project)
         validate_web_pipeline_tree(pipeline_tree)
 
         try:

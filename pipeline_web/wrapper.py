@@ -121,7 +121,6 @@ class PipelineTemplateWebWrapper(object):
                         except common_model.DoesNotExist as exc:
                             raise PipelineException("Common subprocess is unavailable for this project") from exc
                         subproc_data = child.get_pipeline_tree_by_version(version)
-                        child.bind_business(subproc_data, project)
                     else:
                         subproc_data = subprocess_template_model.objects.get(
                             pipeline_template__template_id=act["template_id"]
@@ -153,6 +152,8 @@ class PipelineTemplateWebWrapper(object):
 
                         subproc_data["constants"].update(subproc_constants)
 
+                    if project is not None and subprocess_template_model is common_model:
+                        child.bind_business(subproc_data, project)
                     replace_template_id(subprocess_template_model, subproc_data)
 
                     # 需要将父流程中修改的 constants 传到子流程的 act constants 中

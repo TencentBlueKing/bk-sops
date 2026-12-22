@@ -251,9 +251,13 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
         username = getattr(getattr(self.context.get("request"), "user", None), "username", "") or attrs.get(
             "creator", ""
         )
-        attrs["pipeline_tree"] = self._build_pipeline_tree_from_template(template, attrs.get("pipeline_tree"), username)
+        submitted = attrs.get("pipeline_tree")
+        attrs["pipeline_tree"] = self._build_pipeline_tree_from_template(template, submitted, username)
         if template_source == "common":
-            template.bind_business(attrs["pipeline_tree"], project)
+            try:
+                template.bind_business(attrs["pipeline_tree"], project, supplied=(submitted or {}).get("constants", {}))
+            except PipelineException as exc:
+                raise serializers.ValidationError(str(exc)) from exc
         return attrs
 
     class Meta:

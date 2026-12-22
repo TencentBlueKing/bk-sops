@@ -17,7 +17,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import PipelineException
 from pipeline.models import PipelineTemplate, TemplateRelationship
 
-from gcloud.constants import TEMPLATE_NODE_NAME_MAX_LENGTH
+from gcloud.constants import COMMON, PROJECT, TEMPLATE_NODE_NAME_MAX_LENGTH
 from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
@@ -269,6 +269,8 @@ class TemplateManager:
         """
         referencer = template.referencer()
         if referencer:
+            if any(item["id"] is None for item in referencer):
+                return False, _("该流程已被其他租户引用，暂不可删除")
             message = _(
                 "流程删除失败: 流程已被其他流程引用[{}], 暂不可删除, 请处理后重试 | can_delete".format(
                     ",".join([f'{item["template_type"]}:{item["id"]}:{item["name"]}' for item in referencer])
@@ -295,6 +297,8 @@ class TemplateManager:
 
         clocked_task_referencer = template.referencer_clocked_task()
         if clocked_task_referencer:
+            if any(item["id"] is None for item in clocked_task_referencer):
+                return False, _("该流程已被其他租户引用，暂不可删除")
             message = _(
                 "流程删除失败: 流程已被其他计划任务引用[{}], 暂不可删除, 请处理后重试 | can_delete".format(
                     ",".join([f'{item["id"]}:{item["name"]}' for item in clocked_task_referencer])
@@ -308,6 +312,8 @@ class TemplateManager:
 
         periodic_task_referencer = template.referencer_periodic_task()
         if periodic_task_referencer:
+            if any(item["id"] is None for item in periodic_task_referencer):
+                return False, _("该流程已被其他租户引用，暂不可删除")
             message = _(
                 "流程删除失败: 流程已被其他周期任务引用[{}], 暂不可删除, 请处理后重试 | can_delete".format(
                     ",".join([f'{item["id"]}:{item["name"]}' for item in periodic_task_referencer])
@@ -360,30 +366,51 @@ class TemplateManager:
         :return: [description]
         :rtype: dict
         """
-        templates = self.templates_for_batch_delete(template_ids, tenant_id)
+        from gcloud.common_template.models import CommonTemplate
+
+        templates = list(self.templates_for_batch_delete(template_ids, tenant_id))
+        template_type = COMMON if self.template_model_cls is CommonTemplate else PROJECT
+        deletable = {template.pk for template in templates}
+        references = {}
+        parents = {}
+        for template in templates:
+            parents[template.pk] = template.referencer()
+            for kind, items in (
+                ("appmaker", template.referencer_appmaker()),
+                ("clocked_task", template.referencer_clocked_task()),
+                ("periodic_task", template.referencer_periodic_task()),
+            ):
+                if items:
+                    references.setdefault(template.pk, {})[kind] = list(items)
+                    deletable.discard(template.pk)
+
+        # 只忽略同类型且最终会一起删除的父流程。父流程被拦截时，其子流程也必须保留。
+        while True:
+            blocked = {
+                pk
+                for pk in deletable
+                if any(ref.get("template_type") != template_type or ref["id"] not in deletable for ref in parents[pk])
+            }
+            if not blocked:
+                break
+            deletable -= blocked
+
         delete_list = []
         not_delete_list = []
         delete_pipeline_template_id_list = []
-        references = {}
         for template in templates:
-            referencer = template.referencer()
-            referencer = [item for item in referencer if item["id"] not in template_ids]
-            if referencer:
-                references.setdefault(template.id, {}).setdefault("template", []).extend(referencer)
-            appmaker_referencer = template.referencer_appmaker()
-            if appmaker_referencer:
-                references.setdefault(template.id, {}).setdefault("appmaker", []).extend(appmaker_referencer)
-            clocked_task_referencer = template.referencer_clocked_task()
-            if clocked_task_referencer:
-                references.setdefault(template.id, {}).setdefault("clocked_task", []).extend(clocked_task_referencer)
-            periodic_task_referencer = template.referencer_periodic_task()
-            if periodic_task_referencer:
-                references.setdefault(template.id, {}).setdefault("periodic_task", []).extend(periodic_task_referencer)
-            if referencer or appmaker_referencer or clocked_task_referencer or periodic_task_referencer:
-                not_delete_list.append(template.id)
-            else:
-                delete_pipeline_template_id_list.append(template.pipeline_template.template_id)
-                delete_list.append(template.id)
+            if template.pk in deletable:
+                delete_list.append(template.pk)
+                delete_pipeline_template_id_list.append(template.pipeline_template_id)
+                continue
+            not_delete_list.append(template.pk)
+            remaining = [
+                ref
+                for ref in parents[template.pk]
+                if ref.get("template_type") != template_type or ref["id"] not in deletable
+            ]
+            if remaining:
+                references.setdefault(template.pk, {})["template"] = remaining
 
         # 删除该流程引用的子流程节点的执行方案
         relation_queryset = TemplateRelationship.objects.filter(

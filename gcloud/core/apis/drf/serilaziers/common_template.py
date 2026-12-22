@@ -155,6 +155,8 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         conflicts_project_templates = set()
         conflicts_common_templates = []
         for item in references:
+            if item["id"] is None:
+                raise serializers.ValidationError(item["name"])
             if item.get("template_type") != COMMON:
                 project_id = str(item["project_id"])
                 if project_id not in scope_value:

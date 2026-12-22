@@ -412,6 +412,12 @@ class BaseTemplate(models.Model):
     def has_subprocess(self):
         return self.pipeline_template.has_subprocess
 
+    def _reference(self, tenant_id, **fields):
+        # 删除检查必须看到全部引用，但只能向流程所属租户返回本租户的详情。
+        if hasattr(self, "owner_tenant_id") and tenant_id != self.owner_tenant_id:
+            return {"id": None, "name": str(_("该流程已被其他租户引用"))}
+        return fields
+
     def referencer(self):
         pipeline_template_referencer = self.pipeline_template.referencer()
         if not pipeline_template_referencer:
@@ -420,32 +426,32 @@ class BaseTemplate(models.Model):
         task_template_cls = apps.get_model("tasktmpl3", "TaskTemplate")
         task_template_qs = task_template_cls.objects.filter(
             pipeline_template_id__in=pipeline_template_referencer, is_deleted=False
-        ).values("id", "pipeline_template__name", "project__id", "project__name")
+        ).values("id", "pipeline_template__name", "project__id", "project__name", "project__tenant_id")
         result = [
-            {
-                "template_type": PROJECT,
-                "id": template_info["id"],
-                "name": template_info["pipeline_template__name"],
-                "project_id": template_info["project__id"],
-                "project_name": template_info["project__name"],
-            }
+            self._reference(
+                template_info["project__tenant_id"],
+                template_type=PROJECT,
+                id=template_info["id"],
+                name=template_info["pipeline_template__name"],
+                project_id=template_info["project__id"],
+                project_name=template_info["project__name"],
+            )
             for template_info in task_template_qs
         ]
 
         if self.__class__.__name__ == "CommonTemplate":
             common_template_qs = self.__class__.objects.filter(
                 pipeline_template_id__in=pipeline_template_referencer, is_deleted=False
-            ).values("id", "pipeline_template__name", "extra_info")
+            ).select_related("pipeline_template")
             result.extend(
-                [
-                    {
-                        "template_type": COMMON,
-                        "id": template_info["id"],
-                        "name": template_info["pipeline_template__name"],
-                        "project_scope": template_info["extra_info"]["project_scope"],
-                    }
-                    for template_info in common_template_qs
-                ]
+                self._reference(
+                    parent.owner_tenant_id,
+                    template_type=COMMON,
+                    id=parent.pk,
+                    name=parent.name,
+                    project_scope=parent.extra_info["project_scope"],
+                )
+                for parent in common_template_qs
             )
         return result
 
@@ -464,15 +470,26 @@ class BaseTemplate(models.Model):
             template_id=self.id,
             template_source=COMMON if self.__class__.__name__ == "CommonTemplate" else PROJECT,
             state=CLOCKED_TASK_NOT_STARTED,
-        ).values("id", "task_name")
-        return [{"id": referencer["id"], "name": referencer["task_name"]} for referencer in clocked_task_referencer]
+        ).values("id", "task_name", "project_id")
+        projects = {row["project_id"] for row in clocked_task_referencer}
+        tenants = {}
+        if projects and hasattr(self, "owner_tenant_id"):
+            project_cls = apps.get_model("core", "Project")
+            tenants = dict(project_cls.objects.filter(pk__in=projects).values_list("pk", "tenant_id"))
+        return [
+            self._reference(tenants.get(row["project_id"]), id=row["id"], name=row["task_name"])
+            for row in clocked_task_referencer
+        ]
 
     def referencer_periodic_task(self):
         periodic_task_cls = apps.get_model("periodictask", "PeriodicTask")
         periodic_task_referencer = periodic_task_cls.objects.filter(
             template_id=self.id, template_source=COMMON if self.__class__.__name__ == "CommonTemplate" else PROJECT
-        ).values("id", "task__name")
-        return [{"id": referencer["id"], "name": referencer["task__name"]} for referencer in periodic_task_referencer]
+        ).values("id", "task__name", "project__tenant_id")
+        return [
+            self._reference(row["project__tenant_id"], id=row["id"], name=row["task__name"])
+            for row in periodic_task_referencer
+        ]
 
     def get_clone_pipeline_tree(self):
         clone_tree = self.pipeline_template.clone_data()

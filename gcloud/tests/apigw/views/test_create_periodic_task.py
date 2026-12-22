@@ -167,6 +167,7 @@ class CreatePeriodicTaskAPITest(APITest):
 
                         data = json.loads(response.content)
 
+                        template.bind_business.assert_called_once_with(template.pipeline_tree, proj, supplied={})
                         replace_template_id_mock.assert_called_once_with(CommonTemplate, template.pipeline_tree)
 
                         self.assertTrue(data["result"], msg=data)
