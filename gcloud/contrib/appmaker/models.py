@@ -105,8 +105,7 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
 
             if fake:
                 app_maker_obj.code = "%s%s" % (settings.APP_CODE, time_now_str())
-                app_maker_obj.is_deleted = False
-                app_maker_obj.save()
+                self._activate_app(app_maker_obj)
                 return True, app_maker_obj
 
             # create app on blueking desk
@@ -126,7 +125,6 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
 
             app_code = app_create_result["data"]["bk_light_app_code"]
             app_maker_obj.code = app_code
-            app_maker_obj.is_deleted = False
 
         # edit appmaker
         else:
@@ -191,8 +189,20 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
             # update app maker info
             app_maker_obj.logo_url = get_app_logo_url(app_code=app_code, tenant_id=tenant_id)
 
-        app_maker_obj.save()
+        if app_maker_obj.is_deleted:
+            self._activate_app(app_maker_obj)
+        else:
+            app_maker_obj.save()
         return True, app_maker_obj
+
+    @staticmethod
+    def _activate_app(app):
+        # The first INSERT only reserves an ID. Grant once the app is usable.
+        from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit
+
+        app.is_deleted = False
+        app.save()
+        grant_on_commit(app, IAMMeta.MINI_APP_RESOURCE)
 
     def del_app_maker(self, project_id, app_id, fake=False):
         """

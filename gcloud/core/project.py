@@ -74,6 +74,11 @@ def sync_projects_from_cmdb(username, tenant_id, use_cache=True):
             "tenant_id": tenant_id,
         }
 
+    # 查询成功但无业务（含仅返回资源池）也可能是同步账号失权，不能据此推断全部业务已删除。
+    if not all_biz_cc_ids:
+        logger.warning("CMDB returned no businesses for tenant %s, skipping project sync", tenant_id)
+        return
+
     # sync projects from business
     try:
         Project.objects.sync_project_from_cmdb_business(business_dict)

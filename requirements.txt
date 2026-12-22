@@ -43,6 +43,9 @@ bk-monitor-report==1.2.2
 # version log
 django-versionlog==1.8.1
 
+# IAM V3: keep the 7.2 direct/ESB clients as well as the gateway transport
+bk-iam==1.3.6
+
 # API gateway client used by IAM V4
 bk-resource==0.4.11
 
@@ -103,5 +106,5 @@ croniter==1.4.1
 # bkflow webhook
 bkflow-django-webhook==2.0.2
 
-bkai-init==0.1.0
+bkai-init==0.1.7
 

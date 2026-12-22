@@ -2,6 +2,8 @@
 
 Query flow templates list of the business
 
+Only common templates available to this project or all projects are listed. Permissions to create tasks and periodic tasks are evaluated for the common template and the current project together.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -10,7 +12,7 @@ Query flow templates list of the business
 |---------------|------------|--------|-------------------|
 | bk_biz_id     |  string    | YES     | the business ID     |
 | template_source | string   | NO    | source of flow template, optional values: business (business flow, default), project (project flow), common (common flow) |
-| id_in         |  string    | NO     | source id list of template, separated by `,` |
+| id_in         |  string    | NO     | Comma-separated integer template IDs. Spaces are allowed. Empty items and trailing commas are invalid. |
 | name_keyword  |  string    | NO     | keyword of template name, ignore case |
 | include_executor_proxy | bool | NO | whether to include executor proxy information, default false |
 | include_subprocess | bool | NO | whether to include subprocess information, default false |
@@ -143,7 +145,7 @@ Query flow templates list of the business
 | create_time  |    string    | datetime when this flow template created         |
 | editor       |    string or null | person who edited this flow template last        |
 | edit_time    |    string    | datetime when this flow template edited          |
-| auth_actions |    array   | actions with permissions for the current user    |
+| auth_actions | array | Actions available to the user. For common flows, V3 checks task and periodic task creation against the current project. V4 lists template permissions and checks project permissions separately at creation. |
 
 #### data.category
 

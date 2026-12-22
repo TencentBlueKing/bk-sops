@@ -27,7 +27,9 @@ class TemplateImporter:
     def __init__(self, template_model_cls):
         self.template_model_cls = template_model_cls
 
-    def import_template(self, operator: str, template_data: list, project_id: str, bk_biz_id: int = None) -> dict:
+    def import_template(
+        self, operator: str, template_data: list, project_id: str, bk_biz_id: int = None, tenant_id: str = None
+    ) -> dict:
         """
         以 operator 的身份来导入若干个模板
 
@@ -58,7 +60,7 @@ class TemplateImporter:
         pipeline_version_map = {}
         source_info_map = {}
         common_child_templates = {}
-        with (transaction.atomic()):
+        with transaction.atomic():
             for td in template_data:
                 override_template_id = td["override_template_id"]
                 refer_template_config = td["refer_template_config"]
@@ -88,22 +90,31 @@ class TemplateImporter:
                             and self.template_model_cls is apps.get_model("tasktmpl3", "TaskTemplate")
                             and refer_template_config["template_type"] == "common"
                         ):
-                            # 获取项目的租户ID
-                            from gcloud.core.models import Project
+                            # 公共子流程可共享，但仍需校验目标项目的使用范围。
+                            project_tenant = tenant_id
+                            if project_tenant is None:
+                                from gcloud.core.models import Project
 
-                            project = Project.objects.get(id=project_id)
-
-                            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist 以匹配外层异常契约
-                            template = CommonTemplate.objects.tenant_get(
-                                project.tenant_id, id=template_id, is_deleted=False
-                            )
-
-                            # 检查项目可见范围
-                            result = CommonTemplate.objects.check_template_project_scope(project_id, template_id)
+                                project_tenant = Project.objects.get(id=project_id).tenant_id
+                            template = CommonTemplate.objects.tenant_get(project_tenant, id=template_id)
+                            result = CommonTemplate.objects.check_template_project_scope(str(project_id), template)
                             if not result["result"]:
                                 raise Exception(f"流程导入失败，{result['message']}")
+                        elif self.template_model_cls is CommonTemplate and tenant_id is not None:
+                            queryset = (
+                                CommonTemplate.objects.writable_by(tenant_id)
+                                if override_template_id
+                                else CommonTemplate.objects.tenant_filter(tenant_id)
+                            )
+                            template = queryset.get(id=template_id)
                         else:
-                            template = self.template_model_cls.objects.get(id=template_id)
+                            query_filters = {"id": template_id, "is_deleted": False}
+                            if self.template_model_cls is not CommonTemplate:
+                                if project_id is not None:
+                                    query_filters["project_id"] = project_id
+                                if tenant_id is not None:
+                                    query_filters["project__tenant_id"] = tenant_id
+                            template = self.template_model_cls.objects.get(**query_filters)
                     except (self.template_model_cls.DoesNotExist, CommonTemplate.DoesNotExist) as e:
                         message = _(
                             f"流程导入失败: 文件解析异常, [ID: {template_id}]的流程不存在. 请修复后重试或联系管理员处理. "

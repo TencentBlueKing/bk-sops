@@ -139,6 +139,7 @@
     import { mapState, mapActions } from 'vuex'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import RenderForm from '@/components/common/RenderForm/RenderForm.vue'
     import JsonschemaForm from './common/JsonschemaForm.vue'
     import NoData from '@/components/common/base/NoData.vue'
@@ -481,8 +482,7 @@
                         // 输入参数
                         $.atoms[plugin] = {}
                         const renderFrom = forms.renderform
-                        /* eslint-disable-next-line */
-                        eval(renderFrom)
+                        executePluginForm(renderFrom, plugin, this)
                     } else {
                         $.atoms[plugin] = inputs
                     }

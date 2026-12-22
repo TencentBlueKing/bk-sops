@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import logging
+import re
 import traceback
 
 from django.http import JsonResponse
@@ -20,12 +21,14 @@ from django.utils.translation import gettext_lazy as _
 from files.factory import BartenderFactory, ManagerFactory
 from files.models import UploadTicket
 from gcloud.conf import settings
-from gcloud.core.models import EnvironmentVariables
+from gcloud.core.models import EnvironmentVariables, Project
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 
 logger = logging.getLogger("root")
+
+SAFE_SHIMS_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _check_and_get_file_manager():
@@ -93,20 +96,50 @@ def apply_upload_ticket(request):
 
 
 def get_repo_temporary_upload_url(request):
-    bk_biz_id = request.GET.get("bk_biz_id")
+    raw_bk_biz_id = request.GET.get("bk_biz_id")
     name = request.GET.get("name")
     shims = request.GET.get("shims", "frontend_upload")
 
-    if not str(bk_biz_id) or not str(name):
-        message = _("文件上传失败: 业务ID和业务名称都应该提供.请重试, 如持续失败可联系管理员处理.  | get_repo_temporary_upload_url")
+    if raw_bk_biz_id in (None, "") or not isinstance(name, str) or not name.strip():
+        message = _("文件上传失败: 业务ID和文件名称都应该提供.请重试, 如持续失败可联系管理员处理.  | get_repo_temporary_upload_url")
         logger.error(message)
-        return JsonResponse({"result": False, "message": message})
+        return JsonResponse({"result": False, "message": message}, status=400)
+
+    try:
+        bk_biz_id = int(raw_bk_biz_id)
+    except (TypeError, ValueError):
+        message = _("文件上传失败: 业务ID必须为整数. | get_repo_temporary_upload_url")
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message}, status=400)
+
+    if not isinstance(shims, str) or not SAFE_SHIMS_PATTERN.match(shims):
+        message = _("文件上传失败: shims 参数格式不合法. | get_repo_temporary_upload_url")
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message}, status=400)
+
+    tenant_id = request.user.tenant_id
+    project = Project.objects.filter(bk_biz_id=bk_biz_id, tenant_id=tenant_id).first()
+    if not project:
+        message = _("文件上传失败: 对应项目不存在. | get_repo_temporary_upload_url")
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message}, status=404)
+
+    iam = get_iam_client(tenant_id)
+    subject = Subject("user", request.user.username)
+    action = Action(IAMMeta.PROJECT_VIEW_ACTION)
+    resources = res_factory.resources_for_project(project.id, tenant_id)
+    allow_or_raise_auth_failed(iam, IAMMeta.SYSTEM_ID, subject, action, resources, cache=True)
 
     ok, data = _check_and_get_file_manager()
     if not ok:
         return JsonResponse({"result": False, "message": data})
     file_manager = data
-    return JsonResponse(file_manager.generate_temporary_url(bk_biz_id=bk_biz_id, name=name, shims=shims))
+    try:
+        return JsonResponse(file_manager.generate_temporary_url(bk_biz_id=bk_biz_id, name=name, shims=shims))
+    except ValueError as e:
+        message = _("文件上传失败: {}. | get_repo_temporary_upload_url").format(e)
+        logger.error(message)
+        return JsonResponse({"result": False, "message": message}, status=400)
 
 
 file_upload_urlpatterns = [

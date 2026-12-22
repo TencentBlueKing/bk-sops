@@ -2,6 +2,8 @@
 
 查询任务节点执行详情
 
+节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
+
 #### 接口参数
 
 | 字段               | 类型     | 必选  | 描述                  |
@@ -10,9 +12,9 @@
 | task_id          | string | 是   | 任务ID                |
 | node_id          | string | 是   | 节点 ID               |
 | component_code   | string | 否   | 标准插件编码，请求标准插件执行详情必填 |
-| subprocess_stack | string | 否   | 子流程堆栈，json 格式的列表    |
-| loop             | int    | 否   | 节点循环次数              |
-| max_histories    | int    | 否   | MCP 请求时返回最近 N 条重试记录，默认 3。0 表示不返回。非 MCP 请求忽略此参数 |
+| subprocess_stack | string | 否   | 从外到内的子流程节点 ID 列表，使用 JSON 数组，路径须与节点匹配。 |
+| loop             | int    | 否   | 节点循环次数，从 1 开始。查询过去的循环时，若该次执行记录不存在，返回 `result=false`。 |
+| max_histories    | int    | 否   | MCP 请求时返回最近 N 条重试记录，默认 3。0 表示返回空列表。非 MCP 请求忽略此参数 |
 
 ### 请求参数示例
 
@@ -140,4 +142,4 @@
 
 当请求来源于网关MCP时，`histories` 字段仅返回最近 3 条重试记录（可通过 `max_histories` 参数调整）：
 
-- `data.histories` - 默认返回最近 3 条，`max_histories=0` 时不返回，`max_histories=N` 时返回最近 N 条
+- `data.histories` - 默认返回最近 3 条，`max_histories=0` 时返回空列表，`max_histories=N` 时返回最近 N 条

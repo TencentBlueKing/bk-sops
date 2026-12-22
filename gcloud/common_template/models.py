@@ -18,7 +18,7 @@ from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
 from gcloud import err_code
-from gcloud.constants import TENANT_MODE_CHOICES, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_CHOICES, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
 from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.exceptions import FlowExportError
 from gcloud.template_base.models import BaseTemplate, BaseTemplateManager
@@ -72,25 +72,44 @@ class CommonTemplateManager(BaseTemplateManager):
         queryset = self.tenant_filter(tenant_id, include_global)
         return queryset.get(**kwargs)
 
-    def import_operation_check(self, template_data):
-        data = super(CommonTemplateManager, self).import_operation_check(template_data)
+    def writable_by(self, tenant_id):
+        """私有流程只允许所属租户写入，全局流程仅允许 system 租户写入。"""
+        scope = Q(tenant_mode=TENANT_MODE_SINGLE, tenant_id=tenant_id)
+        if tenant_id == SYSTEM_TENANT_ID:
+            scope |= Q(tenant_mode=TENANT_MODE_GLOBAL)
+        return self.filter(scope, is_deleted=False)
+
+    def import_operation_check(self, template_data, tenant_id=None):
+        extra_filters = {"tenant_id": tenant_id} if tenant_id is not None else None
+        data = super(CommonTemplateManager, self).import_operation_check(template_data, extra_filters=extra_filters)
 
         # business template cannot override common template
         has_business_template = any(
             [tmpl.get("business_id") or tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())]
         )
-        if has_business_template:
+        has_other_tenant_template = False
+        if tenant_id is not None:
+            has_other_tenant_template = (
+                self.filter(pk__in=list(template_data["template"].keys())).exclude(tenant_id=tenant_id).exists()
+            )
+        if has_business_template or has_other_tenant_template:
             data["can_override"] = False
             data["override_template"] = []
         return data
 
     def export_templates(self, template_id_list, **kwargs):
+        tenant_id = kwargs.get("tenant_id")
+        query_filters = {"is_deleted": False}
+        if tenant_id is not None:
+            query_filters["tenant_id"] = tenant_id
         if kwargs.get("is_full"):
-            template_id_list = list(self.filter(is_deleted=False).values_list("id", flat=True))
+            template_id_list = list(self.filter(**query_filters).values_list("id", flat=True))
+        elif tenant_id is not None:
+            template_id_list = list(self.filter(id__in=template_id_list, **query_filters).values_list("id", flat=True))
 
         restricted_templates = [
             str(t["id"])
-            for t in self.filter(id__in=template_id_list).values("id", "extra_info")
+            for t in self.filter(id__in=template_id_list, **query_filters).values("id", "extra_info")
             if t.get("extra_info", {}).get("project_scope") != ["*"]
         ]
 
@@ -98,17 +117,19 @@ class CommonTemplateManager(BaseTemplateManager):
             raise FlowExportError(f"禁止导出设置了可见范围的公共流程: {', '.join(restricted_templates)}")
         return super().export_templates(template_id_list, **kwargs)
 
-    def import_templates(self, template_data, override, operator=None):
-        check_info = self.import_operation_check(template_data)
+    def import_templates(self, template_data, override, operator=None, tenant_id=None):
+        check_info = self.import_operation_check(template_data, tenant_id=tenant_id)
 
         for template in template_data["pipeline_template_data"]["template"].values():
             fill_default_version_to_service_activities(template["tree"])
 
         # operation validation check
         if override and (not check_info["can_override"]):
-            message = _("流程导入失败, 不能使用项目流程覆盖公共流程, 请检查后重试 | import_templates")
+            message = _("流程导入失败, 不能使用项目流程覆盖公共流程或跨租户覆盖模板, 请检查后重试 | import_templates")
             logger.error(message)
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
+
+        resolved_tenant_id = tenant_id if tenant_id is not None else get_current_tenant_id()
 
         def defaults_getter(template_dict):
             return {
@@ -118,7 +139,7 @@ class CommonTemplateManager(BaseTemplateManager):
                 "time_out": template_dict["time_out"],
                 "pipeline_template_id": template_dict["pipeline_template_id"],
                 "is_deleted": False,
-                "tenant_id": get_current_tenant_id(),
+                "tenant_id": resolved_tenant_id,
             }
 
         return super(CommonTemplateManager, self)._perform_import(
@@ -133,7 +154,7 @@ class CommonTemplateManager(BaseTemplateManager):
         if not isinstance(template, CommonTemplate):
             template = self.get(id=template)
 
-        project_scope = template.extra_info.get("project_scope")
+        project_scope = template.extra_info.get("project_scope") or []
         if not ("*" in project_scope or project_id in project_scope):
             return {"result": False, "message": f"项目{project_id}不在公共流程{template.id}的使用范围内"}
         return {"result": True}
@@ -151,7 +172,7 @@ class CommonTemplate(BaseTemplate):
         default=TENANT_MODE_SINGLE,
         choices=TENANT_MODE_CHOICES,
         db_index=True,
-        help_text=_("single: 单租户（仅本租户可见）; global: 全租户（所有租户可见）")
+        help_text=_("single: 单租户（仅本租户可见）; global: 全租户（所有租户可见）"),
     )
     extra_info = models.JSONField(_("额外信息"), default=get_default_project_scope)
 

@@ -62,7 +62,7 @@
                     </div>
                 </div>
             </bk-option>
-            <div slot="extension" @click="jumpToOther">
+            <div slot="extension" @click="applyForBusinessPermission">
                 <i class="bk-icon icon-plus-circle"></i>
                 {{ $t('申请业务权限') }}
             </div>
@@ -233,10 +233,6 @@
                         this.$emit('reloadHome')
                     })
                 }
-            },
-            // 这里统一直接用后端提供的 host 跳转
-            jumpToOther () {
-                this.applyForPermission(['project_view'])
             },
             async handleFavorToggle (option) {
                 try {

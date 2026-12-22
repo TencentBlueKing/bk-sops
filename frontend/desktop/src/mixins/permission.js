@@ -1,6 +1,36 @@
 import bus from '@/utils/bus.js'
+import { normalizeIamApplyUrlError, normalizeIamApplyUrlResponse } from '@/utils/iamApplyUrl.js'
+
 const permission = {
     methods: {
+        async applyForBusinessPermission () {
+            // Open the tab in the click handler before waiting for IAM.
+            const tab = window.open('about:blank', '_blank')
+            if (!tab) {
+                this.$bkMessage({ theme: 'error', message: this.$t('浏览器拦截了权限申请窗口，请允许弹窗后重试') })
+                return
+            }
+            tab.opener = null
+
+            const fallbackMessage = this.$t('获取权限申请链接失败')
+            let error
+            try {
+                // The backend uses the current SOPS system and tenant. Project scope is selected in IAM.
+                const response = await this.$store.dispatch('getIamUrl', { actions: [{ id: 'project_view' }] })
+                const result = normalizeIamApplyUrlResponse(response, fallbackMessage)
+                if (result.url) {
+                    if (!tab.closed) {
+                        tab.location.replace(result.url)
+                    }
+                    return
+                }
+                error = result.error
+            } catch (e) {
+                error = normalizeIamApplyUrlError(e, fallbackMessage)
+            }
+            tab.close()
+            this.$bkMessage({ theme: 'error', message: error })
+        },
         /**
          * 判断当前权限是否满足需要的权限
          * @param {Array} reqPermission 需要申请的权限

@@ -27,8 +27,8 @@ from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.common_template.signals import post_template_save_commit
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.contrib.audit.utils import bk_audit_add_event
 from gcloud.contrib.collection.models import Collection
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -46,6 +46,7 @@ from gcloud.core.apis.drf.serilaziers.common_template import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.models import Action
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
 from gcloud.taskflow3.models import TaskConfig
@@ -203,7 +204,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
             obj["is_collected"] = 1 if obj["id"] in collection_template_ids else 0
             obj["collection_id"] = collection_id_template_id_map.get(obj["id"], -1)
             if obj["id"] in templates:
-                obj["auth_actions"].append(IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION)
+                obj["auth_actions"].extend(backend_class().common_create_actions())
         return self.get_paginated_response(data) if page is not None else Response(data)
 
     @staticmethod

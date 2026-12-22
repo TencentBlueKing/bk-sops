@@ -37,7 +37,18 @@ TEST_TEMPLATE_ID = "1"
 TEST_TASKFLOW_ID = "2"
 TEST_TASKFLOW_URL = "url"
 TEST_TASKFLOW_PIPELINE_TREE = "pipeline_tree"
-TEST_PIPELINE_TREE = {"constants": {"key1": {"value": ""}}}
+TEST_PIPELINE_TREE = {
+    "activities": {
+        "act_1": {
+            "id": "act_1",
+            "name": "node1",
+            "type": "ServiceActivity",
+            "optional": False,
+            "component": {"code": "demo", "data": {}},
+        }
+    },
+    "constants": {"key1": {"value": ""}},
+}
 
 
 class CreateTaskAPITest(APITest):
@@ -260,7 +271,7 @@ class CreateTaskAPITest(APITest):
     def test_create_task__success_with_tree(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
         proj = MockProject(
             project_id=TEST_PROJECT_ID,
             name=TEST_PROJECT_NAME,
@@ -298,7 +309,10 @@ class CreateTaskAPITest(APITest):
                     name="name",
                     creator=TEST_USERNAME,
                     description="",
-                    pipeline_tree={"constants": {"key1": {"value": "value1"}}},
+                    pipeline_tree={
+                        "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
+                        "constants": {"key1": {"value": "value1"}},
+                    },
                 )
 
                 TaskFlowInstance.objects.create.assert_called_once_with(
@@ -811,7 +825,7 @@ class CreateTaskAPITest(APITest):
     def test_create_task__validate_pipeline_tree_error(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
 
         with mock.patch(
             TASKTEMPLATE_SELECT_RELATE,
@@ -844,7 +858,9 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
             COMMONTEMPLATE_TENANT_FILTER,
@@ -895,7 +911,7 @@ class CreateTaskAPITest(APITest):
     def test_create_task__create_pipeline_instance_error(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
 
         with mock.patch(
             TASKTEMPLATE_SELECT_RELATE,
@@ -932,7 +948,9 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
             COMMONTEMPLATE_TENANT_FILTER,
@@ -988,7 +1006,7 @@ class CreateTaskAPITest(APITest):
     def test_create_task_success_with_execute_task_nodes(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
 
         with mock.patch(
             TASKTEMPLATE_SELECT_RELATE,
@@ -1026,7 +1044,9 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
             COMMONTEMPLATE_TENANT_FILTER,
@@ -1089,10 +1109,8 @@ class CreateTaskAPITest(APITest):
         旧逻辑直接保存字符串 "v1,v2"，运行时 process_info_value 会把它当作单个选项，
         导致无法匹配两个独立选项。此处断言创建后的 value 已转换为 ["v1", "v2"]。
         """
-        pt1 = MockPipelineTemplate(id=1, name="pt1")
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
-
         pipeline_tree = {
+            "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
             "constants": {
                 "key1": {
                     "is_meta": True,
@@ -1104,8 +1122,10 @@ class CreateTaskAPITest(APITest):
                         "default": " v1 , v2 ",
                     },
                 }
-            }
+            },
         }
+        pt1 = MockPipelineTemplate(id=1, name="pt1")
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(pipeline_tree))
 
         with mock.patch(TASKTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet(get_result=tmpl))):
             response = self.client.post(
@@ -1153,10 +1173,8 @@ class CreateTaskAPITest(APITest):
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE_INSTANCE, MagicMock(return_value=TEST_DATA))
     def test_create_task__text_value_select_single_default_keep_string(self):
         """文本值下拉框单选默认值未传覆盖参数时，应保持原字符串，不做拆分。"""
-        pt1 = MockPipelineTemplate(id=1, name="pt1")
-        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1)
-
         pipeline_tree = {
+            "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
             "constants": {
                 "key1": {
                     "is_meta": True,
@@ -1168,8 +1186,10 @@ class CreateTaskAPITest(APITest):
                         "default": "v1",
                     },
                 }
-            }
+            },
         }
+        pt1 = MockPipelineTemplate(id=1, name="pt1")
+        tmpl = MockTaskTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(pipeline_tree))
 
         with mock.patch(TASKTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet(get_result=tmpl))):
             response = self.client.post(

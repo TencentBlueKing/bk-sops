@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 import json
 
 from django.utils.translation import gettext_lazy as _
+from pipeline.exceptions import PipelineException
 from rest_framework import serializers
 
 from gcloud.common_template.models import CommonTemplate
@@ -20,7 +21,9 @@ from gcloud.constants import DATETIME_FORMAT, TASK_CATEGORY
 from gcloud.core.apis.drf.serilaziers.project import ProjectSerializer
 from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.utils.validate import OutboundCallbackValidator
 
 
 class BaseTaskTemplateSerializer(BaseTemplateSerializer):
@@ -91,8 +94,21 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
     def validate(self, attrs):
         pipeline_tree = json.loads(attrs["pipeline_tree"])
         project_id = attrs["project"].id
+        self._validate_ai_notify_group(attrs.get("ai_notify_group"))
 
-        for activity in pipeline_tree.get("activities").values():
+        user = getattr(self.context.get("request"), "user", None)
+        username = getattr(user, "username", "")
+        old_pipeline_tree = (
+            self.instance.pipeline_tree
+            if self.instance is not None and getattr(self.instance, "pipeline_template_id", None)
+            else None
+        )
+        try:
+            validate_executor_proxy(pipeline_tree, username, template_pipeline_tree=old_pipeline_tree)
+        except PipelineException as e:
+            raise serializers.ValidationError(str(e))
+
+        for activity in pipeline_tree.get("activities", {}).values():
             if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":
                 continue
             common_template_id = activity.get("template_id")
@@ -100,6 +116,20 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
             if not result["result"]:
                 raise serializers.ValidationError(f"保存流程失败，{result['message']}")
         return attrs
+
+    @staticmethod
+    def _validate_ai_notify_group(ai_notify_group):
+        if not isinstance(ai_notify_group, dict):
+            return
+        for group_config in ai_notify_group.values():
+            if not isinstance(group_config, dict):
+                continue
+            webhook = group_config.get("web_hook")
+            if not webhook:
+                continue
+            valid_url, _allowed_domains = OutboundCallbackValidator.validate_ai_notify_webhook(webhook)
+            if not valid_url:
+                raise serializers.ValidationError("AI notify webhook host is not allowed")
 
     class Meta:
         model = TaskTemplate

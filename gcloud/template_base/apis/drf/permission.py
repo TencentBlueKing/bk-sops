@@ -14,12 +14,12 @@ from rest_framework import permissions
 from rest_framework.exceptions import PermissionDenied
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import TENANT_MODE_GLOBAL
 from gcloud.iam_auth import IAMMeta, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.creator import is_flow_creator
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.template_base.domains.template_manager import TemplateManager
 from gcloud.template_base.models import DefaultTemplateScheme
 
 
@@ -32,13 +32,11 @@ class TemplatePermissionMixin:
         "project": {
             "delete_action": Action(IAMMeta.FLOW_DELETE_ACTION),
             "model": TaskTemplate,
-            "tenant_filter": "project__tenant_id",
             "resource_func": res_factory.resources_for_flow_obj,
         },
         "common": {
             "delete_action": Action(IAMMeta.COMMON_FLOW_DELETE_ACTION),
             "model": CommonTemplate,
-            "tenant_filter": "tenant_id",
             "resource_func": res_factory.resources_for_common_flow_obj,
         },
     }
@@ -55,30 +53,7 @@ class TemplatePermissionMixin:
         tenant_id = request.user.tenant_id
         config = self.iam_mapping_config[self.template_type]
 
-        # 对公共流程使用 tenant_filter 方法以支持 tenant_mode（global/single）
-        if config["model"] == CommonTemplate:
-            templates = list(
-                config["model"]
-                .objects.select_related("pipeline_template")
-                .tenant_filter(tenant_id)
-                .filter(id__in=template_ids, is_deleted=False)
-            )
-
-            # 安全检查：全租户流程只能由创建者租户删除
-            # 理念：全租户流程"读共享、写隔离"
-            for template in templates:
-                if template.tenant_mode == TENANT_MODE_GLOBAL and template.tenant_id != tenant_id:
-                    raise PermissionDenied(
-                        "Cannot delete global template created by other tenant. "
-                        "Global templates can only be deleted by the creator tenant."
-                    )
-        else:
-            templates = list(
-                config["model"]
-                .objects.select_related("pipeline_template")
-                .filter(id__in=template_ids, is_deleted=False, **{config["tenant_filter"]: tenant_id})
-            )
-
+        templates = list(TemplateManager(config["model"]).templates_for_batch_delete(template_ids, tenant_id))
         if len(templates) != len(template_ids):
             # Do not expose whether an ID belongs to another tenant or does not exist.
             raise PermissionDenied("template does not exist in current tenant")

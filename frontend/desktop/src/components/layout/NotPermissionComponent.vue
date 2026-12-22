@@ -2,14 +2,14 @@
     <div class="project-guide-page">
         <div class="guide-item">
             <p class="title">{{ $t('获取权限') }}</p>
-            <img class="desc-img" :src="notPermissionUrl" alt="">
+            <img class="desc-img" :src="notPermissionUrl" alt="" />
             <p>{{ $t('已有业务，但尚未获取资源') }}</p>
             <p>{{ $t('前往权限中心申请相关的业务权限') }}</p>
-            <bk-button @click="applyForPermission(['project_view'])">{{ $t('申请业务权限') }}</bk-button>
+            <bk-button @click="applyForBusinessPermission">{{ $t('申请业务权限') }}</bk-button>
         </div>
         <div class="guide-item">
             <p class="title">{{ $t('新接入业务') }}</p>
-            <img class="desc-img" :src="addBizUrl" alt="">
+            <img class="desc-img" :src="addBizUrl" alt="" />
             <p>{{ $t('还没有接入新的业务') }}</p>
             <p>{{ $t('需要前往配置平台新建业务') }}</p>
             <bk-button @click="jumpToCmdbCreate">{{ $t('创建新业务') }}</bk-button>

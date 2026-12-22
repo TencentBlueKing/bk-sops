@@ -14,6 +14,8 @@ import datetime
 import importlib
 import os
 import sys
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from hashlib import sha256
 from urllib.parse import urljoin, urlparse
 
 from bamboo_engine.config import Settings as BambooSettings
@@ -126,7 +128,7 @@ INSTALLED_APPS += (
     "apigw_manager.apigw",
     "bk_notice_sdk",
     "bk_audit.contrib.bk_audit",
-    "webhook",
+    "gcloud.utils.webhook_app.SopsWebhookConfig",
 )
 
 # 流程卡住治理 M1：诊断 app 随 bamboo-pipeline>=4.0.4 提供。
@@ -260,7 +262,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.12"
+STATIC_VERSION = "3.35.19"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 APIGW_DOCS_VERSION = STATIC_VERSION + "+" + str(DEPLOY_DATETIME)
 
@@ -411,7 +413,9 @@ DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-# IAM V4 仅复用平台已有配置，不要求额外注入 IAM V4 环境变量。
+# 未指定版本时，保留原来的 V4 部署注册流程。显式选择 V4 时先检查 IAM 已迁移的模型。
+IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
+IAM_VERSION_EXPLICIT = "BKAPP_IAM_VERSION" in os.environ
 BK_IAM_SYSTEM_ID = BK_APP_CODE
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
@@ -424,7 +428,7 @@ IAM_V4_CALLBACK_TOKEN_CACHE_SECONDS = 300
 IAM_V4_MODEL_REGISTRATION_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "system"
 IAM_V4_SYSTEM_MANAGERS = tuple(item.strip() for item in env.BK_APIGW_MANAGER_MAINTAINERS if item.strip())
 
-# 既有发布开关：仅控制 migration 是否调用外部 IAM V4 注册接口。
+# 仅跳过发布阶段的 IAM V4 模型注册与检查，运行时鉴权仍然生效。
 # Django test 创建临时数据库时也会执行 migration，此时不得写入真实 IAM。
 BK_IAM_SKIP = env.BK_IAM_SKIP or IS_RUNNING_TESTS
 
@@ -754,9 +758,26 @@ for _setting in dir(ver_settings):
         locals()[_setting] = getattr(ver_settings, _setting)
 
 # 若用户通过环境变量配置了 BKAPP_CALLBACK_KEY，则覆盖 ver_settings 中的默认值；
-# 未配置时沿用 ver_settings 内置的默认密钥（仅建议本地开发使用，生产部署请务必显式配置）
+# 生产和预发布必须显式配置；测试和本地开发从 SECRET_KEY 派生，不再使用源码中的公开密钥。
 if env.BKAPP_CALLBACK_KEY:
+    try:
+        CALLBACK_KEY = urlsafe_b64decode(env.BKAPP_CALLBACK_KEY.encode("utf-8"))
+    except Exception:
+        raise Exception("BKAPP_CALLBACK_KEY must be a URL-safe base64 Fernet key")
+    if len(CALLBACK_KEY) != 32:
+        raise Exception("BKAPP_CALLBACK_KEY must decode to 32 bytes")
     CALLBACK_KEY = env.BKAPP_CALLBACK_KEY.encode("utf-8")
+elif IS_RUNNING_TESTS or (
+    os.getenv("BKPAAS_ENVIRONMENT") not in ("prod", "stag")
+    and os.getenv("BK_ENV", "development") not in ("production", "testing")
+):
+    CALLBACK_KEY = urlsafe_b64encode(sha256(SECRET_KEY.encode("utf-8")).digest())
+else:
+    raise Exception("BKAPP_CALLBACK_KEY is required outside local development and tests")
+
+# Fernet 外壳自带签发时间。等待类节点的等待时长没有统一上限，默认 0 表示不限制；
+# 配置正整数（秒）后，超过该时长的回调地址会被拒绝。
+NODE_CALLBACK_TOKEN_TTL = int(os.getenv("BKAPP_NODE_CALLBACK_TOKEN_TTL", "0")) or None
 
 # version log config
 VERSION_LOG = {"FILE_TIME_FORMAT": "%Y-%m-%d", "LATEST_VERSION_INFORM": True, "LANGUAGE_MAPPINGS": {"en": "en"}}
@@ -988,6 +1009,11 @@ PLUGIN_DISTRIBUTOR_NAME = env.PLUGIN_DISTRIBUTOR_NAME or APP_CODE
 BK_IAM_APIGATEWAY_STAGE = os.getenv("BK_IAM_APIGATEWAY_STAGE", "prod")
 BK_IAM_APIGATEWAY_URL = env.BK_APIGW_URL_TMPL.format(api_name="bk-iam").rstrip("/") + "/"
 BK_IAM_APIGATEWAY_URL = urljoin(BK_IAM_APIGATEWAY_URL, BK_IAM_APIGATEWAY_STAGE)
+IAM_V3_INNER_HOST = os.getenv("BK_IAM_V3_INNER_HOST") or os.getenv("BK_IAM_HOST", "")
+# 多租户 V3 通过权限中心网关传递租户。单租户继续兼容 7.2 的 IAM 直连及 ESB。
+IAM_V3_GATEWAY = env.BK_IAM_APIGW_HOST
+if not IAM_V3_GATEWAY and (env.ENABLE_MULTI_TENANT_MODE or not (IAM_V3_INNER_HOST and BK_PAAS_ESB_HOST)):
+    IAM_V3_GATEWAY = BK_IAM_APIGATEWAY_URL
 
 # 节点日志持久化时间
 LOG_PERSISTENT_DAYS = env.BK_NODE_LOG_PERSISTENT_DAYS
@@ -1198,6 +1224,12 @@ IS_GLOBAL_TENANT = True
 # 允许的HTTP插件域名
 ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = env.ENABLE_HTTP_PLUGIN_DOMAINS_CHECK
 ALLOWED_HTTP_PLUGIN_DOMAINS = env.ALLOWED_HTTP_PLUGIN_DOMAINS
+HTTP_PLUGIN_VERIFY_SSL = env.HTTP_PLUGIN_VERIFY_SSL
+HTTP_PLUGIN_MAX_REDIRECTS = env.HTTP_PLUGIN_MAX_REDIRECTS
+ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = env.ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK
+ALLOWED_OUTBOUND_CALLBACK_DOMAINS = env.ALLOWED_OUTBOUND_CALLBACK_DOMAINS
+ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP = env.ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP
+ALLOWED_AI_NOTIFY_WEBHOOK_DOMAINS = env.ALLOWED_AI_NOTIFY_WEBHOOK_DOMAINS
 
 
 # 定义一个补丁来兼容 MySQL 5.7

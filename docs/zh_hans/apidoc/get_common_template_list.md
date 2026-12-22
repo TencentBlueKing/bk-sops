@@ -91,7 +91,7 @@
 |  create_time      |    string    |      模板创建时间   |
 |  editor      |    string 或者 null    |      模板编辑人   |
 |  edit_time      |    string   |      模板最新编辑时间   |
-|  auth_actions      |    array   |      用户对该资源有权限的操作   |
+| auth_actions | array | 当前用户可用的操作。V3 可包含新建公共流程（common_flow_create）。本接口不指定项目，创建任务和周期任务时还会校验目标项目。 |
 
 #### data.category
 

@@ -12,6 +12,16 @@ const {
     openIamApplyUrl
 } = await import(moduleUrl)
 
+const permissionSource = await readFile(new URL('../src/mixins/permission.js', import.meta.url), 'utf8')
+const { default: permission } = await import(
+    `data:text/javascript;base64,${Buffer.from(
+        permissionSource
+            .replace("'@/utils/bus.js'", "'data:text/javascript,export default {}'")
+            .replace("'@/utils/iamApplyUrl.js'", JSON.stringify(moduleUrl))
+    ).toString('base64')}`
+)
+globalThis.window = { open () {} }
+
 test('normalizes a successful IAM apply URL', () => {
     assert.deepEqual(
         normalizeIamApplyUrlResponse(
@@ -42,13 +52,52 @@ test('normalizes both direct and Axios-style error payloads', () => {
     )
 })
 
-test('opens only HTTP(S) URLs', () => {
-    const calls = []
-    globalThis.window = { open: (...args) => calls.push(args) }
-
+test('opens only HTTP(S) URLs', (t) => {
+    const open = t.mock.method(globalThis.window, 'open')
     assert.equal(openIamApplyUrl('about:blank'), false)
     assert.equal(openIamApplyUrl('https://iam.example.com/apply'), true)
-    assert.deepEqual(calls, [['https://iam.example.com/apply', '_blank', 'noopener']])
+    assert.deepEqual(open.mock.calls.map(call => call.arguments), [['https://iam.example.com/apply', '_blank', 'noopener']])
+})
+
+test('business application opens a tab before requesting an unscoped project permission URL', async (t) => {
+    const tab = { opener: {}, location: { replace: t.mock.fn() } }
+    const open = t.mock.method(globalThis.window, 'open', () => tab)
+    let resolve
+    const response = new Promise(resolveResponse => { resolve = resolveResponse })
+    const dispatch = t.mock.fn(() => {
+        assert.equal(open.mock.callCount(), 1)
+        assert.equal(tab.opener, null)
+        return response
+    })
+    const context = { $store: { dispatch }, $t: text => text, $bkMessage: t.mock.fn() }
+
+    const applying = permission.methods.applyForBusinessPermission.call(context)
+    assert.deepEqual(open.mock.calls[0].arguments, ['about:blank', '_blank'])
+    assert.deepEqual(dispatch.mock.calls[0].arguments, ['getIamUrl', { actions: [{ id: 'project_view' }] }])
+    assert.equal(tab.location.replace.mock.callCount(), 0)
+    resolve({ result: true, data: { url: 'https://iam.example.com/apply' } })
+    await applying
+    assert.deepEqual(tab.location.replace.mock.calls[0].arguments, ['https://iam.example.com/apply'])
+    assert.equal(context.$bkMessage.mock.callCount(), 0)
+})
+
+test('business application reports blocked windows and closes the tab when IAM fails', async (t) => {
+    const tab = { close: t.mock.fn(), location: { replace: t.mock.fn() } }
+    const open = t.mock.method(globalThis.window, 'open', () => null)
+    const dispatch = t.mock.fn(async () => {
+        throw Object.assign(new Error('IAM unavailable'), { data: { code: 503, msg: { request_id: 'req-3' } } })
+    })
+    const context = { $store: { dispatch }, $t: text => text, $bkMessage: t.mock.fn() }
+
+    await permission.methods.applyForBusinessPermission.call(context)
+    assert.equal(dispatch.mock.callCount(), 0)
+    assert.match(context.$bkMessage.mock.calls[0].arguments[0].message, /浏览器拦截/)
+
+    open.mock.mockImplementation(() => tab)
+    await permission.methods.applyForBusinessPermission.call(context)
+    assert.equal(tab.close.mock.callCount(), 1)
+    assert.equal(tab.location.replace.mock.callCount(), 0)
+    assert.match(context.$bkMessage.mock.calls[1].arguments[0].message, /trace-id: req-3/)
 })
 
 test('merges distinct JOB actions and resource instances without mutating the current popup', () => {

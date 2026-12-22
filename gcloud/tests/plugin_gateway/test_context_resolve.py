@@ -170,3 +170,42 @@ class PluginGatewayContextResolveTestCase(TestCase):
                 scope_type="space",
                 scope_value="missing",
             )
+
+    def test_resolve_run_context_filters_biz_scope_by_tenant(self):
+        project_a = Project.objects.create(
+            name="biz_shared_a", creator="admin", bk_biz_id=500, from_cmdb=True, tenant_id="tenant-a"
+        )
+        project_b = Project.objects.create(
+            name="biz_shared_b", creator="admin", bk_biz_id=500, from_cmdb=True, tenant_id="tenant-b"
+        )
+
+        resolved_a = PluginGatewayContextService.resolve_run_context(
+            self.source_config, {"scope_type": "biz", "scope_value": "500"}, tenant_id="tenant-a"
+        )
+        resolved_b = PluginGatewayContextService.resolve_run_context(
+            self.source_config, {"scope_type": "biz", "scope_value": "500"}, tenant_id="tenant-b"
+        )
+
+        self.assertEqual(resolved_a["project_id"], project_a.id)
+        self.assertEqual(resolved_b["project_id"], project_b.id)
+
+    def test_resolve_run_context_rejects_mismatched_tenant_for_mapped_and_default_project(self):
+        self.source_config.default_project_id = self.project.id
+        self.source_config.save(update_fields=["default_project_id"])
+
+        with self.assertRaises(PluginGatewayContextResolveError):
+            PluginGatewayContextService.resolve_run_context(
+                self.source_config, {"scope_type": "space", "scope_value": "88"}, tenant_id="other-tenant"
+            )
+
+        with self.assertRaises(PluginGatewayContextResolveError):
+            PluginGatewayContextService.resolve_run_context(self.source_config, {}, tenant_id="other-tenant")
+
+    def test_resolve_form_context_enforces_tenant_id(self):
+        with self.assertRaises(PluginGatewayContextResolveError):
+            PluginGatewayContextService.resolve_form_context(
+                source_config=self.source_config,
+                scope_type="space",
+                scope_value="88",
+                tenant_id="other-tenant",
+            )

@@ -83,6 +83,9 @@ class MockBaseTemplateManagerModel(object):
             return [template]
         return self
 
+    def select_for_update(self):
+        return self
+
     def values_list(self, pipeline_template_id, flat):
         return []
 

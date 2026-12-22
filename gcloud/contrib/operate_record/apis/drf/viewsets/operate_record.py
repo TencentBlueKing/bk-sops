@@ -22,21 +22,25 @@ from gcloud.contrib.operate_record.models import TaskOperateRecord, TemplateOper
 from gcloud.core.apis.drf.exceptions import ObjectDoesNotExistException
 from gcloud.core.apis.drf.permission import IamPermission, IamPermissionInfo
 from gcloud.core.apis.drf.viewsets import GcloudListViewSet
-from gcloud.iam_auth import IAMMeta, res_factory
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.policies import operation_record_permission
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
 
 
-class TemplateOperateRecordSetPermission(IamPermission):
-    actions = {
-        "list": IamPermissionInfo(IAMMeta.FLOW_VIEW_ACTION, res_factory.resources_for_flow, id_field="instance_id"),
-    }
+class OperateRecordSetPermission(IamPermission):
+    @property
+    def actions(self):
+        action, factory, field = operation_record_permission(self.resource_type)
+        return {"list": IamPermissionInfo(action, factory, id_field=field)}
 
 
-class TaskOperateRecordSetPermission(IamPermission):
-    actions = {
-        "list": IamPermissionInfo(IAMMeta.TASK_VIEW_ACTION, res_factory.resources_for_task, id_field="instance_id"),
-    }
+class TemplateOperateRecordSetPermission(OperateRecordSetPermission):
+    resource_type = IAMMeta.FLOW_RESOURCE
+
+
+class TaskOperateRecordSetPermission(OperateRecordSetPermission):
+    resource_type = IAMMeta.TASK_RESOURCE
 
 
 class TaskOperateRecordSetViewSet(GcloudListViewSet):

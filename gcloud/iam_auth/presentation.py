@@ -2,6 +2,7 @@ from collections import OrderedDict
 
 from django.conf import settings
 
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.conf import ACTIONS_BY_ID, RESOURCE_NAMES
 from gcloud.iam_auth.topology import parse_iam_path
 
@@ -30,7 +31,7 @@ def _instance_chain(resource):
 
 def serialize_missing_permissions(checks):
     actions = OrderedDict()
-    for check in checks:
+    for check in backend_class().checks_for_payload(checks):
         action_meta = ACTIONS_BY_ID[check.action_id]
         action = actions.setdefault(
             check.action_id,

@@ -33,6 +33,7 @@ plat_reg = re.compile(r"(\d+:)")
 
 
 class BaseAllBizJobExecuteJobPlanService(Jobv3Service, GetJobTargetServerMixin):
+    allow_cross_biz = True
     need_get_sops_var = True
 
     biz_scope_type = JobBizScopeType.BIZ_SET.value
@@ -66,7 +67,9 @@ class BaseAllBizJobExecuteJobPlanService(Jobv3Service, GetJobTargetServerMixin):
                     item_schema=ObjectItemSchema(
                         description=_("全局变量"),
                         property_schemas={
-                            "type": IntItemSchema(description=_("变量类型，字符串(1) 命名空间(2) IP(3) 密码(4) 数组(5)")),
+                            "type": IntItemSchema(
+                                description=_("变量类型，字符串(1) 命名空间(2) IP(3) 密码(4) 数组(5)")
+                            ),
                             "name": StringItemSchema(description=_("变量名")),
                             "value": StringItemSchema(description=_("变量值")),
                         },

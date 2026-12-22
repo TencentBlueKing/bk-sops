@@ -27,7 +27,7 @@ class SyncAgentSwitchTest(unittest.TestCase):
                 initializer.assert_not_called()
                 self.assertIn("已跳过", stdout.getvalue())
 
-    @patch.object(sync_agent, "BkaiInit")
+    @patch.object(sync_agent, "BkaiInit", autospec=True)
     def test_explicit_true_values_sync_once(self, initializer):
         settings = SimpleNamespace(
             BK_API_URL_TMPL="https://{api_name}.example.com",
@@ -35,15 +35,43 @@ class SyncAgentSwitchTest(unittest.TestCase):
             APP_CODE="example-app",
             SECRET_KEY="test-only",
             BASE_DIR=str(ROOT),
+            ENABLE_MULTI_TENANT_MODE=False,
         )
         for value in ("1", "true", "True", " TRUE ", "yes", "on"):
             with self.subTest(value=value), patch.dict(os.environ, {"BKAI_SYNC_ENABLED": value}, clear=True):
                 initializer.reset_mock()
                 with patch.object(sync_agent, "settings", settings):
                     sync_agent.Command(stdout=io.StringIO()).handle()
+                self.assertIs(initializer.call_args.kwargs["multi_tenant_mode"], False)
+                self.assertEqual(initializer.call_args.kwargs["space"], "system-bkaidev")
+                self.assertEqual(initializer.call_args.kwargs["variables"]["GENERATE_TYPE"], "space")
+                self.assertNotIn("username", initializer.call_args.kwargs)
+                initializer.return_value.plan.assert_called_once_with(
+                    str(ROOT / "ai-agent/bkai.yaml"), publish=True, publish_config_only=False
+                )
                 initializer.return_value.sync.assert_called_once_with(
                     str(ROOT / "ai-agent/bkai.yaml"), publish=True, publish_config_only=False
                 )
+
+    @patch.object(sync_agent, "BkaiInit", autospec=True)
+    def test_multi_tenant_uses_configured_tenant_and_global_scope(self, initializer):
+        settings = SimpleNamespace(
+            BK_API_URL_TMPL="https://{api_name}.example.com",
+            BK_APIGW_STAGE_NAME="prod",
+            APP_CODE="example-app",
+            SECRET_KEY="test-only",
+            BASE_DIR=str(ROOT),
+            ENABLE_MULTI_TENANT_MODE=True,
+        )
+        env = {"BKAI_SYNC_ENABLED": "1", "BKAI_TENANT_ID": "example"}
+        with patch.dict(os.environ, env, clear=True), patch.object(sync_agent, "settings", settings):
+            sync_agent.Command(stdout=io.StringIO()).handle()
+
+        options = initializer.call_args.kwargs
+        self.assertIs(options["multi_tenant_mode"], True)
+        self.assertEqual(options["tenant_id"], "example")
+        self.assertEqual(options["space"], "system-bkaidev")
+        self.assertEqual(options["variables"]["GENERATE_TYPE"], "global")
 
 
 class AgentPackageSafetyTest(unittest.TestCase):
@@ -54,9 +82,12 @@ class AgentPackageSafetyTest(unittest.TestCase):
         cls.gateway = yaml.safe_load(Engine().from_string(definition).render(Context({})))
 
     def test_package_validation_does_not_include_knowledgebase_imports(self):
-        report = BkaiInit().validate(ROOT / "ai-agent/bkai.yaml")
-        self.assertTrue(report.events)
-        self.assertNotIn("KnowledgeBase", {event.kind for event in report.events})
+        for space, generate_type in (("bkaidev", "space"), ("system-bkaidev", "global")):
+            with self.subTest(generate_type=generate_type):
+                initializer = BkaiInit(space=space, variables={"GENERATE_TYPE": generate_type})
+                report = initializer.validate(ROOT / "ai-agent/bkai.yaml")
+                self.assertTrue(report.events)
+                self.assertNotIn("KnowledgeBase", {event.kind for event in report.events})
         # Omitting this field preserves existing bindings rather than sending an empty list.
         self.assertNotIn("knowledgebases", self.agent["spec"])
 

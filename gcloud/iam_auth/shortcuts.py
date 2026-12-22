@@ -1,14 +1,11 @@
-"""Compatibility entry points backed exclusively by IAM V4.
+"""Legacy request interface shared by both IAM versions."""
 
-The public function name is retained to limit churn in older business modules;
-it no longer constructs or calls ``iam.IAM`` / the IAM V3 API client.
-"""
-
+from django.conf import settings
 from django.db.models import Q
 
 from gcloud.iam_auth.apply_service import ApplyService, checks_from_permission_payload
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES
-from gcloud.iam_auth.exceptions import IAMPermissionDenied, IAMResourceNotFound, IAMV4ProtocolError
+from gcloud.iam_auth.exceptions import IAMApplyRejected, IAMPermissionDenied, IAMResourceNotFound, IAMV4ProtocolError
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 from gcloud.iam_auth.service import PermissionService
 from gcloud.iam_auth.types import PermissionCheck
@@ -29,7 +26,7 @@ def _resource_for_action(action_id, resources):
     return resource
 
 
-class IAMV4PermissionAdapter:
+class PermissionAdapter:
     def __init__(self, tenant_id):
         self.tenant_id = tenant_id
         self.service = PermissionService()
@@ -89,15 +86,19 @@ class IAMV4PermissionAdapter:
         return Q(**{"{}__in".format(orm_field): ids})
 
     def get_apply_url(self, application):
-        """Rebuild every resource and ancestor from the tenant database."""
-
-        checks = checks_from_permission_payload(application, self.tenant_id)
-        url = ApplyService().generate_url(self.tenant_id, checks)
+        """Plugin errors can carry another system's V3 permission application."""
+        try:
+            if settings.IAM_VERSION == "v3" and application.get("system_id") not in (None, settings.BK_IAM_SYSTEM_ID):
+                return True, "", ApplyService().generate_external_url(self.tenant_id, application)
+            checks = checks_from_permission_payload(application, self.tenant_id)
+            url = ApplyService().generate_url(self.tenant_id, checks)
+        except IAMApplyRejected as error:
+            return False, str(error), ""
         return True, "", url
 
 
 def get_iam_client(tenant_id):
-    return IAMV4PermissionAdapter(tenant_id)
+    return PermissionAdapter(tenant_id)
 
 
 def allow_or_raise_auth_failed(iam, system, subject, action, resources, cache=False):

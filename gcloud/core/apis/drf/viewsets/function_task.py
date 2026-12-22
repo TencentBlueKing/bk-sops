@@ -19,6 +19,7 @@ from gcloud.core.apis.drf.resource_helpers import ViewSetResourceHelper
 from gcloud.core.apis.drf.serilaziers.function_task import FunctionTaskSerializer
 from gcloud.core.apis.drf.viewsets import GcloudListViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.conf import TASK_ACTIONS
 from gcloud.iam_auth.scope_resolver import ScopeResolver
 
@@ -59,7 +60,7 @@ class FunctionTaskViewSet(GcloudListViewSet):
         )
 
     def list(self, request, *args, **kwargs):
-        bk_audit_add_event(username=request.user.username, action_id=IAMMeta.FUNCTION_TASK_VIEW_ACTION)
+        bk_audit_add_event(username=request.user.username, action_id=backend_class().function_list_action)
         return super(FunctionTaskViewSet, self).list(request, *args, **kwargs)
 
     def get_queryset(self):
@@ -76,6 +77,8 @@ class FunctionTaskViewSet(GcloudListViewSet):
                 candidates = candidates.filter(task_id=params["task_id"])
             scope_kwargs["resource_ids"] = candidates.values_list("task_id", flat=True)
         resolver = ScopeResolver()
+        if resolver.require_global_function_view(self.request.user.username, self.request.user.tenant_id):
+            return queryset
         project_scope = resolver.authorized_scope(
             self.request.user.username,
             self.request.user.tenant_id,

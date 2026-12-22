@@ -13,17 +13,18 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 
-import requests
 from bamboo_engine import states
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from pipeline.eri.models import Schedule as DBSchedule
 from pipeline.eri.runtime import BambooDjangoRuntime
-from requests import HTTPError
 
+from gcloud.constants import CallbackStatus
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowRelation
 from gcloud.utils.redis_lock import redis_lock
+from gcloud.utils.validate import OutboundCallbackValidator, OutboundRequestValidationError, safe_outbound_request
 
 logger = logging.getLogger("root")
 
@@ -98,18 +99,35 @@ class TaskCallBacker:
                 return None
             url = self.record.url
             callback_version = self.record_extra_info.get("callback_version")
-            response = None
+            payload_kwargs = (
+                {"json": self.extra_info}
+                if callback_version == TaskCallBackRecord.CALLBACK_VERSION_V2
+                else {"data": self.extra_info}
+            )
             try:
-                if callback_version == TaskCallBackRecord.CALLBACK_VERSION_V2:
-                    response = requests.post(url, json=self.extra_info)
-                else:
-                    response = requests.post(url, data=self.extra_info)
-                response.raise_for_status()
-            except HTTPError as e:
-                message = (
-                    f"[TaskCallBacker _url_callback] {url}, data: {self.extra_info}, "
-                    f"response: {getattr(response, 'content', None)}, error: {e}"
+                # Let DNS failures propagate to the existing Celery retry path.
+                response = safe_outbound_request(
+                    method="POST",
+                    url=url,
+                    validator=lambda target_url: OutboundCallbackValidator.validate(
+                        target_url, raise_on_dns_error=True
+                    ),
+                    max_redirects=0,
+                    timeout=10,
+                    **payload_kwargs,
                 )
-                logger.exception(message)
-                return False
-            return True
+            except OutboundRequestValidationError:
+                # 白名单拦截是确定结果，重试不会成功：直接记为失败并写明原因，返回 None 停止重试
+                logger.error("[TaskCallBacker _url_callback] task_id=%s host is not allowed", self.task_id)
+                self.update_record(
+                    extra_info=json.dumps(
+                        {**self.record_extra_info, "callback_error": "callback_url host is not allowed"}
+                    ),
+                    status=CallbackStatus.FAIL.value,
+                    callback_time=timezone.now(),
+                )
+                return None
+            if 200 <= response.status_code < 300:
+                return True
+            logger.warning("Task callback failed: task_id=%s status_code=%s", self.task_id, response.status_code)
+            return False

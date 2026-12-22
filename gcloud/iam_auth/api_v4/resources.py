@@ -186,7 +186,7 @@ class RetrieveSystemResource(IAMV4BaseResource):
 class UpdateSystemResource(IAMV4BaseResource):
     name = "IAM V4 update system"
     action = "/api/v1/open/rbac/model/systems/{system_id}/"
-    method = "PATCH"
+    method = "PUT"
     url_keys = ["system_id"]
     RequestSerializer = UpdateSystemRequestSerializer
 

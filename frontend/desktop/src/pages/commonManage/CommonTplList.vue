@@ -155,10 +155,10 @@
                                 <div class="template-operation" :template-name="props.row.name">
                                     <template>
                                         <a
-                                            v-cursor="{ active: !hasPermission(['common_flow_create_task'], props.row.auth_actions) }"
+                                            v-cursor="{ active: !canSelectProject(props.row) }"
                                             :class="{
-                                                'template-operate-btn': hasPermission(['common_flow_create_task'], props.row.auth_actions),
-                                                'text-permission-disable': !hasPermission(['common_flow_create_task'], props.row.auth_actions)
+                                                'template-operate-btn': canSelectProject(props.row),
+                                                'text-permission-disable': !canSelectProject(props.row)
                                             }"
                                             @click.prevent="handleCreateTaskClick(props.row)">
                                             {{$t('新建任务')}}
@@ -1368,9 +1368,13 @@
                 this.isSetVisible = false
                 this.getTemplateList()
             },
+            // V3 的公共流程和项目必须一起鉴权，选择项目后再判断。
+            canSelectProject (tpl) {
+                return this.permissionMeta.common_create_requires_project || this.hasPermission(['common_flow_create_task'], tpl.auth_actions)
+            },
             // 点击创建任务
             handleCreateTaskClick (tpl) {
-                if (!this.hasPermission(['common_flow_create_task'], tpl.auth_actions)) {
+                if (!this.canSelectProject(tpl)) {
                     this.onTemplatePermissonCheck(['common_flow_create_task'], tpl)
                     return
                 }
@@ -1378,11 +1382,12 @@
                 this.selectedTpl = tpl
                 this.isSelectProjectShow = true
                 this.permissionLoading = false
-                this.hasCreateTaskPerm = true
+                this.hasCreateTaskPerm = false
             },
             async handleProjectChange (project) {
                 try {
-                    this.permissionLoading = false
+                    this.permissionLoading = true
+                    this.hasCreateTaskPerm = false
                     this.selectedProject = project
                     const bkSops = this.permissionMeta.system.find(item => item.id === 'bk_sops')
                     const data = {
@@ -1403,11 +1408,15 @@
                         ]
                     }
                     const resp = await this.queryUserPermission(data)
-                    this.hasCreateTaskPerm = resp.data.is_allow
+                    if (this.selectedProject === project) {
+                        this.hasCreateTaskPerm = resp.data.is_allow
+                    }
                 } catch (e) {
                     console.log(e)
                 } finally {
-                    this.permissionLoading = false
+                    if (this.selectedProject === project) {
+                        this.permissionLoading = false
+                    }
                 }
             },
             handleCreateTaskConfirm () {

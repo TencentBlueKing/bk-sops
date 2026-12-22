@@ -1,4 +1,10 @@
 const en = {
+    '生成中，最终结果以节点完成后的输出为准': 'Generating. The final answer appears when the node finishes.',
+    '生成完毕，等待节点结束': 'Answer generated. Waiting for the node to finish.',
+    '连接中断，正在重连': 'Connection interrupted. Reconnecting.',
+    '连接中断，节点结束后将显示最终输出': 'Connection interrupted. The final answer appears when the node finishes.',
+    '原文': 'Raw text',
+    '复制原文': 'Copy raw text',
     // 导航
     '标准运维': 'Standard OPS',
     '首页': 'Home',
@@ -1315,6 +1321,8 @@ const en = {
     '已有业务，但尚未获取资源': "Have business, but haven't acquired resources",
     '前往权限中心申请相关的业务权限': 'Go to the bk-iam apply for related business',
     '申请业务权限': 'Apply For Business',
+    '浏览器拦截了权限申请窗口，请允许弹窗后重试': 'The browser blocked the permission request window. Allow pop-ups and try again.',
+    '获取权限申请链接失败': 'Unable to get the permission request link',
     '新接入业务': 'New access business',
     '还没有接入新的业务': "Haven't access the new business",
     '需要前往配置平台新建业务': 'Need to go to CMDB to creat new business',

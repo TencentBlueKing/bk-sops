@@ -28,8 +28,8 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 
 from gcloud import err_code
-from gcloud.conf import settings
 from gcloud.common_template.models import CommonTemplate
+from gcloud.conf import settings
 from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
 from gcloud.contrib.audit.operations import audit_imported_templates
 from gcloud.core.models import Project
@@ -122,9 +122,23 @@ def is_full_param_process(template_model_cls: object, project_related: bool):
         @wraps(view_func)
         def wrapped_view(request, *args, **kwargs):
             if request.data["is_full"]:
+                tenant_id = request.user.tenant_id
                 template_filters = {"is_deleted": False}
                 if project_related:
-                    template_filters["project_id"] = kwargs["project_id"]
+                    project_id = kwargs["project_id"]
+                    if not Project.objects.filter(id=project_id, tenant_id=tenant_id).exists():
+                        return JsonResponse(
+                            {
+                                "result": False,
+                                "message": _("项目不存在或不属于当前租户"),
+                                "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                                "data": None,
+                            }
+                        )
+                    template_filters["project_id"] = project_id
+                    template_filters["project__tenant_id"] = tenant_id
+                else:
+                    template_filters["tenant_id"] = tenant_id
 
                 request.data["template_id_list"] = list(
                     template_model_cls.objects.filter(**template_filters).values_list("id", flat=True)
@@ -134,6 +148,45 @@ def is_full_param_process(template_model_cls: object, project_related: bool):
         return wrapped_view
 
     return decorator
+
+
+def _prepare_yaml_export_templates(view_func):
+    @wraps(view_func)
+    def wrapped_view(request, *args, **kwargs):
+        if request.data.get("is_full"):
+            template_type = request.data.get("template_type")
+            if template_type not in TEMPLATE_TYPE_MODEL:
+                return JsonResponse(
+                    {
+                        "result": False,
+                        "message": _("不支持的模板类型"),
+                        "code": err_code.REQUEST_PARAM_INVALID.code,
+                        "data": None,
+                    }
+                )
+            tenant_id = request.user.tenant_id
+            template_filters = {"is_deleted": False}
+            if template_type == "project":
+                project_id = request.data.get("project_id")
+                if not Project.objects.filter(id=project_id, tenant_id=tenant_id).exists():
+                    return JsonResponse(
+                        {
+                            "result": False,
+                            "message": _("项目不存在或不属于当前租户"),
+                            "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                            "data": None,
+                        }
+                    )
+                template_filters["project_id"] = project_id
+                template_filters["project__tenant_id"] = tenant_id
+            else:
+                template_filters["tenant_id"] = tenant_id
+            request.data["template_id_list"] = list(
+                TEMPLATE_TYPE_MODEL[template_type].objects.filter(**template_filters).values_list("id", flat=True)
+            )
+        return view_func(request, *args, **kwargs)
+
+    return wrapped_view
 
 
 def base_export_templates(request: Request, template_model_cls: object, file_prefix: str, **kwargs):
@@ -302,10 +355,21 @@ def import_yaml_templates(request: Request):
     template_kwargs = request.data.get("template_kwargs") or {}
     tenant_modes = request.data.get("tenant_modes") or {}
 
+    tenant_id = request.user.tenant_id
     bk_biz_id = None
     if template_type == "project" and project_id:
+        project = Project.objects.filter(id=project_id, tenant_id=tenant_id).only("bk_biz_id").first()
+        if not project:
+            return JsonResponse(
+                {
+                    "result": False,
+                    "data": None,
+                    "message": _("项目不存在或不属于当前租户"),
+                    "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                }
+            )
         template_kwargs.update({"project_id": int(project_id)})
-        bk_biz_id = Project.objects.filter(id=project_id).only("bk_biz_id").first().bk_biz_id
+        bk_biz_id = project.bk_biz_id
     elif template_type == "common":
         # 后端强制校验：仅 system 租户可导入 global，防止绕过前端直接构造请求
         if TENANT_MODE_GLOBAL in tenant_modes.values() and request.user.tenant_id != SYSTEM_TENANT_ID:
@@ -360,9 +424,7 @@ def import_yaml_templates(request: Request):
             if mode == TENANT_MODE_GLOBAL:
                 per_template_kwargs.update({"tenant_id": "", "tenant_mode": TENANT_MODE_GLOBAL})
             else:
-                per_template_kwargs.update(
-                    {"tenant_id": request.user.tenant_id, "tenant_mode": TENANT_MODE_SINGLE}
-                )
+                per_template_kwargs.update({"tenant_id": request.user.tenant_id, "tenant_mode": TENANT_MODE_SINGLE})
         import_data.append(
             {
                 "name": templates[template_id]["name"],
@@ -377,7 +439,9 @@ def import_yaml_templates(request: Request):
 
     importer = TemplateImporter(TEMPLATE_TYPE_MODEL[template_type])
     try:
-        import_result = importer.import_template(request.user.username, import_data, project_id, bk_biz_id)
+        import_result = importer.import_template(
+            request.user.username, import_data, project_id, bk_biz_id, tenant_id=tenant_id
+        )
     except Exception as e:
         logger.exception("[import_yaml_templates] error: {}".format(e))
         return JsonResponse({"result": False, "data": None, "message": e})
@@ -401,6 +465,7 @@ def import_yaml_templates(request: Request):
 @swagger_auto_schema(methods=["post"], auto_schema=AnnotationAutoSchema)
 @api_view(["POST"])
 @request_validate(YamlTemplateExportValidator)
+@_prepare_yaml_export_templates
 @iam_intercept(YamlExportInterceptor())
 def export_yaml_templates(request: Request):
     """
@@ -421,19 +486,72 @@ def export_yaml_templates(request: Request):
     template_type = request.data["template_type"]
     project_id = request.data["project_id"] if template_type == "project" else None
     is_full = request.data["is_full"]
-    if is_full:
-        template_filters = {"is_deleted": False}
-        if project_id:
-            template_filters["project_id"] = project_id
-        template_ids = list(
-            TEMPLATE_TYPE_MODEL[template_type].objects.filter(**template_filters).values_list("id", flat=True)
+    tenant_id = request.user.tenant_id
+
+    if template_type not in TEMPLATE_TYPE_MODEL:
+        return JsonResponse(
+            {
+                "result": False,
+                "message": _("不支持的模板类型"),
+                "code": err_code.REQUEST_PARAM_INVALID.code,
+                "data": None,
+            }
         )
 
-    converter_handler = YamlSchemaConverterHandler("v1")
-    try:
-        templates_data = TEMPLATE_TYPE_MODEL[template_type].objects.export_templates(
-            template_ids, project_id=project_id
+    tenant_filters = {"is_deleted": False}
+    if template_type == "project":
+        if not Project.objects.filter(id=project_id, tenant_id=tenant_id).exists():
+            return JsonResponse(
+                {
+                    "result": False,
+                    "message": _("项目不存在或不属于当前租户"),
+                    "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                    "data": None,
+                }
+            )
+        tenant_filters["project_id"] = project_id
+        tenant_filters["project__tenant_id"] = tenant_id
+    else:
+        tenant_filters["tenant_id"] = tenant_id
+
+    if is_full:
+        template_ids = list(
+            TEMPLATE_TYPE_MODEL[template_type].objects.filter(**tenant_filters).values_list("id", flat=True)
         )
+    else:
+        try:
+            requested_ids = {int(tid) for tid in template_ids}
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {
+                    "result": False,
+                    "message": _("流程模板 ID 格式无效"),
+                    "code": err_code.REQUEST_PARAM_INVALID.code,
+                    "data": None,
+                }
+            )
+        allowed_ids = set(
+            TEMPLATE_TYPE_MODEL[template_type]
+            .objects.filter(id__in=requested_ids, **tenant_filters)
+            .values_list("id", flat=True)
+        )
+        if not requested_ids or not requested_ids.issubset(allowed_ids):
+            return JsonResponse(
+                {
+                    "result": False,
+                    "message": _("包含不存在或不属于当前范围的流程模板"),
+                    "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+                    "data": None,
+                }
+            )
+        template_ids = list(requested_ids)
+
+    converter_handler = YamlSchemaConverterHandler("v1")
+    export_kwargs = {"project_id": project_id}
+    if template_type == "common":
+        export_kwargs["tenant_id"] = tenant_id
+    try:
+        templates_data = TEMPLATE_TYPE_MODEL[template_type].objects.export_templates(template_ids, **export_kwargs)
         convert_result = converter_handler.convert(templates_data)
     except FlowExportError as e:
         logger.exception("[export_yaml_templates] convert yaml file error: {}".format(e))
