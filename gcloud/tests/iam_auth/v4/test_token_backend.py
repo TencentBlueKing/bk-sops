@@ -8,6 +8,8 @@ from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
+from gcloud.core.middlewares import TenantMiddleware
+from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.utils.timezone import get_user_timezone
 from gcloud.utils.token_backend import TenantAwareTokenBackend, get_bk_token_userinfo
 
@@ -111,8 +113,9 @@ class LoginCompatibilityTest(TestCase):
             "data": {"bk_username": "user", "bk_role": "0", "time_zone": "Asia/Shanghai"},
         }
 
-    def login_and_revisit(self):
+    def login_and_revisit(self, expected_tenant="default"):
         login = LoginRequiredMiddleware(lambda req: None)
+        tenant = TenantMiddleware(lambda req: None)
         session_key = None
         for _ in range(2):
             request = RequestFactory().get("/")
@@ -121,10 +124,17 @@ class LoginCompatibilityTest(TestCase):
                 request.COOKIES[settings.SESSION_COOKIE_NAME] = session_key
             SessionMiddleware(lambda req: None).process_request(request)
             AuthenticationMiddleware(lambda req: None).process_request(request)
-            self.assertIsNone(login.process_view(request, lambda: None, (), {}))
-            self.assertEqual(request.user.username, "user")
-            request.session.save()
-            session_key = request.session.session_key
+            tenant.process_request(request)
+            try:
+                # LoginExemptMixin 会跨用例替换 process_view，直接验证实际认证及会话复用。
+                self.assertIsNotNone(login.authenticate(request))
+                self.assertEqual(request.user.username, "user")
+                self.assertEqual(request.user.tenant_id, expected_tenant)
+                self.assertEqual(get_current_tenant_id(), expected_tenant)
+                request.session.save()
+                session_key = request.session.session_key
+            finally:
+                tenant.process_response(request, None)
         return request
 
     def test_single_tenant_login_and_next_request_use_the_same_session(self):
@@ -135,6 +145,13 @@ class LoginCompatibilityTest(TestCase):
                 self.assertEqual(get_user_timezone(request, use_cache=False), "Asia/Shanghai")
         self.gateway.assert_not_called()
         self.assertEqual(self.esb.bk_login.is_login.call_count, 3)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True, IAM_VERSION="v4")
+    def test_missing_gateway_tenant_does_not_grant_default_tenant(self):
+        self.gateway.return_value.status_code = 200
+        self.gateway.return_value.json.return_value = {"data": {"bk_username": "user"}}
+        self.login_and_revisit("")
+        self.esb.bk_login.is_login.assert_not_called()
 
     def test_esb_user_lookup_failure_does_not_login(self):
         self.esb.bk_login.get_user.return_value = {"result": False}
@@ -162,8 +179,7 @@ class LoginCompatibilityTest(TestCase):
             with self.subTest(multi=multi), self.settings(ENABLE_MULTI_TENANT_MODE=multi), mock.patch.dict(
                 "os.environ", BKPAAS_ESB_ENABLED=esb, BKPAAS_MULTI_TENANT_MODE=str(multi), BKPAAS_APP_TENANT_ID=""
             ):
-                request = self.login_and_revisit()
-                self.assertEqual(request.user.tenant_id, "tenant-a")
+                request = self.login_and_revisit("tenant-a")
                 self.assertEqual(self.gateway.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "system")
                 with mock.patch("gcloud.utils.timezone.get_client_by_request") as client:
                     lookup = client.return_value.api.get_bk_token_userinfo

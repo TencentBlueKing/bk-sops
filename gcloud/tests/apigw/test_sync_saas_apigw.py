@@ -95,6 +95,29 @@ class SyncSaasApigwTest(unittest.TestCase):
                 self.assertEqual(call_command.call_count, 8)
 
 
+class AppSecretTest(unittest.TestCase):
+    def test_legacy_secret_is_decrypted_before_config_captures_iam_credentials(self):
+        secret = Fernet.generate_key()
+        handler = EncryptHandler(encrypt_cipher_type="FernetCipher", secret_key=secret)
+        for name in ("APP_TOKEN", "BKPAAS_APP_SECRET"):
+            with self.subTest(name=name):
+                # 使用新进程，防止测试进程已缓存的 config 掩盖首次导入时的读取顺序。
+                result = subprocess.run(
+                    [sys.executable, "-c", "import config; assert config.SECRET_KEY == 'test-secret'"],
+                    cwd=Path(__file__).resolve().parents[3],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "BKPAAS_ENCRYPT_SECRET_KEY": secret.decode(),
+                        "BKPAAS_ENCRYPTED_ENV_KEYS": name,
+                        name: CIPHER_PREFIX + handler.encrypt("test-secret"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PreReleaseTest(unittest.TestCase):
     # 仅用于测试的合法 Fernet 密钥：44 位 URL-safe Base64，解码后 32 字节
     callback_key = "A" * 43 + "="
