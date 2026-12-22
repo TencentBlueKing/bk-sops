@@ -57,7 +57,7 @@ class TemplatePermissionMixin:
         if len(templates) != len(template_ids):
             # Do not expose whether an ID belongs to another tenant or does not exist.
             raise PermissionDenied("template does not exist in current tenant")
-        resources = [config["resource_func"](template)[0] for template in templates]
+        resources = [config["resource_func"](template, tenant_id)[0] for template in templates]
         PermissionService().require_resources(
             request.user.username,
             tenant_id,
@@ -127,7 +127,11 @@ class SchemeEditPermission(permissions.BasePermission):
         else:
             # 默认进行是否有流程查看或编辑权限校验
             scheme_action = IAMMeta.COMMON_FLOW_VIEW_ACTION if action == "view" else IAMMeta.COMMON_FLOW_EDIT_ACTION
-            scheme_resources = res_factory.resources_for_common_flow(template_id, tenant_id)
+            scope = CommonTemplate.objects.writable_by if action == "edit" else CommonTemplate.objects.visible_to
+            template = scope(tenant_id).select_related("pipeline_template").filter(pk=template_id).first()
+            if not template:
+                raise PermissionDenied("template does not exist in current tenant")
+            scheme_resources = res_factory.resources_for_common_flow_obj(template, tenant_id)
 
         iam = get_iam_client(tenant_id)
         allow_or_raise_auth_failed(

@@ -26,9 +26,8 @@ from rest_framework.fields import SerializerMethodField
 from rest_framework.validators import ValidationError
 
 import env
-from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import COMMON, PROJECT
+from gcloud.constants import PROJECT
 from gcloud.core.apis.drf.serilaziers.project import ProjectSerializer
 from gcloud.core.models import EnvironmentVariables, Project, ProjectConfig
 from gcloud.periodictask.models import PeriodicTask
@@ -243,10 +242,6 @@ class CreatePeriodicTaskSerializer(CronFieldSerializer, serializers.ModelSeriali
     def validate(self, attrs):
         project_id = attrs.get("project").id
         check_cron_params(attrs.get("cron"))
-        if attrs.get("template_source") == COMMON:
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), attrs.get("template_id"))
-            if not result["result"]:
-                raise serializers.ValidationError(f"创建任务失败，{result['message']}")
         if settings.PERIODIC_TASK_SHORTEST_TIME and not self.context["request"].user.is_superuser:
             exempt_project_ids = EnvironmentVariables.objects.get_var("PERIODIC_TASK_EXEMPT_PROJECTS") or "[]"
             exempt_project_ids = set(json.loads(exempt_project_ids))
@@ -276,10 +271,6 @@ class PatchUpdatePeriodicTaskSerializer(CronFieldSerializer, serializers.Seriali
     def validate(self, attrs):
         project_id = attrs.get("project")
         check_cron_params(attrs.get("cron"))
-        if attrs.get("template_source") == COMMON:
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), attrs.get("template_id"))
-            if not result["result"]:
-                raise serializers.ValidationError(f"创建任务失败，{result['message']}")
         if settings.PERIODIC_TASK_SHORTEST_TIME and not self.context["request"].user.is_superuser:
             exempt_project_ids = EnvironmentVariables.objects.get_var("PERIODIC_TASK_EXEMPT_PROJECTS") or "[]"
             exempt_project_ids = set(json.loads(exempt_project_ids))

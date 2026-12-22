@@ -154,18 +154,19 @@ def inject_original_template_info(pipeline_tree: dict):
 
 
 def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int):
-    service_acts = [act for act in pipeline_tree["activities"].values() if act["type"] == "ServiceActivity"]
-    for act in service_acts:
-        act_info = act["component"]["data"]
-        bk_biz_id_field = act_info.get("biz_cc_id") or act_info.get("bk_biz_id")
-        if bk_biz_id_field and (not bk_biz_id_field["hook"]):
-            bk_biz_id_field["value"] = bk_biz_id
-
-        for constant in pipeline_tree["constants"].values():
-            if (
-                constant["source_tag"].endswith(".biz_cc_id") or constant["source_tag"].endswith(".bk_biz_id")
-            ) and constant["value"]:
-                constant["value"] = bk_biz_id
+    for act in pipeline_tree.get("activities", {}).values():
+        if act.get("type") == "SubProcess" and isinstance(act.get("pipeline"), dict):
+            replace_biz_id_value(act["pipeline"], bk_biz_id)
+        if act.get("type") != "ServiceActivity":
+            continue
+        data = act["component"]["data"]
+        for key in ("biz_cc_id", "bk_biz_id"):
+            field = data.get(key)
+            if isinstance(field, dict) and not field.get("hook"):
+                field["value"] = bk_biz_id
+    for constant in pipeline_tree.get("constants", {}).values():
+        if (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id")) and constant.get("value"):
+            constant["value"] = bk_biz_id
 
 
 def fill_default_version_to_service_activities(pipeline_tree):

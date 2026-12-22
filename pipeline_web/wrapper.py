@@ -79,11 +79,12 @@ class PipelineTemplateWebWrapper(object):
         return outputs
 
     @classmethod
-    def unfold_subprocess(cls, pipeline_data, template_model):
+    def unfold_subprocess(cls, pipeline_data, template_model, project=None):
         """展开 pipeline 数据中所有的子流程
 
         :param pipeline_data: pipeline tree
         :type pipeline_data: dict
+        :param project: 执行项目，展开公共子流程时校验使用范围并绑定业务
         :param template_model: 用于获取子流程 tree 的 Model
         :type template_model: TaskTemplate or CommonTemplate
         """
@@ -110,14 +111,21 @@ class PipelineTemplateWebWrapper(object):
                         version = None
                     else:
                         version = act.get("version")
+                    common_model = apps.get_model("template", "CommonTemplate")
                     subprocess_template_model = (
-                        apps.get_model("template", "CommonTemplate")
-                        if act.get("template_source") == "common"
-                        else template_model
+                        common_model if act.get("template_source") == "common" else template_model
                     )
-                    subproc_data = subprocess_template_model.objects.get(
-                        pipeline_template__template_id=act["template_id"]
-                    ).get_pipeline_tree_by_version(version)
+                    if project is not None and subprocess_template_model is common_model:
+                        try:
+                            child = common_model.objects.usable_by(project, pipeline_id=act["template_id"])
+                        except common_model.DoesNotExist as exc:
+                            raise PipelineException("Common subprocess is unavailable for this project") from exc
+                        subproc_data = child.get_pipeline_tree_by_version(version)
+                        child.bind_business(subproc_data, project)
+                    else:
+                        subproc_data = subprocess_template_model.objects.get(
+                            pipeline_template__template_id=act["template_id"]
+                        ).get_pipeline_tree_by_version(version)
 
                     if "constants" in subproc_data:
                         # 处理子流程中为下拉框并且隐藏的变量:

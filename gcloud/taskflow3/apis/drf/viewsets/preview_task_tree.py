@@ -27,7 +27,6 @@ from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.creator import is_flow_creator
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
-from gcloud.template_base.utils import replace_biz_id_value
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
 from pipeline_web.preview import preview_template_tree_with_schemes
@@ -77,6 +76,11 @@ class PreviewTaskTreeWithSchemesView(APIView):
 
         # 模板级 IAM 鉴权，避免未授权用户通过本接口读取敏感模板数据
         tenant_id = request.user.tenant_id
+        project = None
+        if project_id is not None:
+            project = Project.objects.filter(pk=project_id, tenant_id=tenant_id, is_disable=False).first()
+            if project is None:
+                return Response({"result": False, "message": _("项目不存在或不属于当前租户"), "data": {}})
         subject = Subject("user", request.user.username)
         if template_source == PROJECT:
             creator_allowed = is_flow_creator(
@@ -101,9 +105,10 @@ class PreviewTaskTreeWithSchemesView(APIView):
             if template_source == PROJECT:
                 template = TaskTemplate.objects.get(pk=template_id, is_deleted=False, project_id=project_id)
             else:
-                # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist
-                template = CommonTemplate.objects.tenant_get(
-                    tenant_id, pk=template_id, is_deleted=False
+                template = (
+                    CommonTemplate.objects.usable_by(project, template_id)
+                    if project is not None
+                    else CommonTemplate.objects.tenant_get(tenant_id, pk=template_id)
                 )
         except TaskTemplate.DoesNotExist:
             message = _(f"请求任务数据失败: 任务关联的流程[ID: {template_id}]已不存在, 项目[ID: {project_id}] 请检查 | preview_task_tree")
@@ -117,15 +122,8 @@ class PreviewTaskTreeWithSchemesView(APIView):
         try:
             data = preview_template_tree_with_schemes(template, version, scheme_id_list)
 
-            # 公共流程预填充业务ID
-            if template_source != PROJECT and project_id:
-                try:
-                    project = Project.objects.get(id=project_id)
-                    # 替换业务ID为当前项目的业务ID
-                    replace_biz_id_value(data['pipeline_tree'], project.bk_biz_id)
-                except Project.DoesNotExist:
-                    logger.warning(f"项目[id={project_id}]不存在，跳过业务ID预填充")
-
+            if template_source != PROJECT and project is not None:
+                template.bind_business(data["pipeline_tree"], project)
         except Exception as e:
             message = _(f"任务数据请求失败: 获取带执行方案流程树数据失败, 错误信息: {e}, 请重试. 如多次失败可联系管理员处理 | preview_task_tree")
             logger.exception(message)

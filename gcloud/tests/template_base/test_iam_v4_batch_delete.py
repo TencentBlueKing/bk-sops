@@ -121,7 +121,7 @@ class CommonTemplateBatchDeleteTest(TestCase):
     @patch("gcloud.template_base.apis.drf.permission.PermissionService")
     def test_only_system_can_delete_global_and_iam_is_required(self, service):
         manager = TemplateManager(CommonTemplate)
-        self.assertTrue(CommonTemplate.objects.tenant_filter("tenant-a").filter(pk=self.shared.pk).exists())
+        self.assertTrue(CommonTemplate.objects.visible_to("tenant-a").filter(pk=self.shared.pk).exists())
         self.assertEqual(manager.batch_delete([self.shared.id, self.foreign.id], "tenant-a")["data"]["success"], [])
         for tenant, template in [("tenant-a", self.local), ("system", self.shared)]:
             ids = self.authorize(tenant, [template.id])

@@ -173,7 +173,7 @@ class CreateTaskAPITest(APITest):
                 pipeline_tree = tmpl.pipeline_tree
                 TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                     tmpl,
-                    {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                    {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                     {},
                     ["ne584c1e69f53d109f0d99eacc3bd670"],
                     [],
@@ -233,7 +233,7 @@ class CreateTaskAPITest(APITest):
                 pipeline_tree = tmpl.pipeline_tree
                 TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                     tmpl,
-                    {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                    {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                     {},
                     ["ne584c1e69f53d109f0d99eacc3bd670"],
                     [],
@@ -306,6 +306,7 @@ class CreateTaskAPITest(APITest):
 
                 TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                     template=tmpl,
+                    execution_project=proj,
                     name="name",
                     creator=TEST_USERNAME,
                     description="",
@@ -389,7 +390,7 @@ class CreateTaskAPITest(APITest):
                     self.assertEqual(resolver_kwargs, {"support_execute_task_nodes": True})
                     TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                         tmpl,
-                        {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                        {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                         {},
                         resolved_exclude_nodes,
                         [],
@@ -939,6 +940,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -979,6 +981,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -1035,6 +1038,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -1076,6 +1080,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",

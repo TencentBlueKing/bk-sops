@@ -102,11 +102,7 @@ def create_task(request, template_id, project_id):
 
     else:
         try:
-            tmpl = (
-                CommonTemplate.objects.tenant_filter(request.user.tenant_id)
-                .select_related("pipeline_template")
-                .get(id=template_id, is_deleted=False)
-            )
+            tmpl = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -145,6 +141,7 @@ def create_task(request, template_id, project_id):
         }
 
     pipeline_instance_kwargs = {
+        "execution_project": project,
         "name": params["name"],
         "creator": request.user.username,
         "description": params.get("description", ""),
@@ -165,6 +162,8 @@ def create_task(request, template_id, project_id):
             return {"result": False, "message": str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
         try:
+            if template_source != PROJECT:
+                tmpl.bind_business(pipeline_tree, project)
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
         except Exception as e:
@@ -183,6 +182,8 @@ def create_task(request, template_id, project_id):
     else:
         # tmpl.pipeline_tree不能重复执行
         pipeline_tree = tmpl.pipeline_tree
+        if template_source != PROJECT:
+            tmpl.bind_business(pipeline_tree, project)
         validate_web_pipeline_tree(pipeline_tree)
 
         try:

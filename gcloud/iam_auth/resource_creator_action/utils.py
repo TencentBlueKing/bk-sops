@@ -17,7 +17,6 @@ from functools import partial
 from django.conf import settings
 from django.db import transaction
 
-from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.repository import local_resource_queryset
 
@@ -47,7 +46,7 @@ def _schedule_grants(instances, resource_type, batch):
             continue
         project_id = getattr(obj, "project_id", None)
         if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
-            tenant_id = SYSTEM_TENANT_ID if obj.tenant_mode == TENANT_MODE_GLOBAL else obj.tenant_id
+            tenant_id = obj.owner_tenant_id
         elif project_id:
             if project_id not in project_tenants:
                 project_tenants[project_id] = obj.project.tenant_id

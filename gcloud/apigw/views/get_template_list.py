@@ -80,7 +80,7 @@ def get_template_list(request, project_id):
         templates = TaskTemplate.objects.select_related("pipeline_template").filter(**filter_kwargs)
     else:
         templates = (
-            CommonTemplate.objects.tenant_filter(tenant_id).select_related("pipeline_template").filter(**filter_kwargs)
+            CommonTemplate.objects.visible_to(tenant_id).select_related("pipeline_template").filter(**filter_kwargs)
         )
         templates = [
             template

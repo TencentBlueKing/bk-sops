@@ -33,89 +33,136 @@ def get_default_project_scope():
 
 
 class CommonTemplateManager(BaseTemplateManager):
-    def tenant_filter(self, tenant_id, include_global=True):
-        """
-        多租户过滤查询集
-
-        仅返回「租户可见且未删除」的流程，内部已强制过滤 is_deleted=False，调用方无需重复添加。
-
-        :param tenant_id: 租户ID
-        :param include_global: 是否包含全租户模式的流程（默认 True）
-        :return: 过滤后的查询集
-
-        使用示例:
-            # 获取租户可见的所有流程（包括 global）
-            CommonTemplate.objects.tenant_filter(tenant_id)
-
-            # 只获取租户自己的流程（不包括 global）
-            CommonTemplate.objects.tenant_filter(tenant_id, include_global=False)
-        """
+    @staticmethod
+    def _scope(tenant_id, include_global):
+        if not tenant_id:
+            return Q(pk__in=[])
+        scope = Q(tenant_id=tenant_id, tenant_mode=TENANT_MODE_SINGLE)
         if include_global:
-            return self.filter(Q(tenant_mode=TENANT_MODE_GLOBAL) | Q(tenant_id=tenant_id), is_deleted=False)
-        else:
-            return self.filter(tenant_id=tenant_id, is_deleted=False)
-
-    def tenant_get(self, tenant_id, include_global=True, **kwargs):
-        """
-        多租户获取单个对象
-
-        :param tenant_id: 租户ID
-        :param include_global: 是否包含全租户模式的流程（默认 True）
-        :param kwargs: 其他过滤条件
-        :return: 单个模板对象
-        :raises: CommonTemplate.DoesNotExist
-
-        使用示例:
-            # 获取指定 ID 的流程（租户可见）
-            template = CommonTemplate.objects.tenant_get(tenant_id, id=123, is_deleted=False)
-        """
-        queryset = self.tenant_filter(tenant_id, include_global)
-        return queryset.get(**kwargs)
-
-    def writable_by(self, tenant_id):
-        """私有流程只允许所属租户写入，全局流程仅允许 system 租户写入。"""
-        scope = Q(tenant_mode=TENANT_MODE_SINGLE, tenant_id=tenant_id)
-        if tenant_id == SYSTEM_TENANT_ID:
             scope |= Q(tenant_mode=TENANT_MODE_GLOBAL)
-        return self.filter(scope, is_deleted=False)
+        return scope
+
+    def visible_to(self, tenant_id, *, queryset=None, include_global=True):
+        """共享只扩展可读范围，不能替代 IAM 鉴权。"""
+        qs = self.all() if queryset is None else queryset
+        return qs.filter(self._scope(tenant_id, include_global), is_deleted=False)
+
+    def tenant_get(self, tenant_id, **kwargs):
+        return self.visible_to(tenant_id).get(**kwargs)
+
+    def writable_by(self, tenant_id, *, queryset=None):
+        return self.visible_to(tenant_id, queryset=queryset, include_global=tenant_id == SYSTEM_TENANT_ID)
+
+    def usable_by(self, project, template_id=None, *, pipeline_id=None):
+        """以经校验的目标项目为准，同时检查租户和项目使用范围。"""
+        lookup = {"pipeline_template_id": pipeline_id} if pipeline_id is not None else {"pk": template_id}
+        template = self.tenant_get(project.tenant_id, **lookup)
+        if not self.check_template_project_scope(str(project.id), template)["result"]:
+            raise self.model.DoesNotExist
+        return template
+
+    def validate_subprocess_scope(self, pipeline_tree, tenant_id, tenant_mode, *, project=None):
+        """公共父流程的所有子流程均为公共流程，全租户父流程不能引用私有流程。"""
+        ids = {
+            str(act.get("template_id", ""))
+            for act in pipeline_tree.get("activities", {}).values()
+            if act.get("type") == "SubProcess" and (project is None or act.get("template_source") == "common")
+        }
+        if not ids:
+            return []
+        if any(not id_.isdecimal() for id_ in ids):
+            raise ValueError(_("子流程 ID 无效"))
+        children = self.visible_to(tenant_id).filter(pk__in=ids)
+        if tenant_mode == TENANT_MODE_GLOBAL:
+            children = children.filter(tenant_mode=TENANT_MODE_GLOBAL)
+        children = list(children.select_related("pipeline_template"))
+        if len(children) != len(ids):
+            raise ValueError(_("子流程不存在或不属于当前租户，全租户流程只能引用全租户子流程"))
+        if project:
+            for child in children:
+                result = self.check_template_project_scope(str(project.id), child)
+                if not result["result"]:
+                    raise ValueError(result["message"])
+        return children
+
+    def validate_common_scope(self, pipeline_tree, tenant_id, tenant_mode, project_scope):
+        from gcloud.core.models import Project
+
+        if tenant_mode == TENANT_MODE_GLOBAL and project_scope != ["*"]:
+            raise ValueError(_("全租户流程的使用范围必须为全部项目"))
+        project_scope_set = set(project_scope)
+        conflict_details = set()
+        subprocess = []
+        children = self.validate_subprocess_scope(pipeline_tree, tenant_id, tenant_mode)
+        for common_template in children:
+            common_scope = common_template.extra_info.get("project_scope", [])
+            if common_scope == ["*"]:
+                continue
+            if project_scope == ["*"]:
+                raise ValueError(
+                    f"当前流程与子流程 {common_template.pipeline_template.name} 的可见范围存在冲突，"
+                    f"当前流程允许所有项目可见，请遵循父流程的可见范围不能超出子流程的规则"
+                )
+            if not project_scope_set.issubset(set(common_scope)):
+                conflicting_projects = sorted(project_scope_set - set(common_scope))
+                project_names = Project.objects.filter(
+                    id__in=conflicting_projects, tenant_id=tenant_id, is_disable=False
+                ).values_list("name", flat=True)
+                subprocess.append(common_template.pipeline_template.name)
+                conflict_details.update(project_names)
+
+        if subprocess:
+            error_messages = (
+                f"当前流程与子流程 {', '.join(subprocess)} 的可见范围存在冲突，"
+                f"请遵循父流程的可见范围不能超出子流程的规则，需要移除项目 {', '.join(set(conflict_details))}"
+            )
+            raise ValueError(error_messages)
 
     def import_operation_check(self, template_data, tenant_id=None):
-        extra_filters = {"tenant_id": tenant_id} if tenant_id is not None else None
-        data = super(CommonTemplateManager, self).import_operation_check(template_data, extra_filters=extra_filters)
-
-        # business template cannot override common template
-        has_business_template = any(
-            [tmpl.get("business_id") or tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())]
+        templates = template_data["template"]
+        tenant_id = tenant_id if tenant_id is not None else get_current_tenant_id()
+        existing = self.filter(pk__in=list(templates))
+        # 覆盖导入也可以恢复软删除的记录，因此必须计入已删除流程。
+        writable = existing.filter(self._scope(tenant_id, tenant_id == SYSTEM_TENANT_ID))
+        data = super().import_operation_check(template_data, extra_filters={"id__in": writable.values("pk")})
+        has_business_template = any(t.get("business_id") or t.get("project_id") for t in templates.values())
+        has_other_tenant_template = existing.exclude(pk__in=writable.values("pk")).exists()
+        # 旧格式的子流程 ID 指向导出文件里的 pipeline 模板。新建项默认私有，
+        # 只有被覆盖的全租户子流程才能继续被全租户父流程引用。
+        global_ids = set(writable.filter(tenant_mode=TENANT_MODE_GLOBAL).values_list("pk", flat=True))
+        shared = {t["pipeline_template_str_id"] for pk, t in templates.items() if int(pk) in global_ids}
+        pipelines = template_data["pipeline_template_data"]["template"]
+        invalid_child = any(
+            act.get("type") == "SubProcess" and act.get("template_id") not in shared
+            for key in shared
+            for act in pipelines[key]["tree"]["activities"].values()
         )
-        has_other_tenant_template = False
-        if tenant_id is not None:
-            has_other_tenant_template = (
-                self.filter(pk__in=list(template_data["template"].keys())).exclude(tenant_id=tenant_id).exists()
-            )
-        if has_business_template or has_other_tenant_template:
+        if has_business_template or has_other_tenant_template or invalid_child:
             data["can_override"] = False
             data["override_template"] = []
         return data
 
     def export_templates(self, template_id_list, **kwargs):
-        tenant_id = kwargs.get("tenant_id")
-        query_filters = {"is_deleted": False}
-        if tenant_id is not None:
-            query_filters["tenant_id"] = tenant_id
-        if kwargs.get("is_full"):
-            template_id_list = list(self.filter(**query_filters).values_list("id", flat=True))
-        elif tenant_id is not None:
-            template_id_list = list(self.filter(id__in=template_id_list, **query_filters).values_list("id", flat=True))
+        tenant_id = kwargs.get("tenant_id", get_current_tenant_id())
+        visible = self.visible_to(tenant_id)
+        qs = visible
+        if not kwargs.get("is_full"):
+            qs = qs.filter(id__in=template_id_list)
+        template_id_list = list(qs.values_list("id", flat=True))
 
         restricted_templates = [
-            str(t["id"])
-            for t in self.filter(id__in=template_id_list, **query_filters).values("id", "extra_info")
-            if t.get("extra_info", {}).get("project_scope") != ["*"]
+            str(t["id"]) for t in qs.values("id", "extra_info") if t.get("extra_info", {}).get("project_scope") != ["*"]
         ]
 
         if restricted_templates:
             raise FlowExportError(f"禁止导出设置了可见范围的公共流程: {', '.join(restricted_templates)}")
-        return super().export_templates(template_id_list, **kwargs)
+        data = super().export_templates(template_id_list, **kwargs)
+        # 旧版本可能保存了越界引用，导出文件不能包含当前租户不可见的子流程。
+        exported = set(data["pipeline_template_data"]["template"])
+        allowed = visible.filter(pipeline_template_id__in=exported).values_list("pipeline_template_id", flat=True)
+        if exported.difference(allowed):
+            raise FlowExportError(_("公共流程包含不可见的子流程"))
+        return data
 
     def import_templates(self, template_data, override, operator=None, tenant_id=None):
         check_info = self.import_operation_check(template_data, tenant_id=tenant_id)
@@ -125,7 +172,7 @@ class CommonTemplateManager(BaseTemplateManager):
 
         # operation validation check
         if override and (not check_info["can_override"]):
-            message = _("流程导入失败, 不能使用项目流程覆盖公共流程或跨租户覆盖模板, 请检查后重试 | import_templates")
+            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程, 请检查后重试 | import_templates")
             logger.error(message)
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 
@@ -151,9 +198,6 @@ class CommonTemplateManager(BaseTemplateManager):
         )
 
     def check_template_project_scope(self, project_id, template):
-        if not isinstance(template, CommonTemplate):
-            template = self.get(id=template)
-
         project_scope = template.extra_info.get("project_scope") or []
         if not ("*" in project_scope or project_id in project_scope):
             return {"result": False, "message": f"项目{project_id}不在公共流程{template.id}的使用范围内"}
@@ -177,6 +221,23 @@ class CommonTemplate(BaseTemplate):
     extra_info = models.JSONField(_("额外信息"), default=get_default_project_scope)
 
     objects = CommonTemplateManager()
+
+    @property
+    def owner_tenant_id(self):
+        return SYSTEM_TENANT_ID if self.tenant_mode == TENANT_MODE_GLOBAL else self.tenant_id
+
+    def owned_by_tenant(self, tenant_id):
+        return tenant_id == self.owner_tenant_id
+
+    def owner_for(self, tenant_id):
+        return self.creator if tenant_id and self.owned_by_tenant(tenant_id) else ""
+
+    def bind_business(self, pipeline_tree, project):
+        """仅为全租户流程绑定执行项目，不改变私有流程原有的业务配置。"""
+        if self.tenant_mode == TENANT_MODE_GLOBAL:
+            from gcloud.template_base.utils import replace_biz_id_value
+
+            replace_biz_id_value(pipeline_tree, project.bk_biz_id)
 
     class Meta(BaseTemplate.Meta):
         verbose_name = _("公共流程模板 CommonTemplate")

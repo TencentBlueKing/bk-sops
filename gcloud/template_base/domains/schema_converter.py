@@ -17,7 +17,6 @@ from abc import ABCMeta, abstractmethod
 import jsonschema
 import yaml
 from django.apps import apps
-from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from pipeline.core.data import library
 from pipeline.parser.utils import replace_all_id
@@ -601,9 +600,7 @@ class YamlSchemaConverter(BaseSchemaConverter):
 
             # 支持全租户和单租户公共流程
             if tenant_id:
-                qs = CommonTemplate.objects.filter(
-                    Q(tenant_mode=TENANT_MODE_GLOBAL) | Q(tenant_id=tenant_id), pk__in=missing_ids, is_deleted=False
-                )
+                qs = CommonTemplate.objects.visible_to(tenant_id).filter(pk__in=missing_ids)
             else:
                 # 无租户上下文，只查询全租户流程
                 qs = CommonTemplate.objects.filter(tenant_mode=TENANT_MODE_GLOBAL, pk__in=missing_ids, is_deleted=False)

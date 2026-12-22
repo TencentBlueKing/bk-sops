@@ -185,42 +185,12 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             err_message = f"当前流程在项目 {', '.join(conflicts_project_templates)} 中被引用，请遵循流程可见范围限制"
             raise serializers.ValidationError(err_message)
 
-    def _validate_child_scope(self, pipeline_tree, project_scope):
+    def _validate_child_scope(self, pipeline_tree, project_scope, tenant_mode):
         tenant_id = self.context["request"].user.tenant_id
-        project_scope_set = set(project_scope)
-        conflict_details = set()
-        subprocess = []
-        for activity in pipeline_tree.get("activities", {}).values():
-            if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":
-                continue
-            try:
-                common_template = CommonTemplate.objects.tenant_get(
-                    tenant_id, id=activity["template_id"], is_deleted=False
-                )
-            except CommonTemplate.DoesNotExist as error:
-                raise serializers.ValidationError(_("子流程不存在")) from error
-            common_scope = common_template.extra_info.get("project_scope", [])
-            if common_scope == ["*"]:
-                continue
-            if project_scope == ["*"]:
-                raise serializers.ValidationError(
-                    f"当前流程与子流程 {common_template.pipeline_template.name} 的可见范围存在冲突，"
-                    f"当前流程允许所有项目可见，请遵循父流程的可见范围不能超出子流程的规则"
-                )
-            if not project_scope_set.issubset(set(common_scope)):
-                conflicting_projects = sorted(project_scope_set - set(common_scope))
-                project_names = Project.objects.filter(
-                    id__in=conflicting_projects, tenant_id=tenant_id, is_disable=False
-                ).values_list("name", flat=True)
-                subprocess.append(common_template.pipeline_template.name)
-                conflict_details.update(project_names)
-
-        if subprocess:
-            error_messages = (
-                f"当前流程与子流程 {', '.join(subprocess)} 的可见范围存在冲突，"
-                f"请遵循父流程的可见范围不能超出子流程的规则，需要移除项目 {', '.join(set(conflict_details))}"
-            )
-            raise serializers.ValidationError(error_messages)
+        try:
+            CommonTemplate.objects.validate_common_scope(pipeline_tree, tenant_id, tenant_mode, project_scope)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         return pipeline_tree
 
     def validate(self, attrs):
@@ -228,12 +198,12 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         user = getattr(self.context.get("request"), "user", None)
         tenant_mode = attrs.get("tenant_mode")
         if self.instance is None:
-            # 创建：缺省 single；global 仅 system 租户可设，且不绑定具体租户
+            # 创建：缺省 single；global 仅 system 租户可设，归属 system
             tenant_mode = tenant_mode or TENANT_MODE_SINGLE
             if tenant_mode == TENANT_MODE_GLOBAL:
                 if user.tenant_id != SYSTEM_TENANT_ID:
                     raise serializers.ValidationError(_("仅 system 租户可将公共流程设置为全租户共享模式"))
-                attrs["tenant_id"] = ""
+                attrs["tenant_id"] = SYSTEM_TENANT_ID
             else:
                 attrs["tenant_id"] = user.tenant_id
             attrs["tenant_mode"] = tenant_mode
@@ -256,7 +226,11 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             if valid_project_ids != set(project_scope):
                 raise serializers.ValidationError(_("流程使用范围包含无效项目"))
         # 检测其引用的子流程
-        self._validate_child_scope(json.loads(attrs["pipeline_tree"]), project_scope)
+        self._validate_child_scope(
+            json.loads(attrs["pipeline_tree"]),
+            project_scope,
+            self.instance.tenant_mode if self.instance else tenant_mode,
+        )
 
         if request.method in ("PUT", "PATCH"):
             # 检测其被作为子流程引用的父流程
@@ -299,7 +273,7 @@ class PatchCommonTemplateSerializer(CreateCommonTemplateSerializer):
     def validate(self, attrs):
         project_scope = attrs.get("extra_info", {}).get("project_scope", [])
         self._validate_scope_changes(project_scope)
-        self._validate_child_scope(self.instance.pipeline_tree, project_scope)
+        self._validate_child_scope(self.instance.pipeline_tree, project_scope, self.instance.tenant_mode)
         return attrs
 
     def update(self, instance, validated_data):

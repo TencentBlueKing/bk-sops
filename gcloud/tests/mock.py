@@ -112,7 +112,11 @@ class MockTaskTemplate(MockBaseTemplate):
 
 
 class MockCommonTemplate(MockBaseTemplate):
-    pass
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.extra_info = kwargs.get("extra_info", {"project_scope": ["*"]})
+        self.bind_business = MagicMock()
+        self.owner_for = MagicMock(return_value="creator")
 
 
 class MockTaskFlowInstance(object):

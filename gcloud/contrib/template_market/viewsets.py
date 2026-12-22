@@ -12,28 +12,27 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
-from rest_framework import viewsets
-from rest_framework.views import APIView
-from rest_framework.response import Response
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
-from rest_framework import permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from gcloud import err_code
-from gcloud.constants import PROJECT
+from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from drf_yasg.utils import swagger_auto_schema
+from gcloud.constants import PROJECT
+from gcloud.contrib.template_market.clients import MarketAPIClient
+from gcloud.contrib.template_market.models import TemplateSharedRecord
+from gcloud.contrib.template_market.permission import SharedTemplateRecordPermission, TemplatePreviewPermission
 from gcloud.contrib.template_market.serializers import (
-    TemplateSharedRecordSerializer,
+    FileUploadAddrSerializer,
+    SceneLabelSerializer,
     TemplatePreviewSerializer,
     TemplateProjectBaseSerializer,
-    SceneLabelSerializer,
-    FileUploadAddrSerializer,
+    TemplateSharedRecordSerializer,
 )
-from gcloud.common_template.models import CommonTemplate
-from gcloud.contrib.template_market.models import TemplateSharedRecord
 from gcloud.taskflow3.models import TaskTemplate
-from gcloud.contrib.template_market.clients import MarketAPIClient
-from gcloud.contrib.template_market.permission import TemplatePreviewPermission, SharedTemplateRecordPermission
 
 logger = logging.getLogger("root")
 
@@ -54,9 +53,11 @@ class TemplatePreviewAPIView(APIView):
         if template_source == PROJECT:
             instance = self.queryset.get(id=template_id, project_id=project_id)
         else:
-            instance = CommonTemplate.objects.tenant_filter(request.user.tenant_id).filter(
-                pk=template_id, is_deleted=False
-            ).first()
+            instance = (
+                CommonTemplate.objects.visible_to(request.user.tenant_id)
+                .filter(pk=template_id, is_deleted=False)
+                .first()
+            )
 
         serializer = self.serializer_class(instance)
         return Response({"result": True, "data": serializer.data, "code": err_code.SUCCESS.code})

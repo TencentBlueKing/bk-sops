@@ -39,7 +39,7 @@ def get_common_template_list(request):
         }
     include_notify = serializer.validated_data["include_notify"]
     templates = (
-        CommonTemplate.objects.tenant_filter(request.user.tenant_id)
+        CommonTemplate.objects.visible_to(request.user.tenant_id)
         .select_related("pipeline_template")
         .filter(is_deleted=False)
     )

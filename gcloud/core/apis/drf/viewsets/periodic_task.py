@@ -26,7 +26,7 @@ from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT, TENANT_MODE_GLOBAL
+from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT
 from gcloud.contrib.audit.mappings import get_periodic_task_create_action
 from gcloud.contrib.audit.utils import (
     bk_audit_add_event,
@@ -159,10 +159,7 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
             template_ids = list({int(t.template_id) for t in common_tasks})
             tenant_id = self.request.user.tenant_id
 
-            # 支持全租户和单租户公共流程
-            for tmpl in CommonTemplate.objects.filter(
-                Q(tenant_mode=TENANT_MODE_GLOBAL) | Q(tenant_id=tenant_id), id__in=template_ids, is_deleted=False
-            ):
+            for tmpl in CommonTemplate.objects.visible_to(tenant_id).filter(id__in=template_ids):
                 version_map[tmpl.id] = tmpl.version
 
         matching_ids = []
@@ -215,14 +212,17 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
             condition = {"id": template_id, "project": project, "is_deleted": False}
         elif template_source == COMMON:
             model_cls = CommonTemplate
-            condition = {"id": template_id, "tenant_id": request.user.tenant_id, "is_deleted": False}
         else:
             message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_source}]不存在, 请检查配置 | _handle_serializer")
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
-            template = model_cls.objects.filter(**condition).first()
+            template = (
+                CommonTemplate.objects.usable_by(project, template_id)
+                if template_source == COMMON
+                else model_cls.objects.filter(**condition).first()
+            )
         except model_cls.DoesNotExist:
             template = None
         if template is None:
@@ -241,6 +241,8 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
             raise APIException(detail=str(e), code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
+            if template_source == COMMON:
+                template.bind_business(pipeline_tree, project)
             replace_template_id(model_cls, pipeline_tree)
         except model_cls.DoesNotExist:
             message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer")

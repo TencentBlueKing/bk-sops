@@ -17,6 +17,7 @@ from django.db import transaction
 from django.utils.translation import gettext_lazy as _
 
 from ...common_template.models import CommonTemplate
+from ...constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
 from ..utils import replace_biz_id_value
 from .template_manager import TemplateManager
 
@@ -99,12 +100,12 @@ class TemplateImporter:
                             template = CommonTemplate.objects.tenant_get(project_tenant, id=template_id)
                             result = CommonTemplate.objects.check_template_project_scope(str(project_id), template)
                             if not result["result"]:
-                                raise Exception(f"流程导入失败，{result['message']}")
+                                raise ValueError(f"流程导入失败，{result['message']}")
                         elif self.template_model_cls is CommonTemplate and tenant_id is not None:
                             queryset = (
                                 CommonTemplate.objects.writable_by(tenant_id)
                                 if override_template_id
-                                else CommonTemplate.objects.tenant_filter(tenant_id)
+                                else CommonTemplate.objects.visible_to(tenant_id)
                             )
                             template = queryset.get(id=template_id)
                         else:
@@ -115,7 +116,7 @@ class TemplateImporter:
                                 if tenant_id is not None:
                                     query_filters["project__tenant_id"] = tenant_id
                             template = self.template_model_cls.objects.get(**query_filters)
-                    except (self.template_model_cls.DoesNotExist, CommonTemplate.DoesNotExist) as e:
+                    except (self.template_model_cls.DoesNotExist, CommonTemplate.DoesNotExist, ValueError) as e:
                         message = _(
                             f"流程导入失败: 文件解析异常, [ID: {template_id}]的流程不存在. 请修复后重试或联系管理员处理. "
                             f"错误内容: {e} | import_template"
@@ -128,6 +129,26 @@ class TemplateImporter:
                                 "message": message,
                                 "verbose_message": e,
                             }
+                        )
+                        continue
+
+                if self.template_model_cls is CommonTemplate and not refer_template_config:
+                    kwargs = td["template_kwargs"]
+                    mode = (
+                        template.tenant_mode if override_template_id else kwargs.get("tenant_mode", TENANT_MODE_SINGLE)
+                    )
+                    try:
+                        if mode == TENANT_MODE_GLOBAL and tenant_id != SYSTEM_TENANT_ID:
+                            raise ValueError(_("仅系统租户可以导入全租户流程"))
+                        if not override_template_id and tenant_id is not None:
+                            kwargs["tenant_id"] = tenant_id
+                        extra_info = template.extra_info if override_template_id else kwargs.get("extra_info", {})
+                        CommonTemplate.objects.validate_common_scope(
+                            pipeline_tree, tenant_id, mode, extra_info.get("project_scope", ["*"])
+                        )
+                    except ValueError as exc:
+                        import_result.append(
+                            {"result": False, "data": "", "message": str(exc), "verbose_message": str(exc)}
                         )
                         continue
 

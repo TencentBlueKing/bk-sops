@@ -105,9 +105,7 @@ def create_and_start_task(request, template_id, project_id):
             return result
     else:
         try:
-            tmpl = CommonTemplate.objects.tenant_filter(
-                request.user.tenant_id
-            ).select_related("pipeline_template").get(id=template_id, is_deleted=False)
+            tmpl = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -140,11 +138,14 @@ def create_and_start_task(request, template_id, project_id):
 
     # 创建pipeline_instance
     pipeline_instance_kwargs = {
+        "execution_project": project,
         "name": params["name"],
         "creator": request.user.username,
         "description": params.get("description", ""),
     }
     pipeline_tree = tmpl.pipeline_tree
+    if template_source != BUSINESS:
+        tmpl.bind_business(pipeline_tree, project)
     try:
         exclude_task_nodes_id = resolve_exclude_task_nodes_id(tmpl, pipeline_tree, params)
     except TaskNodeSelectionValidationError as e:
@@ -156,7 +157,11 @@ def create_and_start_task(request, template_id, project_id):
 
     try:
         data = TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes(
-            tmpl, pipeline_instance_kwargs, params["constants"], exclude_task_nodes_id
+            tmpl,
+            pipeline_instance_kwargs,
+            params["constants"],
+            exclude_task_nodes_id,
+            appointed_pipeline_tree=pipeline_tree,
         )
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}

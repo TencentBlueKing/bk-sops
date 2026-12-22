@@ -346,7 +346,7 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
                         [
                             PermissionCheck(
                                 IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION,
-                                res_factory.resources_for_common_flow_obj(template)[0],
+                                res_factory.resources_for_common_flow_obj(template, request.user.tenant_id)[0],
                             ),
                             PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION, project_resources[0]),
                         ],
@@ -520,7 +520,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
             request.user.tenant_id,
         )
         common_template_info = (
-            CommonTemplate.objects.tenant_filter(tenant_id)
+            CommonTemplate.objects.visible_to(tenant_id)
             .filter(id__in=common_template_ids)
             .values("id", "pipeline_template__name", "is_deleted")
         )
@@ -574,6 +574,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         # create pipeline_instance
         creator = serializer.validated_data.pop("creator")
         pipeline_instance_kwargs = {
+            "execution_project": project,
             "name": serializer.validated_data.pop("name"),
             "creator": creator,
             "pipeline_tree": serializer.validated_data.pop("pipeline_tree"),

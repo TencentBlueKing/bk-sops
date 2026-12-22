@@ -90,7 +90,7 @@ def format_template_data(
         # 将顶层 SubProcess.template_id 从用户 pk 转回内部 UUID（unfold_subprocess 需要）
         replace_template_id(template.__class__, pipeline_tree)
         # 递归展开所有子流程，写入 act["pipeline"]
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__, project=project)
         # 将整棵树所有层级转回用户可见 pk
         replace_template_id_recursive(template.__class__, pipeline_tree, reverse=True)
     else:

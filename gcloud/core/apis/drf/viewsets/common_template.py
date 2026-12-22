@@ -21,14 +21,13 @@ from drf_yasg.utils import swagger_auto_schema
 from pipeline.models import TemplateScheme
 from rest_framework import permissions, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import ErrorDetail, PermissionDenied
+from rest_framework.exceptions import ErrorDetail
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
 from gcloud.common_template.signals import post_template_save_commit
-from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.contrib.audit.utils import bk_audit_add_event
 from gcloud.contrib.collection.models import Collection
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -127,16 +126,18 @@ class CommonTemplateViewSet(GcloudModelViewSet):
         - tenant_mode='single': 只有对应租户可见（租户隔离）
         - only_self_tenant=true: 管理列表场景，只返回本租户流程（排除 global）
         """
-        if self.request.query_params.get("only_self_tenant") == "true":
-            return queryset.filter(tenant_id=tenant_id)
-        return queryset.filter(Q(tenant_mode=TENANT_MODE_GLOBAL) | Q(tenant_id=tenant_id))
+        if self.action in ("update", "partial_update", "update_specific_fields", "destroy"):
+            return CommonTemplate.objects.writable_by(tenant_id, queryset=queryset)
+        return CommonTemplate.objects.visible_to(
+            tenant_id, queryset=queryset, include_global=self.request.query_params.get("only_self_tenant") != "true"
+        )
 
     @staticmethod
     def iam_resource_helper(tenant_id):
         iam_client = get_iam_client(tenant_id=tenant_id)
         return ViewSetResourceHelper(
             iam=iam_client,
-            resource_func=res_factory.resources_for_common_flow_obj,
+            resource_func=lambda obj: res_factory.resources_for_common_flow_obj(obj, tenant_id),
             actions=[
                 IAMMeta.COMMON_FLOW_VIEW_ACTION,
                 IAMMeta.COMMON_FLOW_EDIT_ACTION,
@@ -284,14 +285,6 @@ class CommonTemplateViewSet(GcloudModelViewSet):
         partial = kwargs.pop("partial", False)
         template = self.get_object()
 
-        # 安全检查：全租户流程只能由 system 租户编辑
-        # 理念：全租户流程"读共享、写隔离"
-        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
-            raise PermissionDenied(
-                "Cannot edit global template created by other tenant. "
-                "Global templates can only be edited by the system tenant."
-            )
-
         serializer = CreateCommonTemplateSerializer(
             template, data=request.data, partial=partial, context={"request": request}
         )
@@ -342,13 +335,6 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     def update_specific_fields(self, request, *args, **kwargs):
         template = self.get_object()
 
-        # 安全检查：全租户流程只能由 system 租户编辑
-        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
-            raise PermissionDenied(
-                "Cannot edit global template created by other tenant. "
-                "Global templates can only be edited by the system tenant."
-            )
-
         editor = request.user.username
         serializer = PatchCommonTemplateSerializer(template, data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -376,14 +362,6 @@ class CommonTemplateViewSet(GcloudModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         template = self.get_object()
-
-        # 安全检查：全租户流程只能由 system 租户删除
-        # 理念：全租户流程"读共享、写隔离"
-        if template.tenant_mode == TENANT_MODE_GLOBAL and request.user.tenant_id != SYSTEM_TENANT_ID:
-            raise PermissionDenied(
-                "Cannot delete global template created by other tenant. "
-                "Global templates can only be deleted by the system tenant."
-            )
 
         can_delete, message = manager.can_delete(template)
         if not can_delete:

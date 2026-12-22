@@ -91,7 +91,7 @@ def create_periodic_task(request, template_id, project_id):
 
     else:
         try:
-            template = CommonTemplate.objects.tenant_get(tenant_id, id=template_id, is_deleted=False)
+            template = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -111,6 +111,8 @@ def create_periodic_task(request, template_id, project_id):
 
     exclude_task_nodes_id = params["exclude_task_nodes_id"]
     pipeline_tree = template.pipeline_tree
+    if template_source != PROJECT:
+        template.bind_business(pipeline_tree, project)
     try:
         PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pipeline_tree, exclude_task_nodes_id)
     except Exception as e:
@@ -125,7 +127,7 @@ def create_periodic_task(request, template_id, project_id):
     cron = params["cron"]
 
     try:
-        replace_template_id(TaskTemplate, pipeline_tree)
+        replace_template_id(TaskTemplate if template_source == PROJECT else CommonTemplate, pipeline_tree)
     except Exception as e:
         logger.exception("[API] create_periodic_task replace id error: {}".format(e))
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}

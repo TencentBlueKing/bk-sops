@@ -118,7 +118,7 @@ class PeriodicTaskManager(models.Manager):
             converter.pre_convert()
             pipeline_tree = converter.pipeline_tree
 
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__, project=project)
         inject_template_node_id(pipeline_tree)
 
         PipelineTemplate.objects.replace_id(pipeline_tree)
@@ -244,11 +244,7 @@ class PeriodicTask(models.Model):
                     self.project.tenant_id, id=self.template_id, is_deleted=False
                 )
             except CommonTemplate.DoesNotExist:
-                logger.warning(
-                    _("公共流程模板[id={template_id}]不存在或无权访问").format(
-                        template_id=self.template_id
-                    )
-                )
+                logger.warning(_("公共流程模板[id={template_id}]不存在或无权访问").format(template_id=self.template_id))
             else:
                 name = template.name
         return name
@@ -259,9 +255,7 @@ class PeriodicTask(models.Model):
             return TaskTemplate.objects.get(pk=self.template_id)
         elif self.template_source == COMMON:
             # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
-            return CommonTemplate.objects.tenant_get(
-                self.project.tenant_id, pk=self.template_id, is_deleted=False
-            )
+            return CommonTemplate.objects.tenant_get(self.project.tenant_id, pk=self.template_id, is_deleted=False)
 
     @property
     def template_expired(self):

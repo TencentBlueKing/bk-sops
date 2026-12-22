@@ -1105,13 +1105,13 @@ const template = {
             }
             // 新增用post, 编辑用patch
             const method = templateId === undefined ? 'post' : common ? 'put' : 'patch'
-            return axios[method](url, common ? (templateId === undefined ? { ...params, project_scope: project_scope.length > 0 ? project_scope : ['*'], tenant_mode } : { ...params, project_scope, tenant_mode }) : { ...params, webhook_configs, enable_webhook }, {
+            const scope = tenant_mode === 'global' || (templateId === undefined && !project_scope?.length) ? ['*'] : project_scope
+            const payload = common ? { ...params, project_scope: scope, tenant_mode } : { ...params, webhook_configs, enable_webhook }
+            return axios[method](url, payload, {
                 headers
             }).then(response => {
-                if (common && templateId === undefined) {
-                    if (project_scope.length <= 0) {
-                        state.project_scope = ['*']
-                    }
+                if (common) {
+                    state.project_scope = scope
                 }
                 state.init_executor_proxy = state.executor_proxy
                 return response.data

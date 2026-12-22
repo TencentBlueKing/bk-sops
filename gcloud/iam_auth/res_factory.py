@@ -282,60 +282,29 @@ def resources_for_clocked_task_obj(task_obj, tenant_id=None):
 
 
 def resources_for_common_flow(common_flow_id, tenant_id):
-    template_info = (
-        CommonTemplate.objects.tenant_filter(tenant_id)
-        .filter(id=common_flow_id, is_deleted=False)
-        .values("pipeline_template__creator", "pipeline_template__name")
+    template = (
+        CommonTemplate.objects.visible_to(tenant_id)
+        .select_related("pipeline_template")
+        .filter(id=common_flow_id)
         .first()
     )
-
-    return (
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(common_flow_id),
-                {
-                    "iam_resource_owner": template_info["pipeline_template__creator"],
-                    "name": template_info["pipeline_template__name"],
-                },
-            )
-        ]
-        if template_info
-        else []
-    )
+    return resources_for_common_flow_obj(template, tenant_id) if template else []
 
 
-def resources_for_common_flow_obj(common_flow_obj, tenant_id=None):
-    return [
-        Resource(
-            IAMMeta.SYSTEM_ID,
-            IAMMeta.COMMON_FLOW_RESOURCE,
-            str(common_flow_obj.id),
-            {"iam_resource_owner": common_flow_obj.creator, "name": common_flow_obj.name},
-        )
-    ]
+def resources_for_common_flow_obj(common_flow_obj, tenant_id=None, project_id=None):
+    attributes = {"iam_resource_owner": common_flow_obj.owner_for(tenant_id), "name": common_flow_obj.name}
+    if project_id is not None:
+        attributes["_bk_iam_path_"] = "/project,{}/".format(project_id)
+    return [Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(common_flow_obj.id), attributes)]
 
 
 def resources_list_for_common_flows(common_flow_id_list, tenant_id):
-    # 鉴权名单不做租户过滤：跨租户流程进入名单后，由 PermissionService.validate_local_resources
-    # 内部仍带 tenant_filter 的 local_resource_queryset 识别并抛 IAMResourceNotFound，实现跨租户越权拦截。
-    # tenant_id 参数保留以兼容调用方签名。
-    qs = CommonTemplate.objects.filter(id__in=common_flow_id_list, is_deleted=False).values(
-        "id", "pipeline_template__creator", "pipeline_template__name"
+    qs = (
+        CommonTemplate.objects.visible_to(tenant_id)
+        .filter(id__in=common_flow_id_list)
+        .select_related("pipeline_template")
     )
-
-    return [
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(value["id"]),
-                {"iam_resource_owner": value["pipeline_template__creator"], "name": value["pipeline_template__name"]},
-            )
-        ]
-        for value in qs
-    ]
+    return [resources_for_common_flow_obj(template, tenant_id) for template in qs]
 
 
 # mini app
@@ -400,26 +369,11 @@ def resources_for_function_task_obj(task_obj, tenant_id=None):
 
 def resources_list_for_common_flows_project(common_flow_id_list, project_id, tenant_id):
     qs = (
-        CommonTemplate.objects.tenant_filter(tenant_id)
-        .filter(id__in=common_flow_id_list, is_deleted=False)
-        .values("id", "pipeline_template__creator", "pipeline_template__name")
+        CommonTemplate.objects.visible_to(tenant_id)
+        .filter(id__in=common_flow_id_list)
+        .select_related("pipeline_template")
     )
-
-    return [
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(value["id"]),
-                {
-                    "iam_resource_owner": value["pipeline_template__creator"],
-                    "_bk_iam_path_": "/project,{}/".format(project_id),
-                    "name": value["pipeline_template__name"],
-                },
-            )
-        ]
-        for value in qs
-    ]
+    return [resources_for_common_flow_obj(template, tenant_id, project_id) for template in qs]
 
 
 def resources_for_type(resource_type, resource_id, tenant_id):

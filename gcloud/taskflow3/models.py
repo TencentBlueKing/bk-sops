@@ -634,7 +634,9 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
             "creator": kwargs["creator"],
             "description": kwargs.get("description", ""),
         }
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(
+            pipeline_tree, template.__class__, project=kwargs.get("execution_project")
+        )
         inject_template_node_id(pipeline_tree)
         pipeline_web_cleaner = PipelineWebTreeCleaner(pipeline_tree)
         nodes_attr = pipeline_web_cleaner.clean(with_subprocess=(not independent_subprocess))
@@ -881,9 +883,7 @@ class TaskFlowInstance(models.Model):
             return TaskTemplate.objects.get(pk=self.template_id)
         else:
             # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
-            return CommonTemplate.objects.tenant_get(
-                self.project.tenant_id, pk=self.template_id, is_deleted=False
-            )
+            return CommonTemplate.objects.tenant_get(self.project.tenant_id, pk=self.template_id, is_deleted=False)
 
     @property
     def executor_proxy(self):

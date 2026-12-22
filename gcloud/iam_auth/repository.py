@@ -25,7 +25,7 @@ def local_resource_queryset(resource_type, tenant_id):
     if resource_type == "common_flow":
         from gcloud.common_template.models import CommonTemplate
 
-        return CommonTemplate.objects.tenant_filter(tenant_id).filter(is_deleted=False)
+        return CommonTemplate.objects.visible_to(tenant_id)
     if resource_type == "mini_app":
         from gcloud.contrib.appmaker.models import AppMaker
 
@@ -53,10 +53,13 @@ def list_all_local_ids(resource_type, tenant_id):
 
 def creator_local_queryset(resource_type, username, tenant_id):
     """Return a lazy tenant-local queryset whose owner matches the user."""
+    if resource_type == "common_flow":
+        from gcloud.common_template.models import CommonTemplate
+
+        return CommonTemplate.objects.writable_by(tenant_id).filter(pipeline_template__creator=username)
     creator_fields = {
         "flow": "pipeline_template__creator",
         "task": "pipeline_instance__creator",
-        "common_flow": "pipeline_template__creator",
         "mini_app": "creator",
         "periodic_task": "creator",
         "clocked_task": "creator",

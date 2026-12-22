@@ -133,7 +133,7 @@
                         </bk-radio-group>
                         <span class="tenant-mode-tip">{{ $t('全租户流程对所有租户可见（读共享），仅 system 租户可编辑/删除') }}</span>
                     </bk-form-item>
-                    <bk-form-item v-if="common"
+                    <bk-form-item v-if="common && formData.tenant_mode !== 'global'"
                         property="project_scope"
                         :label="$t('可见范围')"
                         :required="true"

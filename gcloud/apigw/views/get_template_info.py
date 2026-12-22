@@ -77,9 +77,7 @@ def get_template_info(request, template_id, project_id):
             return result
     else:
         try:
-            tmpl = CommonTemplate.objects.tenant_filter(
-                tenant_id
-            ).select_related("pipeline_template").get(id=template_id, is_deleted=False)
+            tmpl = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -113,6 +111,8 @@ def get_template_info(request, template_id, project_id):
         export_kwargs = {}
         if template_source in NON_COMMON_TEMPLATE_TYPES:
             export_kwargs["project_id"] = project.id
+        else:
+            export_kwargs["tenant_id"] = tenant_id
         try:
             templates_data = template_model_cls.objects.export_templates([int(template_id)], **export_kwargs)
             convert_result = YamlSchemaConverterHandler("v1").convert(templates_data)
