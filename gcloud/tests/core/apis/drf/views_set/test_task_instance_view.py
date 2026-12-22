@@ -90,15 +90,16 @@ class TestTaskTemplateRelatedPermission(SimpleTestCase):
         ) as common_permission, patch(
             "gcloud.core.apis.drf.viewsets.taskflow.TaskTemplate.objects.filter"
         ) as task_template_filter, patch(
-            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.filter"
+            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.visible_to"
         ) as common_template_filter:
             task_template_filter.return_value.values.return_value = []
-            common_template_filter.return_value.values.return_value = [
+            common_template_filter.return_value.filter.return_value.values.return_value = [
                 {"id": 7, "pipeline_template__name": "common flow", "is_deleted": False}
             ]
 
             TaskFlowInstanceViewSet._inject_template_related_info(request, data)
 
+        common_template_filter.assert_called_once_with("system")
         self.assertEqual(common_permission.call_args.args[3], "42")
         self.assertIn(IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, data[0]["auth_actions"])
         self.assertIn(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION, data[0]["auth_actions"])
