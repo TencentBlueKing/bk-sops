@@ -2,6 +2,8 @@
 
 查询业务下的模板列表
 
+公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。
+
 ### 请求参数
 
 #### 接口参数
@@ -10,7 +12,7 @@
 |---------------|------------|--------|-------------------|
 | bk_biz_id     |  string    | 是     | 模板所属业务ID     |
 | template_source | string   | 否     | 流程模板来源，可选值：business（业务流程，默认值）、project（项目流程）、common（公共流程） |
-| id_in         |  string    | 否     | 流程模板id来源列表，以逗号`,`分隔 |
+| id_in         |  string    | 否     | 用英文逗号分隔的整数 ID，允许空格，不允许空项或尾随逗号。 |
 | name_keyword  |  string    | 否     | 流程模板名称关键词，英文不区分大小写 |
 | include_executor_proxy | bool | 否 | 是否包含执行人代理信息，默认 false |
 | include_subprocess | bool | 否 | 是否包含子流程信息，默认 false |

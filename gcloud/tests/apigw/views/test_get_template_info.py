@@ -16,6 +16,7 @@ import copy
 import ujson as json
 
 from gcloud.common_template.models import CommonTemplate
+from gcloud.iam_auth.view_interceptors.apigw import GetTemplateInfoInterceptor, ProjectViewInterceptor
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
@@ -30,6 +31,24 @@ TEST_TEMPLATE_ID = "1"
 
 
 class GetTemplateInfoAPITest(APITest):
+    def test_common_template_info_requires_project_view(self):
+        request = MagicMock(is_trust=False, GET={"template_source": "common"})
+        with mock.patch.object(ProjectViewInterceptor, "process", side_effect=PermissionError) as project_view:
+            with self.assertRaises(PermissionError):
+                GetTemplateInfoInterceptor().process(request, template_id=TEST_TEMPLATE_ID)
+            project_view.assert_called_once_with(request, template_id=TEST_TEMPLATE_ID)
+
+    @mock.patch("gcloud.iam_auth.view_interceptors.apigw.get_template_info.PermissionService.require")
+    @mock.patch("gcloud.iam_auth.view_interceptors.apigw.project_view.allow_or_raise_auth_failed")
+    def test_common_template_requires_both_view_actions(self, project_check, template_check):
+        request = MagicMock(is_trust=False, GET={"template_source": "common"})
+        request.project.id = 456
+        request.user.tenant_id = "system"
+        GetTemplateInfoInterceptor().process(request, template_id=TEST_TEMPLATE_ID)
+        self.assertEqual(project_check.call_args[0][3].id, "project_view")
+        self.assertEqual(project_check.call_args[0][4][0].id, "456")
+        self.assertEqual(template_check.call_args[0][2].action_id, "common_flow_view")
+
     def url(self):
         return "/apigw/get_template_info/{template_id}/{project_id}/"
 

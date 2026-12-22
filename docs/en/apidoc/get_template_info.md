@@ -2,6 +2,8 @@
 
 Query individual flow template details of the business
 
+Viewing a common template requires permission to view both the template and the current project.
+
 ### Request Parameters
 
 #### Interface Parameters

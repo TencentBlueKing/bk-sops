@@ -14,7 +14,7 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-
+from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
@@ -48,26 +48,37 @@ class GetTaskDetailAPITest(APITest):
         mock_taskflow = MockTaskFlowInstance(get_task_detail_return=TEST_DATA)
         with mock.patch(TASKINSTANCE_GET, MagicMock(return_value=mock_taskflow)):
             assert_data = TEST_DATA
-            response = self.client.get(
-                path=self.url().format(
-                    task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID
-                )
-            )
+            response = self.client.get(path=self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID))
 
             data = json.loads(response.content)
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(data["data"], assert_data)
 
-    @mock.patch(
-        TASKINSTANCE_GET, MagicMock(side_effect=TaskFlowInstance.DoesNotExist())
-    )
+    @mock.patch(TASKINSTANCE_GET, MagicMock(side_effect=TaskFlowInstance.DoesNotExist()))
     def test_get_task_detail__success__taskflow_does_not_exists(self):
-        response = self.client.get(
-            path=self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
-        )
+        response = self.client.get(path=self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID))
 
         data = json.loads(response.content)
 
         self.assertFalse(data["result"])
         self.assertTrue("message" in data)
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_cached_detail_still_requires_visible_task(self, get_project):
+        task = MockTaskFlowInstance(id=9876, get_task_detail_return=TEST_DATA)
+        url = self.url().format(task_id=task.id, project_id=TEST_BIZ_CC_ID)
+        with mock.patch(TASKINSTANCE_GET, side_effect=[task, task, TaskFlowInstance.DoesNotExist()]) as get_task:
+            for _ in range(2):
+                self.assertTrue(json.loads(self.client.get(url).content)["result"])
+            task.get_task_detail.assert_called_once()
+            data = json.loads(self.client.get(url).content)
+            self.assertFalse(data["result"])
+            self.assertEqual(data["code"], err_code.CONTENT_NOT_EXIST.code)
+            get_task.assert_called_with(
+                id=str(task.id),
+                project_id=456,
+                project__tenant_id="system",
+                is_deleted=False,
+                pipeline_instance__is_expired=False,
+            )

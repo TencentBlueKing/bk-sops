@@ -2,6 +2,8 @@
 
 Query a task execution details
 
+Only tasks that belong to the current project and have not been deleted or expired are returned.
+
 ### Request Parameters
 
 #### Interface Parameters
