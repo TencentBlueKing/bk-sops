@@ -50,6 +50,30 @@ class InvalidNodePath(KeyError):
     """节点或子流程不在指定的流程路径中。"""
 
 
+def get_node_at_path(node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
+    try:
+        for subprocess_id in subprocess_stack or []:
+            pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+        nodes = {
+            pipeline["start_event"]["id"]: pipeline["start_event"],
+            pipeline["end_event"]["id"]: pipeline["end_event"],
+        }
+        nodes.update(pipeline["activities"])
+        nodes.update(pipeline["gateways"])
+        return nodes[node_id]
+    except (KeyError, TypeError) as exc:
+        raise InvalidNodePath(node_id) from exc
+
+
+def _missing_loop_history(loop):
+    return {
+        "result": False,
+        "data": {},
+        "message": _("未找到第 {} 次循环的节点执行记录").format(loop),
+        "code": err_code.CONTENT_NOT_EXIST.code,
+    }
+
+
 class NodeCommandDispatcher(EngineCommandDispatcher):
     NODE_COMMANDS = {
         "retry",
@@ -259,18 +283,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         }
 
     def _get_node_info(self, node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
-        try:
-            for subprocess_id in subprocess_stack or []:
-                pipeline = pipeline["activities"][subprocess_id]["pipeline"]
-            nodes = {
-                pipeline["start_event"]["id"]: pipeline["start_event"],
-                pipeline["end_event"]["id"]: pipeline["end_event"],
-            }
-            nodes.update(pipeline["activities"])
-            nodes.update(pipeline["gateways"])
-            return nodes[node_id]
-        except (KeyError, TypeError) as exc:
-            raise InvalidNodePath(node_id) from exc
+        return get_node_at_path(node_id, pipeline, subprocess_stack)
 
     def get_node_data(
         self,
@@ -432,6 +445,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 历史 loop 记录，需要从 histories 获取，并取最新一次操作数据（如手动重试时重新填参）
             else:
                 his_data = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not his_data:
+                    return _missing_loop_history(loop)
                 inputs = his_data[-1]["inputs"]
                 outputs = {"outputs": his_data[-1]["outputs"], "ex_data": his_data[-1]["ex_data"]}
 
@@ -749,6 +764,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数 detail['loop']，则从历史数据获取结果
             else:
                 histories = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not histories:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=histories)
                 detail["history_id"] = histories[-1]["history_id"]
 
@@ -794,7 +811,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             if loop is None or int(loop) >= detail["loop"]:
                 loop = detail["loop"]
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -809,7 +826,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数，则从历史数据获取结果
             else:
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -817,6 +834,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
                         "message": "{}: {}".format(hist_result.message, hist_result.exc),
                         "code": err_code.UNKNOWN_ERROR.code,
                     }
+                if not hist_result.data:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=hist_result.data)
                 detail["history_id"] = hist_result.data[-1]["id"]
                 detail["version"] = hist_result.data[-1]["version"]

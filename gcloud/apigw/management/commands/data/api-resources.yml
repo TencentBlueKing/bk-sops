@@ -1305,7 +1305,7 @@ paths:
           type: integer
           minimum: 1
         required: false
-        description: 节点循环次数，从 1 开始。
+        description: 节点循环次数，从 1 开始。查询过去的循环时，若该次执行记录不存在，返回 result=false。
       - in: query
         name: max_histories
         schema:

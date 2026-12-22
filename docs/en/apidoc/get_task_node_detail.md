@@ -13,7 +13,7 @@ Project constants come from the project that owns the task. A business ID is res
 | node_id          | string | YES      | the node ID of task                                                                   |
 | component_code   | string | NO       | the code of Standard Plugin, this field is required when query a Standard Plugin node |
 | subprocess_stack | string | NO       | JSON array of subprocess IDs from outermost to innermost. The path must match the node. |
-| loop             | int    | NO       | Positive integer specifying the node loop, starting at 1. |
+| loop             | int    | NO       | Positive integer specifying the node loop, starting at 1. A request for a past loop returns `result=false` if its execution record is missing. |
 | max_histories | int | NO | MCP only. Return the last N retries, default 3. Set to 0 for an empty list. Other requests ignore this parameter. |
 
 ### Request Parameters Example

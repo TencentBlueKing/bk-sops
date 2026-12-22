@@ -8,7 +8,7 @@ File distribution nodes may create several JOB instances. Logs are combined in i
 
 If the CMDB business set lookup times out or fails, the API returns `result=false` and an empty `logs` string without querying JOB.
 
-If a JOB request times out or required response fields are missing, the API returns `result=false` and `logs=""` without partial logs from other instances. An explicit empty log string or empty file log list is a successful response with no log content.
+If a JOB request times out or required response fields are missing, the API returns `result=false` and `logs=""` without partial logs from other instances. An explicit empty log string or empty file log list is a successful response with no log content. For script logs (`log_type=1`), a missing or null `log_content` also means the script produced no output. Filtering by `target_ip` skips records with a host ID but no IP address. If both identifiers are missing, the query fails.
 
 #### Interface Parameters
 

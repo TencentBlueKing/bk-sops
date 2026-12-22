@@ -20,9 +20,10 @@ from django.views.decorators.http import require_GET
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.views.utils import logger
+from gcloud.core.models import EngineConfig
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
-from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath
+from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath, get_node_at_path
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -78,6 +79,9 @@ def get_task_node_detail(request, task_id, project_id):
         return _invalid_params("subprocess_stack must be a list of node IDs")
 
     try:
+        # V1 已执行节点可直接按节点 ID 读取数据。校验显式路径，兼容未传路径的历史请求。
+        if task.engine_ver == EngineConfig.ENGINE_VER_V1 and "subprocess_stack" in request.GET:
+            get_node_at_path(node_id, task.pipeline_instance.execution_data, subprocess_stack)
         result = task.get_node_detail(
             node_id=node_id,
             username=request.user.username,

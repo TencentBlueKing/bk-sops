@@ -124,8 +124,11 @@ def _validate_node_job_host(step, host):
 
 
 def _node_job_log_content(data):
-    # 明确返回空日志是正常情况，缺少日志字段不能当作空日志跳过。
     content = data.get("log_content")
+    # JOB 只在脚本有输出时设置 log_content。缺少日志类型时仍须有明确的日志字段。
+    log_type = data.get("log_type")
+    if type(log_type) is int and log_type == 1 and content is None and data.get("file_logs") is None:
+        return ""
     if isinstance(content, str) and (content or data.get("file_logs") is None):
         return content
     files = data.get("file_logs")
@@ -225,8 +228,12 @@ def get_job_instance_log(
         step_ip_result = None
         if target_ip:
             for ip_result in step_instance["step_ip_result_list"]:
-                if for_node_log and (not isinstance(ip_result, dict) or not ip_result.get("ip")):
-                    raise APIError(system="job", api="get_job_instance_status", message="invalid IP result")
+                if for_node_log:
+                    # 仅有主机 ID 的记录无法按 IP 匹配。缺少两种标识时仍视为异常响应。
+                    if not isinstance(ip_result, dict) or not (ip_result.get("ip") or ip_result.get("bk_host_id")):
+                        raise APIError(system="job", api="get_job_instance_status", message="invalid IP result")
+                    if not ip_result.get("ip"):
+                        continue
                 if ip_result["ip"] == target_ip:
                     step_ip_result = ip_result
                     matched_target_ip = True

@@ -17,6 +17,7 @@ from django.conf import settings
 from mock import MagicMock, patch
 
 from gcloud import err_code
+from gcloud.exceptions import APIError
 from gcloud.iam_auth.exceptions import IAMPermissionDenied
 from gcloud.tests.mock import MockProject, MockTaskFlowInstance
 from gcloud.tests.mock_settings import PROJECT_GET, TASKINSTANCE_GET
@@ -411,7 +412,13 @@ class GetNodeJobExecutedLogAPITest(APITest):
             (
                 "log",
                 failures
-                + [{"result": True, "data": {"file_logs": [None]}}, {"result": True, "data": {"file_logs": [{}]}}],
+                + [
+                    {"result": True, "data": {"file_logs": [None]}},
+                    {"result": True, "data": {"file_logs": [{}]}},
+                    {"result": True, "data": {"log_type": 2}},
+                    {"result": True, "data": {"log_type": 1, "log_content": 42}},
+                    {"result": True, "data": {"log_type": True}},
+                ],
             ),
         ]:
             for reply in replies:
@@ -425,7 +432,7 @@ class GetNodeJobExecutedLogAPITest(APITest):
                     self.assertEqual(result["logs"], "")
                     self.assertTrue(result["message"])
 
-        for empty in [{"log_content": ""}, {"file_logs": []}]:
+        for empty in [{"log_content": ""}, {"file_logs": []}, {"log_type": 1}, {"log_type": 1, "log_content": None}]:
             with self.subTest(empty=empty):
                 api.get_job_instance_status.side_effect = [status, status]
                 api.get_job_instance_ip_log.side_effect = [log, {"result": True, "data": empty}]
@@ -446,3 +453,39 @@ class GetNodeJobExecutedLogAPITest(APITest):
         client.api.get_job_instance_status.side_effect = ReadTimeout("timeout")
         with self.assertRaises(ReadTimeout):
             get_job_instance_log(*args)
+
+    @patch("pipeline_plugins.components.collections.sites.open.job.base.settings.ENABLE_IPV6", True)
+    def test_target_ip_ignores_other_hosts_without_ip(self):
+        client = MagicMock()
+        api = client.api
+        target = {"ip": "127.0.0.1", "bk_host_id": 7, "bk_cloud_id": 0}
+        other = {"bk_host_id": 8, "bk_cloud_id": 0}
+        api.get_job_instance_ip_log.return_value = {"result": True, "data": {"log_content": "matched"}}
+        for host in [other, dict(other, ip=None), dict(other, ip="")]:
+            for hosts in [[target, host], [host, target], [host]]:
+                with self.subTest(hosts=hosts):
+                    step = {"step_instance_id": 1, "step_ip_result_list": hosts}
+                    api.get_job_instance_status.return_value = {"result": True, "data": {"step_instance_list": [step]}}
+                    api.get_job_instance_ip_log.reset_mock()
+                    result = get_job_instance_log(
+                        "tenant-a", client, MagicMock(), 7, 456, target_ip=target["ip"], for_node_log=True
+                    )
+                    self.assertEqual(result["matched_target_ip"], target in hosts)
+                    if target in hosts:
+                        self.assertEqual(result["data"], "matched")
+                        api.get_job_instance_ip_log.assert_called_once()
+                        self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_host_id"], 7)
+                    else:
+                        api.get_job_instance_ip_log.assert_not_called()
+
+        # 未提供任何主机标识，或目标主机缺少云区域时，不能返回部分日志。
+        for hosts in [[target, {}], [{"ip": target["ip"], "bk_host_id": 7}]]:
+            with self.subTest(hosts=hosts):
+                step = {"step_instance_id": 1, "step_ip_result_list": hosts}
+                api.get_job_instance_status.return_value = {"result": True, "data": {"step_instance_list": [step]}}
+                api.get_job_instance_ip_log.reset_mock()
+                with self.assertRaises(APIError):
+                    get_job_instance_log(
+                        "tenant-a", client, MagicMock(), 7, 456, target_ip=target["ip"], for_node_log=True
+                    )
+                api.get_job_instance_ip_log.assert_not_called()
