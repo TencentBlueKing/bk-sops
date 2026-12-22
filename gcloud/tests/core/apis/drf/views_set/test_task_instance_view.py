@@ -90,7 +90,7 @@ class TestTaskTemplateRelatedPermission(SimpleTestCase):
         ) as common_permission, patch(
             "gcloud.core.apis.drf.viewsets.taskflow.TaskTemplate.objects.filter"
         ) as task_template_filter, patch(
-            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.visible_to"
+            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.for_task_history"
         ) as common_template_filter:
             task_template_filter.return_value.values.return_value = []
             common_template_filter.return_value.filter.return_value.values.return_value = [

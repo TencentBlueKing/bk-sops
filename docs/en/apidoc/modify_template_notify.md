@@ -4,6 +4,8 @@ Modify template notification configuration
 
 Only the owning tenant can change notifications for private common templates. Only the system tenant can change notifications for shared templates.
 
+Shared common templates cannot specify fixed BKChat groups. When a different tenant runs an existing template, fixed groups are ignored. Notifications based on roles in the current business still work.
+
 **Request Method**: POST
 
 ### Request Parameters

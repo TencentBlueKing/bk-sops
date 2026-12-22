@@ -26,23 +26,27 @@ from pipeline.models import PipelineTemplate, TemplateRelationship, TemplateSche
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from gcloud import err_code
-from gcloud.apigw.views.modify_template_notify import modify_template_notify
+from gcloud.apigw.views.modify_template_notify import TemplateNotifyUpdateSerializer, modify_template_notify
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
 from gcloud.core.apis.drf.serilaziers.common_template import CreateCommonTemplateSerializer
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
+from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskPermission
+from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
 from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
-from gcloud.iam_auth.exceptions import MultiAuthFailedException
+from gcloud.iam_auth.exceptions import IAMPermissionDenied, MultiAuthFailedException
 from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
+from gcloud.periodictask.models import PeriodicTask
+from gcloud.shortcuts.message import send_periodic_task_message
 from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
-from gcloud.taskflow3.models import TaskFlowInstanceManager
+from gcloud.taskflow3.models import TaskFlowInstance, TaskFlowInstanceManager
 from gcloud.tasktmpl3.apis.drf.permissions import BatchTemplateFormWithSchemesPermissions
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.django import api as template_base_api
@@ -344,7 +348,7 @@ class CommonSharingTest(TestCase):
         self.assertEqual(validate(self.shared)["tenant_id"], "system")
 
     def test_legacy_import_checks_global_parent(self):
-        def check(child, proxy=""):
+        def check(child, proxy="", receivers=None):
             data = {
                 "template": {
                     str(item.pk): {"id": item.pk, "pipeline_template_str_id": item.name}
@@ -360,11 +364,13 @@ class CommonSharingTest(TestCase):
                     }
                 },
             }
+            data["template"][str(self.shared.pk)]["notify_receivers"] = json.dumps(receivers or {})
             return CommonTemplate.objects.import_operation_check(data, tenant_id="system")["can_override"]
 
         self.assertFalse(check(self.private))
         self.assertTrue(check(self.legacy))
         self.assertFalse(check(self.legacy, "alice"))
+        self.assertFalse(check(self.legacy, receivers={"extra_info": {"bkchat": {"fail": "group"}}}))
 
     def test_yaml_import_rejects_private_child_of_global_parent(self):
         tree = _dummy_pipeline_tree()
@@ -575,6 +581,162 @@ class CommonSharingTest(TestCase):
         self.shared.bind_business(tree, self.project)
         self.assertEqual(tree["constants"][key]["value"], 101)
         self.assertEqual(tree["constants"][hidden]["value"], key)
+
+    def test_fixed_chat_group_is_rejected_on_shared_templates_only(self):
+        request = _make_request({}, tenant_id="system")
+        request.project = self.project
+        serializer = CreateCommonTemplateSerializer(context={"request": request})
+        attrs = {"extra_info": {"project_scope": ["*"]}, "pipeline_tree": json.dumps(_dummy_pipeline_tree())}
+        gateway = TemplateNotifyUpdateSerializer(self.shared, context={"request": request})
+        for event in ("success", "fail", "pending_processing"):
+            receivers = json.dumps({"extra_info": {"bkchat": {"success": "", "fail": "", event: "group"}}})
+            with self.assertRaisesRegex(ValidationError, "BKChat"):
+                serializer.validate(dict(attrs, tenant_mode="global", notify_receivers=receivers))
+            with self.assertRaisesRegex(ValidationError, "BKChat"):
+                gateway.validate_notify_receivers(receivers)
+            self.assertEqual(serializer.validate(dict(attrs, notify_receivers=receivers))["tenant_mode"], "single")
+        empty = json.dumps({"extra_info": {"bkchat": {"success": "", "fail": ""}}})
+        self.assertEqual(gateway.validate_notify_receivers(empty), empty)
+
+    def test_legacy_fixed_group_not_inherited_by_another_tenant(self):
+        receivers = {"receiver_group": ["Maintainers"], "extra_info": {"bkchat": {"success": "group"}}}
+        for template in (self.legacy, self.local):
+            template.notify_receivers = json.dumps(receivers)
+            template.ai_notify_group = {"fail": {"chat_id": "group"}}
+            template.save()
+            task = TaskFlowInstance(project=self.project, template_source="common", template_id=str(template.pk))
+            actual = task.get_notify_receivers()
+            self.assertEqual(actual["receiver_group"], ["Maintainers"])
+            if template == self.legacy:
+                self.assertNotIn("bkchat", actual["extra_info"])
+                self.assertIsNone(task.get_ai_notify_group())
+            else:
+                self.assertEqual(actual, receivers)
+                self.assertEqual(task.get_ai_notify_group(), template.ai_notify_group)
+
+    def make_schedule(self, template, constants=None):
+        tree = _dummy_pipeline_tree()
+        tree["constants"] = constants or {}
+        return PeriodicTask.objects.create(
+            name="schedule",
+            template=template,
+            template_source="common",
+            project=self.project,
+            cron={},
+            creator="bob",
+            template_version=template.version,
+            pipeline_tree=tree,
+        )
+
+    def test_periodic_changes_use_saved_business_fields(self):
+        hidden = {"source_tag": "job.bk_biz_id", "show_type": "hide", "value": 101, "source_type": "custom"}
+        fields = {
+            "fixed": hidden,
+            "visible": dict(hidden, show_type="show"),
+            "ref": dict(hidden, value="${visible}"),
+            "other": dict(hidden, source_tag="job.other"),
+        }
+        changes = {k: 222 for k in fields}
+        for template in (self.shared, self.local):
+            schedule = self.make_schedule(template, deepcopy(fields))
+            schedule.modify_constants(changes)
+            saved = PeriodicTask.objects.get(pk=schedule.pk).task.execution_data["constants"]
+            expected = dict(changes, fixed=101, ref="${visible}") if template == self.shared else changes
+            self.assertEqual({k: f["value"] for k, f in saved.items()}, expected)
+        self.assertEqual(changes["fixed"], 222)
+
+    def test_periodic_rebinding_checks_target_and_original_edit_right(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        self.project.tenant_id = tenant
+        self.project.save()
+        schedule = self.make_schedule(self.shared)
+        request = _make_request(
+            {"project": str(self.project.pk), "template_source": "common", "template_id": str(self.shared.pk)},
+            username="bob",
+            tenant_id=tenant,
+        )
+        view = SimpleNamespace(action="update")
+        permission = PeriodicTaskPermission()
+        client = MagicMock()
+        service = PermissionService(client)
+        with patch.object(permission, "iam_auth_check") as edit, patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.PermissionService", return_value=service
+        ) as target:
+            self.assertTrue(permission.has_object_permission(request, view, schedule))
+            edit.assert_called_once()
+            self.assertEqual(edit.call_args.kwargs["action"], IAMMeta.PERIODIC_TASK_EDIT_ACTION)
+            target.assert_not_called()
+            request.data["template_id"] = self.private.pk
+            self.assertFalse(permission.has_object_permission(request, view, schedule))
+            request.data["template_id"] = self.legacy.pk
+            client.return_value.is_allowed.return_value = False
+            client.direct_auth.side_effect = [True, False]
+            with self.assertRaises(IAMPermissionDenied):
+                permission.has_object_permission(request, view, schedule)
+            client.return_value.is_allowed.return_value = True
+            client.direct_auth.side_effect = None
+            client.direct_auth.return_value = True
+            self.assertTrue(permission.has_object_permission(request, view, schedule))
+            if settings.IAM_VERSION == "v3":
+                pair = client.return_value.is_allowed.call_args.args[0]
+                self.assertEqual([r.id for r in pair.resources], [str(self.legacy.pk), str(self.project.pk)])
+            else:
+                self.assertEqual(
+                    [c.args[2] for c in client.direct_auth.call_args_list[-2:]],
+                    [IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION],
+                )
+            request.data.update(template_id=schedule.template_id, project=self.other.pk)
+            self.assertFalse(permission.has_object_permission(request, view, schedule))
+
+    def test_periodic_source_change_same_id_keeps_backend_creator_rules(self):
+        schedule = self.make_schedule(self.shared)
+        TaskTemplate.objects.create(
+            pk=self.shared.pk,
+            project=self.project,
+            pipeline_template=PipelineTemplate.objects.create_model(
+                _dummy_pipeline_tree(), name="project", creator="alice"
+            ),
+        )
+        request = _make_request({"project": self.project.pk, "template_id": self.shared.pk})
+        permission = PeriodicTaskPermission()
+        with patch.object(permission, "iam_auth_check") as check:
+            self.assertTrue(permission.has_object_permission(request, SimpleNamespace(action="update"), schedule))
+            expected = [IAMMeta.PERIODIC_TASK_EDIT_ACTION]
+            if settings.IAM_VERSION == "v3":
+                expected.append(IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION)
+            self.assertEqual([c.kwargs["action"] for c in check.call_args_list], expected)
+
+    def test_deleted_common_history_preserves_metadata_without_granting_use(self):
+        schedule = self.make_schedule(self.shared)
+        rows = []
+        for template in (self.local, self.shared, self.private):
+            template.notify_type = json.dumps({"success": ["mail"]})
+            template.save()
+            template.delete()
+            rows.append({"template_id": str(template.pk), "template_source": "common", "auth_actions": []})
+            task = TaskFlowInstance(project=self.project, template_id=str(template.pk), template_source="common")
+            with self.assertRaises(CommonTemplate.DoesNotExist):
+                CommonTemplate.objects.usable_by(self.project, template.pk)
+            if template == self.private:
+                with self.assertRaises(CommonTemplate.DoesNotExist):
+                    task.get_notify_type()
+            else:
+                self.assertEqual(task.get_notify_type()["success"], ["mail"])
+        self.assertEqual(schedule.get_notify_type()["success"], ["mail"])
+        with patch("gcloud.shortcuts.message.CmsiSender.send") as send, patch(
+            "gcloud.periodictask.models.get_business_group_members", return_value=[]
+        ):
+            send_periodic_task_message(schedule.task, SimpleNamespace(start_at=timezone.now(), ex_data="failed"))
+            send.assert_called_once()
+        with patch("gcloud.core.apis.drf.viewsets.taskflow.get_flow_allowed_actions_for_user", return_value={}), patch(
+            "gcloud.core.apis.drf.viewsets.taskflow.get_common_flow_allowed_actions_for_user_and_project",
+            return_value={},
+        ):
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows, project_id=str(self.project.pk)
+            )
+        self.assertEqual([row["template_name"] for row in rows], ["local", "shared", None])
+        self.assertTrue(all(row["template_deleted"] for row in rows))
 
     def make_parent(self, pk):
         pt = PipelineTemplate.objects.create_model(_dummy_pipeline_tree(), name="private_parent", creator="bob")

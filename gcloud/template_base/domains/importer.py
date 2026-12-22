@@ -144,7 +144,11 @@ class TemplateImporter:
                             kwargs["tenant_id"] = tenant_id
                         extra_info = template.extra_info if override_template_id else kwargs.get("extra_info", {})
                         CommonTemplate.objects.validate_common_scope(
-                            pipeline_tree, tenant_id, mode, extra_info.get("project_scope", ["*"])
+                            pipeline_tree,
+                            tenant_id,
+                            mode,
+                            extra_info.get("project_scope", ["*"]),
+                            kwargs.get("notify_receivers"),
                         )
                     except ValueError as exc:
                         import_result.append(

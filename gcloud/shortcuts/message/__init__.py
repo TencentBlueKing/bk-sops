@@ -92,7 +92,7 @@ def send_periodic_task_message(periodic_task, history):
 
     logger.info(
         "periodic task of template[id={template_id}] will send message({notify_type}) to: {receivers}".format(
-            template_id=gcloud_periodic_task.template.id, notify_type=notify_type, receivers=receivers
+            template_id=gcloud_periodic_task.template_id, notify_type=notify_type, receivers=receivers
         )
     )
     CmsiSender().send(gcloud_periodic_task.creator, tenant_id, notify_type, receivers, title, content)

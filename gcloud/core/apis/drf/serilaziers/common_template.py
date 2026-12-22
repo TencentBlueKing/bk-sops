@@ -187,10 +187,12 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             err_message = f"当前流程在项目 {', '.join(conflicts_project_templates)} 中被引用，请遵循流程可见范围限制"
             raise serializers.ValidationError(err_message)
 
-    def _validate_child_scope(self, pipeline_tree, project_scope, tenant_mode):
+    def _validate_child_scope(self, pipeline_tree, project_scope, tenant_mode, notify_receivers=None):
         tenant_id = self.context["request"].user.tenant_id
         try:
-            CommonTemplate.objects.validate_common_scope(pipeline_tree, tenant_id, tenant_mode, project_scope)
+            CommonTemplate.objects.validate_common_scope(
+                pipeline_tree, tenant_id, tenant_mode, project_scope, notify_receivers
+            )
         except ValueError as exc:
             raise serializers.ValidationError(str(exc)) from exc
         return pipeline_tree
@@ -232,6 +234,7 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             json.loads(attrs["pipeline_tree"]),
             project_scope,
             self.instance.tenant_mode if self.instance else tenant_mode,
+            attrs.get("notify_receivers"),
         )
 
         if request.method in ("PUT", "PATCH"):

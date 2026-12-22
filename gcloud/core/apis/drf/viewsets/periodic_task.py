@@ -83,43 +83,65 @@ class PeriodicTaskPermission(IamPermission):
     }
 
     def has_permission(self, request, view):
-        tenant_id = request.user.tenant_id
         if view.action == "list":
-            user_type_validator = IamUserTypeBasedValidator()
-            return user_type_validator.validate(request)
-        elif view.action == "create":
-            template_source = request.data.get("template_source", PROJECT)
-            template_id = request.data.get("template_id")
-            if template_source == PROJECT:
-                template = TaskTemplate.objects.filter(
-                    id=template_id,
-                    project_id=request.data.get("project"),
-                    project__tenant_id=tenant_id,
-                    is_deleted=False,
-                ).first()
-                if template is None:
-                    return False
-                if local_creator_matches(request.user.username, template.pipeline_template.creator):
-                    return True
-                iam_action = IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION
-                resources = res_factory.resources_for_flow_obj(template)
-            else:
-                common_resources = res_factory.resources_for_common_flow(template_id, tenant_id)
-                project_resources = res_factory.resources_for_project(request.data.get("project"), tenant_id)
-                if not common_resources or not project_resources:
-                    return False
-                PermissionService().require_all(
-                    request.user.username,
-                    tenant_id,
-                    [
-                        PermissionCheck(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, common_resources[0]),
-                        PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION, project_resources[0]),
-                    ],
-                )
-                return True
-            self.iam_auth_check(request=request, action=iam_action, resources=resources)
-            return True
+            return IamUserTypeBasedValidator().validate(request)
+        if view.action == "create":
+            return self._check_target(request)
         return super().has_permission(request, view)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_object_permission(request, view, obj):
+            return False
+        if view.action == "update":
+            return self._check_target(request, obj)
+        return True
+
+    def _check_target(self, request, instance=None):
+        tenant_id = request.user.tenant_id
+        template_source = str(request.data.get("template_source", PROJECT)).strip()
+        template_id = request.data.get("template_id")
+        project_id = request.data.get("project")
+        # 原任务编辑权只覆盖原绑定。更换项目、流程类型或流程时按新建规则检查目标。
+        if (
+            instance is not None
+            and template_source == instance.template_source
+            and str(template_id) == str(instance.template_id)
+            and str(project_id) == str(instance.project_id)
+        ):
+            return True
+
+        if template_source == PROJECT:
+            template = TaskTemplate.objects.filter(
+                id=template_id,
+                project_id=project_id,
+                project__tenant_id=tenant_id,
+                is_deleted=False,
+            ).first()
+            if template is None:
+                return False
+            if local_creator_matches(request.user.username, template.pipeline_template.creator):
+                return True
+            self.iam_auth_check(
+                request=request,
+                action=IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION,
+                resources=res_factory.resources_for_flow_obj(template),
+            )
+            return True
+        if template_source == COMMON:
+            common_resources = res_factory.resources_for_common_flow(template_id, tenant_id)
+            project_resources = res_factory.resources_for_project(project_id, tenant_id)
+            if not common_resources or not project_resources:
+                return False
+            PermissionService().require_all(
+                request.user.username,
+                tenant_id,
+                [
+                    PermissionCheck(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, common_resources[0]),
+                    PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION, project_resources[0]),
+                ],
+            )
+            return True
+        return False
 
 
 class PeriodicTaskFilter(AllLookupSupportFilterSet):

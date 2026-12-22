@@ -885,8 +885,7 @@ class TaskFlowInstance(models.Model):
         elif self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         else:
-            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
-            return CommonTemplate.objects.tenant_get(self.project.tenant_id, pk=self.template_id, is_deleted=False)
+            return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
 
     @property
     def executor_proxy(self):
@@ -1296,7 +1295,7 @@ class TaskFlowInstance(models.Model):
         return dispatcher.dispatch(command="callback", operator="", data=data, version=version)
 
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template.notify_receivers)
+        notify_receivers = self.get_notify_receivers()
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.executor]
 
@@ -1327,7 +1326,12 @@ class TaskFlowInstance(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_receivers(self):
-        return json.loads(self.template.notify_receivers)
+        template = self.template
+        receivers = json.loads(template.notify_receivers)
+        # 旧共享流程可能配置了原租户的固定群，跨租户执行时只使用本项目的动态接收人。
+        if isinstance(template, CommonTemplate) and not template.owned_by_tenant(self.project.tenant_id):
+            receivers.get("extra_info", {}).pop("bkchat", None)
+        return receivers
 
     def get_notify_type(self):
         notify_type = json.loads(self.template.notify_type)
@@ -1338,7 +1342,7 @@ class TaskFlowInstance(models.Model):
         )
 
     def _get_ai_notify_template(self):
-        # 一次性任务没有模板，模板被删除后也无法再读取通知配置，此时视为未配置 AI 通知
+        # 一次性任务或模板已不存在时，视为未配置 AI 通知。
         try:
             return self.template
         except (ObjectDoesNotExist, ValueError):
@@ -1350,6 +1354,8 @@ class TaskFlowInstance(models.Model):
 
     def get_ai_notify_group(self):
         template = self._get_ai_notify_template()
+        if isinstance(template, CommonTemplate) and not template.owned_by_tenant(self.project.tenant_id):
+            return None
         return template.ai_notify_group if template else None
 
     def record_and_get_executor_proxy(self, operator):

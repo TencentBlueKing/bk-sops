@@ -23,13 +23,18 @@ from pipeline.contrib.periodic_task.models import PeriodicTaskHistory as Pipelin
 from pipeline.models import PipelineTemplate, Snapshot
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PROJECT, TEMPLATE_SOURCE
+from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PROJECT, TEMPLATE_SOURCE, TENANT_MODE_GLOBAL
 from gcloud.core.models import EngineConfig, Project, StaffGroupSet
 from gcloud.periodictask.exceptions import InvalidOperationException
 from gcloud.shortcuts.cmdb import get_business_group_members
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import inject_original_template_info, inject_template_node_id
+from gcloud.template_base.utils import (
+    inject_original_template_info,
+    inject_template_node_id,
+    is_business_constant,
+    is_variable_reference,
+)
 from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
 from pipeline_plugins.components.collections.subprocess_plugin.converter import PipelineTreeSubprocessConverter
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
@@ -290,10 +295,26 @@ class PeriodicTask(models.Model):
             self.set_enabled(True)
 
     def modify_constants(self, constants):
+        if self.template_source == COMMON and self.template_for_existing_task.tenant_mode == TENANT_MODE_GLOBAL:
+            # 使用保存时的定义，不能信任调用方传入的参数，也不能用新版模板覆盖旧任务。
+            constants = constants.copy()
+            for key, field in self.task.execution_data["constants"].items():
+                if field.get("show_type") == "show" or not is_business_constant(field):
+                    continue
+                if is_variable_reference(field):
+                    constants.pop(key, None)
+                else:
+                    constants[key] = self.project.bk_biz_id
         return self.task.modify_constants(constants, must_disabled=False)
 
+    @property
+    def template_for_existing_task(self):
+        if self.template_source == COMMON:
+            return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
+        return self.template
+
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template.notify_receivers)
+        notify_receivers = json.loads(self.template_for_existing_task.notify_receivers)
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.creator]
 
@@ -318,7 +339,7 @@ class PeriodicTask(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_type(self):
-        notify_type = json.loads(self.template.notify_type)
+        notify_type = json.loads(self.template_for_existing_task.notify_type)
         return (
             notify_type
             if isinstance(notify_type, dict)

@@ -153,6 +153,15 @@ def inject_original_template_info(pipeline_tree: dict):
             act["original_template_version"] = template.version
 
 
+def is_business_constant(constant):
+    return (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id"))
+
+
+def is_variable_reference(constant):
+    value = constant.get("value")
+    return constant.get("hook") or (isinstance(value, str) and value.startswith("${"))
+
+
 def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int, *, supplied=None):
     for act in pipeline_tree.get("activities", {}).values():
         if act.get("type") == "SubProcess" and isinstance(act.get("pipeline"), dict):
@@ -165,15 +174,14 @@ def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int, *, supplied=None):
             if isinstance(field, dict) and not field.get("hook"):
                 field["value"] = bk_biz_id
     for key, constant in pipeline_tree.get("constants", {}).items():
-        if not (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id")):
+        if not is_business_constant(constant):
             continue
         if supplied is not None:
             # 共享流程保留变量引用和用户显式填写的可见参数，隐藏参数不能通过 API 改写。
-            value = constant.get("value")
             if key in supplied:
                 if constant.get("show_type") == "show":
                     continue
-            elif constant.get("hook") or (isinstance(value, str) and value.startswith("${")):
+            elif is_variable_reference(constant):
                 continue
         elif not constant.get("value"):
             continue

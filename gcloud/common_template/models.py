@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 import logging
 
 from django.db import models
@@ -59,6 +60,10 @@ class CommonTemplateManager(BaseTemplateManager):
         qs = self.all() if queryset is None else queryset
         return qs.filter(self._scope(tenant_id, include_global), is_deleted=False)
 
+    def for_task_history(self, tenant_id):
+        """历史任务仍可读取已软删除流程的名称和通知配置，租户范围不变。"""
+        return self.filter(self._scope(tenant_id, include_global=True))
+
     def tenant_get(self, tenant_id, **kwargs):
         return self.visible_to(tenant_id).get(**kwargs)
 
@@ -97,11 +102,23 @@ class CommonTemplateManager(BaseTemplateManager):
                     raise ValueError(result["message"])
         return children
 
-    def validate_common_scope(self, pipeline_tree, tenant_id, tenant_mode, project_scope):
+    @staticmethod
+    def has_fixed_chat_group(receivers):
+        try:
+            if isinstance(receivers, str):
+                receivers = json.loads(receivers)
+            chat = receivers.get("extra_info", {}).get("bkchat", {})
+            return any(chat.get(event) for event in ("success", "fail", "pending_processing"))
+        except (AttributeError, ValueError):
+            raise ValueError(_("通知接收人配置格式错误"))
+
+    def validate_common_scope(self, pipeline_tree, tenant_id, tenant_mode, project_scope, notify_receivers=None):
         from gcloud.core.models import Project
 
         if tenant_mode == TENANT_MODE_GLOBAL and project_scope != ["*"]:
             raise ValueError(_("全租户流程的使用范围必须为全部项目"))
+        if tenant_mode == TENANT_MODE_GLOBAL and self.has_fixed_chat_group(notify_receivers or {}):
+            raise ValueError(_("全租户流程不能配置固定的 BKChat 通知群"))
         if tenant_mode == TENANT_MODE_GLOBAL and _has_executor_proxy(pipeline_tree):
             raise ValueError(_("全租户流程不能设置节点执行代理人"))
         project_scope_set = set(project_scope)
@@ -152,7 +169,15 @@ class CommonTemplateManager(BaseTemplateManager):
             for act in pipelines[key]["tree"]["activities"].values()
         )
         has_proxy = any(_has_executor_proxy(pipelines[key]["tree"]) for key in shared)
-        if has_business_template or has_other_tenant_template or invalid_child or has_proxy:
+        try:
+            has_fixed_group = any(
+                self.has_fixed_chat_group(t.get("notify_receivers") or {})
+                for pk, t in templates.items()
+                if int(pk) in global_ids
+            )
+        except ValueError:
+            has_fixed_group = True
+        if has_business_template or has_other_tenant_template or invalid_child or has_proxy or has_fixed_group:
             data["can_override"] = False
             data["override_template"] = []
         return data
@@ -187,7 +212,7 @@ class CommonTemplateManager(BaseTemplateManager):
 
         # operation validation check
         if override and (not check_info["can_override"]):
-            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程或配置执行代理人, 请检查后重试 | import_templates")
+            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程、配置执行代理人或固定通知群, 请检查后重试 | import_templates")
             logger.error(message)
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 

@@ -23,6 +23,7 @@ from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
+from gcloud.constants import TENANT_MODE_GLOBAL
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit, get_audit_snapshot
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
 from gcloud.contrib.operate_record.signal import operate_record_signal
@@ -116,6 +117,13 @@ class TemplateNotifyUpdateSerializer(serializers.Serializer):
 
                     if "fail" not in bkchat or not isinstance(bkchat["fail"], str):
                         raise serializers.ValidationError("bkchat.fail必须是字符串类型")
+
+        if (
+            isinstance(self.instance, CommonTemplate)
+            and self.instance.tenant_mode == TENANT_MODE_GLOBAL
+            and CommonTemplate.objects.has_fixed_chat_group(notify_data)
+        ):
+            raise serializers.ValidationError("全租户流程不能配置固定的 BKChat 通知群")
 
         # 获取所有用户组
         queryset = StaffGroupSet.objects.filter(is_deleted=False, project_id=request.project.id)

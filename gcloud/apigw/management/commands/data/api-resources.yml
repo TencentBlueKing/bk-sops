@@ -1900,7 +1900,7 @@ paths:
   /modify_constants_for_periodic_task/{task_id}/{bk_biz_id}/:
     post:
       operationId: modify_constants_for_periodic_task
-      description: 修改周期任务的全局参数
+      description: 修改周期任务的全局参数。全租户公共流程的隐藏固定业务 ID 始终使用当前项目绑定的业务 ID。隐藏的变量引用保持不变，可见参数仍可修改。
       tags:
         - 通用接口
         - periodic_task
@@ -3156,7 +3156,7 @@ paths:
   /system/modify_constants_for_periodic_task/{task_id}/{bk_biz_id}/:
     post:
       operationId: system_modify_constants_for_periodic_task
-      description: 修改周期任务的全局参数
+      description: 修改周期任务的全局参数。全租户公共流程的隐藏固定业务 ID 始终使用当前项目绑定的业务 ID。隐藏的变量引用保持不变，可见参数仍可修改。
       tags:
         - 通用接口
       responses:
@@ -4814,7 +4814,7 @@ paths:
   /modify_template_notify/{template_id}/{bk_biz_id}/:
     post:
       operationId: modify_template_notify
-      description: 修改模板通知配置。私有公共流程只能由所属租户修改通知，全租户流程只能由 system 租户修改通知。
+      description: 修改模板通知配置。私有公共流程只能由所属租户修改通知，全租户流程只能由 system 租户修改通知。全租户公共流程不能设置固定的 BKChat 通知群。跨租户执行已有流程时，系统忽略原租户配置的固定群，仍可按当前业务的角色通知。
       tags:
       - 通用接口
       responses:
