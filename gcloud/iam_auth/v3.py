@@ -1,4 +1,4 @@
-"""IAM V3 adapter for an existing, single-tenant bk-sops installation."""
+"""IAM V3 adapter for single-tenant and multi-tenant installations."""
 
 import json
 
@@ -21,9 +21,41 @@ PROJECT_ACTIONS = {v: k for k, v in COMMON_FLOW_PROJECT_ACTION_PAIRS.items()}
 SPECIAL_ACTIONS = PROJECT_ACTIONS.keys() | COMMON_FLOW_PROJECT_ACTION_PAIRS.keys() | {IAMMeta.FUNCTION_TASK_VIEW_ACTION}
 
 
+class TenantClient(Client):
+    """Add the bk-iam 2.x tenant header while retaining 1.3.6 for 7.2 direct connections."""
+
+    def __init__(self, tenant_id):
+        super().__init__(settings.BK_APP_CODE, settings.BK_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY)
+        self.tenant_id = tenant_id
+
+    def _call_api(self, http_func, host, path, data, headers, timeout=None):
+        headers = {**headers, "X-Bk-Tenant-Id": self.tenant_id}
+        return super()._call_api(http_func, host, path, data, headers, timeout)
+
+
+def valid_tenant(tenant_id):
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return tenant_id == "default"
+    return (
+        isinstance(tenant_id, str)
+        and tenant_id.isascii()
+        and tenant_id.isprintable()
+        and bool(tenant_id)
+        and " " not in tenant_id
+    )
+
+
 def _make_client(tenant_id, factory):
-    if settings.IAM_VERSION != "v3" or tenant_id != "default":
-        raise IAMV4ProtocolError("IAM V3 requires the single default tenant")
+    if settings.IAM_VERSION != "v3" or not valid_tenant(tenant_id):
+        raise IAMV4ProtocolError("invalid IAM V3 tenant")
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        client = TenantClient(tenant_id)
+        if factory is Client:
+            return client
+        # Only replace the transport on this IAM instance. No shared SDK or thread-local state.
+        iam = IAM(settings.BK_APP_CODE, settings.BK_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY)
+        iam._client = client
+        return iam
     # BK_IAM_SKIP only controls registration. Never construct DummyIAM.
     return factory(
         settings.BK_APP_CODE,

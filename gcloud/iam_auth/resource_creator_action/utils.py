@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 from collections import defaultdict
+from functools import partial
 
 from django.conf import settings
 from django.db import transaction
@@ -26,33 +27,44 @@ def grant_on_commit(instance, resource_type):
     """Grant only newly created V3 resources, using their final owner after commit."""
     if settings.IAM_VERSION != "v3" or not instance.pk:
         return
-    project_id = getattr(instance, "project_id", None)
-    if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
-        tenant_id = instance.tenant_id
-    elif project_id:
-        tenant_id = instance.project.tenant_id
-    else:
-        return
-    if tenant_id == "default":
-        projects = {instance.pk: project_id}
-        transaction.on_commit(lambda: grant_creators(resource_type, projects, batch=False))
+    _schedule_grants([instance], resource_type, batch=False)
 
 
 def grant_templates_on_commit(templates, resource_type):
     """Keep V3 bulk imports batched, using the owner and name persisted at commit time."""
-    if settings.IAM_VERSION != "v3":
-        return
-    projects = {obj.pk: getattr(obj, "project_id", None) for obj in templates if obj.pk}
-    if projects:
-        transaction.on_commit(lambda: grant_creators(resource_type, projects, batch=True))
+    if settings.IAM_VERSION == "v3":
+        _schedule_grants(templates, resource_type, batch=True)
 
 
-def grant_creators(resource_type, projects, batch, expected_creator=None):
+def _schedule_grants(instances, resource_type, batch):
+    from gcloud.iam_auth.v3 import valid_tenant
+
+    by_tenant = defaultdict(dict)
+    project_tenants = {}
+    for obj in instances:
+        if not obj.pk:
+            continue
+        project_id = getattr(obj, "project_id", None)
+        if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
+            tenant_id = obj.tenant_id
+        elif project_id:
+            if project_id not in project_tenants:
+                project_tenants[project_id] = obj.project.tenant_id
+            tenant_id = project_tenants[project_id]
+        else:
+            continue
+        if valid_tenant(tenant_id):
+            by_tenant[tenant_id][obj.pk] = project_id
+    for tenant_id, projects in by_tenant.items():
+        transaction.on_commit(partial(grant_creators, resource_type, projects, batch, tenant_id))
+
+
+def grant_creators(resource_type, projects, batch, tenant_id, expected_creator=None):
     """Re-read the committed rows. A retry may only target the original failed creator."""
     if settings.IAM_VERSION != "v3":
         return
     try:
-        resources = local_resource_queryset(resource_type, "default").filter(pk__in=projects)
+        resources = local_resource_queryset(resource_type, tenant_id).filter(pk__in=projects)
         if batch:
             resources = resources.select_related("pipeline_template")
         groups = defaultdict(list)
@@ -67,24 +79,26 @@ def grant_creators(resource_type, projects, batch, expected_creator=None):
         return
 
     for creator, instances in groups.items():
-        if _send_grant(resource_type, creator, instances, batch) or expected_creator is not None:
+        if _send_grant(resource_type, creator, instances, batch, tenant_id) or expected_creator is not None:
             continue
         # Never enqueue SDK payloads: the ESB client adds credentials in place.
         from gcloud.iam_auth.tasks import retry_creator_grant
 
         failed = [(item["id"], projects[item["id"]]) for item in instances]
         try:
-            retry_creator_grant.apply_async(args=(resource_type, failed, creator, batch), countdown=30, expires=120)
+            retry_creator_grant.apply_async(
+                args=(resource_type, failed, creator, batch, tenant_id), countdown=30, expires=120
+            )
         except Exception:
             logger.exception("IAM V3 failed to schedule %s creator grant retry", resource_type)
 
 
-def _send_grant(resource_type, creator, instances, batch):
+def _send_grant(resource_type, creator, instances, batch, tenant_id):
     from gcloud.iam_auth.v3 import client_for
 
     payload = {"system": IAMMeta.SYSTEM_ID, "type": resource_type, "creator": creator}
     try:
-        client = client_for("default")
+        client = client_for(tenant_id)
         if batch:
             payload["instances"] = instances
             ok, _ = client.grant_batch_resource_creator_actions(payload, bk_username=creator)

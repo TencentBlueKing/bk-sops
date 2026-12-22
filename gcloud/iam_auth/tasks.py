@@ -38,7 +38,7 @@ def register_grant_resource_creator_task(username, tenant_id="default"):
 
 
 @current_app.task
-def retry_creator_grant(resource_type, failed, creator, batch):
+def retry_creator_grant(resource_type, failed, creator, batch, tenant_id="default"):
     """Retry just once without granting on normal edits or after switching to V4."""
     if settings.IAM_VERSION == "v3" and creator:
-        grant_creators(resource_type, dict(failed), batch, expected_creator=creator)
+        grant_creators(resource_type, dict(failed), batch, tenant_id, expected_creator=creator)
