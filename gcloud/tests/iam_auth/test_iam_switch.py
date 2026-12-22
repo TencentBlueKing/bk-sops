@@ -362,6 +362,44 @@ class IAMSwitchTest(TestCase):
                 actions = json.loads(response.content)["permission"]["actions"]
                 self.assertEqual([a["id"] for a in actions], [action, paired])
 
+    @override_settings(IAM_VERSION="v4")
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    def test_common_periodic_gateway_requires_both_flow_and_resolved_project(self, client):
+        from gcloud.iam_auth.view_interceptors.apigw.create_periodic_task import CreatePeriodicTaskInterceptor
+
+        flow = self.common()
+        request = RequestFactory().post("/", {"template_source": "common"}, content_type="application/json")
+        request.user = SimpleNamespace(username="bob", tenant_id="default")
+        request.project = self.project
+        request.is_trust = False
+        client.return_value.list_authorized_resources.return_value = []
+        action = "common_flow_create_periodic_task"
+        project_action = "project_common_create_periodic"
+        interceptor = CreatePeriodicTaskInterceptor()
+        for flow_allowed, project_allowed in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(flow=flow_allowed, project=project_allowed):
+                grants = {
+                    ("default", action, "common_flow", str(flow.id)): flow_allowed,
+                    ("default", project_action, "project", str(self.project.id)): project_allowed,
+                }
+                client.return_value.direct_auth.side_effect = lambda tenant, subject, name, resource: grants[
+                    tenant, name, resource.type, resource.id
+                ]
+                client.return_value.direct_auth_by_resources.return_value = {str(flow.id): flow_allowed}
+                client.return_value.direct_auth_by_actions.return_value = {
+                    project_action: project_allowed,
+                    "project_view": True,
+                }
+                rows = get_common_flow_allowed_actions_for_user_and_project(
+                    "bob", [action], [flow.id], self.project.id, "default"
+                )
+                self.assertEqual(rows[str(flow.id)][action], flow_allowed and project_allowed)
+                if flow_allowed and project_allowed:
+                    interceptor.process(request, template_id=flow.id, project_id="999")
+                else:
+                    with self.assertRaises(IAMPermissionDenied):
+                        interceptor.process(request, template_id=flow.id, project_id="999")
+
     def test_function_view_and_apply(self):
         with self.assertRaises(IAMPermissionDenied):
             ScopeResolver().require_global_function_view("alice", "default")
