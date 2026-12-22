@@ -37,7 +37,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_inst_id": 1}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="job_fast_execute_script", execution_data=execution_data
+            "node1", "999", component_code="job_fast_execute_script", username="tester", execution_data=execution_data
         )
         self.assertTrue(result["result"])
         args = mock_get_log.call_args[0]
@@ -57,7 +57,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_inst_id": 1}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="all_biz_execute_job_plan", execution_data=execution_data
+            "node1", "999", component_code="all_biz_execute_job_plan", username="tester", execution_data=execution_data
         )
         self.assertTrue(result["result"])
         args = mock_get_log.call_args[0]
@@ -75,7 +75,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_instance_id_list": [1, 2]}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="job_fast_push_file", execution_data=execution_data
+            "node1", "999", component_code="job_fast_push_file", username="tester", execution_data=execution_data
         )
         self.assertTrue(result["result"])
         self.assertEqual(mock_get_log.call_count, 2)
@@ -92,7 +92,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_inst_id": 123}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="job_fast_push_file", execution_data=execution_data
+            "node1", "999", component_code="job_fast_push_file", username="tester", execution_data=execution_data
         )
         self.assertTrue(result["result"])
         mock_get_log.assert_called_once()
@@ -114,6 +114,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
             "999",
             target_ip="1.1.1.1",
             component_code="job_fast_push_file",
+            username="tester",
             execution_data=execution_data,
         )
         self.assertFalse(result["result"])
@@ -134,6 +135,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
             "999",
             target_ip="1.1.1.1",
             component_code="job_fast_push_file",
+            username="tester",
             execution_data=execution_data,
         )
         self.assertTrue(result["result"])
@@ -152,7 +154,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_inst_id": 1}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="all_biz_execute_job_plan", execution_data=execution_data
+            "node1", "999", component_code="all_biz_execute_job_plan", username="tester", execution_data=execution_data
         )
         self.assertFalse(result["result"])
         self.assertIn("get biz set info failed", result["message"])
@@ -168,7 +170,7 @@ class FetchNodeJobExecutedLogTest(SimpleTestCase):
         execution_data.outputs = {"job_inst_id": 1}
 
         result = fetch_node_job_executed_log(
-            "node1", "999", component_code="unknown_code", execution_data=execution_data
+            "node1", "999", component_code="unknown_code", username="tester", execution_data=execution_data
         )
         self.assertFalse(result["result"])
         self.assertEqual(result["message"], "component code not found: unknown_code")

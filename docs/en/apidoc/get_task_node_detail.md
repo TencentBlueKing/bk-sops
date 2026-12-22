@@ -2,6 +2,8 @@
 
 Query a task node execution details
 
+Project constants come from the project that owns the task. A business ID is resolved to its corresponding SOPS project first.
+
 #### Interface Parameters
 
 | Field            | Type   | Required | Description                                                                           |

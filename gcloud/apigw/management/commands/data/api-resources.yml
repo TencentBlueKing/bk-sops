@@ -1554,7 +1554,7 @@ paths:
   /get_task_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_detail
-      description: 查询任务执行详情
+      description: 查询任务执行详情。仅返回当前项目中未删除且未过期的任务详情。
       tags:
       - 通用接口
       responses:
@@ -1998,7 +1998,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
       tags:
       - 通用接口
       responses:
@@ -2219,7 +2219,7 @@ paths:
   /get_template_info/{template_id}/{bk_biz_id}/:
     get:
       operationId: get_template_info
-      description: 查询业务下的单个模板详情
+      description: 查询业务下的单个模板详情。查询公共流程详情时，用户需要同时具备公共流程查看权限和当前项目查看权限。
       tags:
       - 通用接口
       responses:
@@ -2329,7 +2329,7 @@ paths:
   /get_template_list/{bk_biz_id}/:
     get:
       operationId: get_template_list
-      description: 查询业务下的模板列表
+      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。
       tags:
       - 通用接口
       responses:
@@ -3030,9 +3030,61 @@ paths:
   /set_periodic_task_enabled/{task_id}/{bk_biz_id}/:
     post:
       operationId: set_periodic_task_enabled
-      description: 设置某个周期任务是否激活
+      description: 设置某个周期任务是否激活。必须显式传入布尔值 enabled，true 表示激活，false 表示停用。
       tags:
       - 通用接口
+      responses:
+        '200':
+          description: 周期任务启停结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                  code:
+                    type: integer
+                  message:
+                    type: string
+                  trace_id:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+      parameters:
+      - in: path
+        name: task_id
+        schema:
+          type: string
+        required: true
+        description: 周期任务ID
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - enabled
+              properties:
+                enabled:
+                  type: boolean
+                  description: 是否激活周期任务，true：激活，false：停用
+                scope:
+                  type: string
+                  default: cmdb_biz
+                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为
+                    cmdb_biz
+        required: true
+        description: ''
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: true
@@ -4625,7 +4677,7 @@ paths:
   /get_node_job_executed_log/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_node_job_executed_log
-      description: 获取任务节点的作业平台(JOB)执行日志
+      description: 获取任务节点的作业平台(JOB)执行日志。使用当前用户的身份向作业平台查询日志，用户需具备任务查看权限和相应的作业日志查看权限。
       tags: []
       responses:
         '200':

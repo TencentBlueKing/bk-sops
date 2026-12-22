@@ -14,13 +14,11 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 
 from .utils import APITest
-
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -41,7 +39,10 @@ class GetTaskNodeDetailAPITest(APITest):
         PROJECT_GET,
         MagicMock(
             return_value=MockProject(
-                project_id=TEST_PROJECT_ID, name=TEST_PROJECT_NAME, bk_biz_id=TEST_BIZ_CC_ID, from_cmdb=True,
+                project_id=456,
+                name=TEST_PROJECT_NAME,
+                bk_biz_id=TEST_BIZ_CC_ID,
+                from_cmdb=True,
             )
         ),
     )
@@ -66,7 +67,7 @@ class GetTaskNodeDetailAPITest(APITest):
                 component_code="component_code",
                 loop=None,
                 node_id="node_id",
-                project_id="123",
+                project_id=456,
                 subprocess_stack=[1, 2, 3],
                 username="",
             )
