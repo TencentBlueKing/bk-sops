@@ -21,6 +21,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from blue_krill.encrypt.handler import EncryptHandler
+from blueapps.contrib.encrypt import CIPHER_PREFIX
+from cryptography.fernet import Fernet
 from django.core.management.base import CommandError
 
 from gcloud.apigw.management.commands import sync_saas_apigw
@@ -92,6 +95,29 @@ class SyncSaasApigwTest(unittest.TestCase):
                 self.assertEqual(call_command.call_count, 8)
 
 
+class AppSecretTest(unittest.TestCase):
+    def test_legacy_secret_is_decrypted_before_config_captures_iam_credentials(self):
+        secret = Fernet.generate_key()
+        handler = EncryptHandler(encrypt_cipher_type="FernetCipher", secret_key=secret)
+        for name in ("APP_TOKEN", "BKPAAS_APP_SECRET"):
+            with self.subTest(name=name):
+                # 使用新进程，防止测试进程已缓存的 config 掩盖首次导入时的读取顺序。
+                result = subprocess.run(
+                    [sys.executable, "-c", "import config; assert config.SECRET_KEY == 'test-secret'"],
+                    cwd=Path(__file__).resolve().parents[3],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "BKPAAS_ENCRYPT_SECRET_KEY": secret.decode(),
+                        "BKPAAS_ENCRYPTED_ENV_KEYS": name,
+                        name: CIPHER_PREFIX + handler.encrypt("test-secret"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PreReleaseTest(unittest.TestCase):
     # 仅用于测试的合法 Fernet 密钥：44 位 URL-safe Base64，解码后 32 字节
     callback_key = "A" * 43 + "="
@@ -108,7 +134,7 @@ class PreReleaseTest(unittest.TestCase):
         "init_tenant",
     ]
 
-    def run_pre_release(self, fail_command="", callback_key=callback_key, kms_key=None):
+    def run_pre_release(self, fail_command="", callback_key=callback_key, kms_key=None, extra_env=None):
         # Replace python so no real migration, gateway or notification can run.
         # 密钥检查通过 `python -` 执行，交给真实解释器运行，确保测的是脚本里的检查逻辑。
         with tempfile.TemporaryDirectory() as directory:
@@ -130,6 +156,8 @@ class PreReleaseTest(unittest.TestCase):
             }
             if callback_key is not None:
                 env["BKAPP_CALLBACK_KEY"] = callback_key
+            if extra_env:
+                env.update(extra_env)
             if kms_key is not None:
                 decrypt_module = root / "blueapps" / "contrib" / "encrypt.py"
                 decrypt_module.parent.mkdir(parents=True)
@@ -163,6 +191,19 @@ class PreReleaseTest(unittest.TestCase):
                 code, commands, _stderr = self.run_pre_release(command)
                 self.assertEqual(code, 23)
                 self.assertEqual(commands, self.commands[: index + 1])
+
+    def test_legacy_encrypted_callback_key_is_decrypted_before_check(self):
+        secret = Fernet.generate_key()
+        handler = EncryptHandler(encrypt_cipher_type="FernetCipher", secret_key=secret)
+        code, commands, stderr = self.run_pre_release(
+            callback_key=CIPHER_PREFIX + handler.encrypt(self.callback_key),
+            extra_env={
+                "BKPAAS_ENCRYPT_SECRET_KEY": secret.decode(),
+                "BKPAAS_ENCRYPTED_ENV_KEYS": "BKAPP_CALLBACK_KEY",
+            },
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(commands, self.commands)
 
     def test_kms_callback_key_is_decrypted_before_check(self):
         code, commands, _stderr = self.run_pre_release(callback_key=None, kms_key=self.callback_key)
