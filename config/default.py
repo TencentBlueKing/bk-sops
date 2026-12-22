@@ -262,7 +262,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.18"
+STATIC_VERSION = "3.35.19"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 APIGW_DOCS_VERSION = STATIC_VERSION + "+" + str(DEPLOY_DATETIME)
 
@@ -1010,8 +1010,10 @@ BK_IAM_APIGATEWAY_STAGE = os.getenv("BK_IAM_APIGATEWAY_STAGE", "prod")
 BK_IAM_APIGATEWAY_URL = env.BK_APIGW_URL_TMPL.format(api_name="bk-iam").rstrip("/") + "/"
 BK_IAM_APIGATEWAY_URL = urljoin(BK_IAM_APIGATEWAY_URL, BK_IAM_APIGATEWAY_STAGE)
 IAM_V3_INNER_HOST = os.getenv("BK_IAM_V3_INNER_HOST") or os.getenv("BK_IAM_HOST", "")
-# Prefer the configured 7.2 transport. New installations can use the platform gateway template.
-IAM_V3_GATEWAY = env.BK_IAM_APIGW_HOST or ("" if IAM_V3_INNER_HOST and BK_PAAS_ESB_HOST else BK_IAM_APIGATEWAY_URL)
+# 多租户 V3 通过权限中心网关传递租户。单租户继续兼容 7.2 的 IAM 直连及 ESB。
+IAM_V3_GATEWAY = env.BK_IAM_APIGW_HOST
+if not IAM_V3_GATEWAY and (env.ENABLE_MULTI_TENANT_MODE or not (IAM_V3_INNER_HOST and BK_PAAS_ESB_HOST)):
+    IAM_V3_GATEWAY = BK_IAM_APIGATEWAY_URL
 
 # 节点日志持久化时间
 LOG_PERSISTENT_DAYS = env.BK_NODE_LOG_PERSISTENT_DAYS

@@ -33,9 +33,8 @@ def get_all_business_list(
     tenant_id,
     use_cache=True,
 ):
-    username = settings.SYSTEM_USE_API_ACCOUNT
     bk_username = get_bk_username_by_tenant(tenant_id)
-    cache_key = "%s_get_all_business_list_%s" % (CACHE_PREFIX, username)
+    cache_key = f"{CACHE_PREFIX}:all_businesses:{tenant_id}:{bk_username}"
     data = cache.get(cache_key)
 
     if not (use_cache and data):
@@ -62,7 +61,7 @@ def get_user_business_list(username, tenant_id, use_cache=True):
     :param str tenant_id: 租户 ID
     :param bool use_cache: (Optional)
     """
-    cache_key = "%s_get_user_business_list_%s" % (CACHE_PREFIX, username)
+    cache_key = f"{CACHE_PREFIX}:user_businesses:{tenant_id}:{username}"
     data = cache.get(cache_key)
 
     if not (use_cache and data):

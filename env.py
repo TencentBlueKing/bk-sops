@@ -102,9 +102,10 @@ ENABLE_MULTI_TENANT_MODE = (
     os.getenv("BKPAAS_MULTI_TENANT_MODE", os.getenv("ENABLE_MULTI_TENANT_MODE", "false")).lower() == "true"
 )
 
-# 系统默认管理员用户名（支持随机化）
-# 未配置时默认 "bk_admin"
-BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME", "bk_admin")
+# 优先使用平台下发的管理员，未配置时沿用各模式的默认账号。
+BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME", "").strip() or (
+    "bk_admin" if ENABLE_MULTI_TENANT_MODE else "admin"
+)
 
 # 网关管理员（使用系统管理员作为默认值）
 BK_APIGW_MANAGER_MAINTAINERS = os.getenv("BK_APIGW_MANAGER_MAINTAINERS", BK_ADMIN_USERNAME).split(",")

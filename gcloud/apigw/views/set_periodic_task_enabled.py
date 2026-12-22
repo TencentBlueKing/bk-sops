@@ -43,7 +43,9 @@ def set_periodic_task_enabled(request, task_id, project_id):
     except Exception:
         return {"result": False, "message": "invalid json format", "code": err_code.REQUEST_PARAM_INVALID.code}
 
-    enabled = params.get("enabled", False)
+    if not isinstance(params, dict) or not isinstance(params.get("enabled"), bool):
+        return {"result": False, "message": "enabled must be a boolean", "code": err_code.REQUEST_PARAM_INVALID.code}
+    enabled = params["enabled"]
 
     try:
         task = PeriodicTask.objects.get(id=task_id, project_id=project.id, project__tenant_id=tenant_id)

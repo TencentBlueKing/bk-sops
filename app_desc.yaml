@@ -1,5 +1,5 @@
 specVersion: 3
-appVersion: "3.35.18"
+appVersion: "3.35.19"
 app:
   region: default
   bkAppCode: bk_sops
@@ -265,7 +265,7 @@ modules:
           resQuotaPlan: 4C1G
           replicas: 2
         - name: web
-          procCommand: bash bin/exporter_auto_restart.sh --broker amqp://$RABBITMQ_USER:$RABBITMQ_PASSWORD@$RABBITMQ_HOST:$RABBITMQ_PORT/$RABBITMQ_VHOST --addr 0.0.0.0:$CELERY_EXPORTER_PORT --queue-list $CELERY_EXPORTER_QUEUE
+          procCommand: bash bin/exporter_auto_restart.sh
           resQuotaPlan: 4C1G
           replicas: 1
           services:

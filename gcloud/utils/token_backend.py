@@ -5,6 +5,8 @@ import os
 
 import requests
 from blueapps.account import get_user_model
+from blueapps.account.components.bk_token.backends import TokenBackend
+from blueapps.account.components.bk_token.verification_strategy import is_esb_enabled
 from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
 from django.db import IntegrityError
@@ -14,6 +16,11 @@ logger = logging.getLogger("component")
 ROLE_TYPE_ADMIN = "1"
 BK_LOGIN_USERINFO_PATH = "/login/api/v3/open/bk-tokens/userinfo/"
 REQUEST_TIMEOUT = 10
+
+
+def use_esb_login():
+    # 登录方式与 IAM 版本无关。多租户必须使用携带应用租户的网关请求。
+    return not settings.ENABLE_MULTI_TENANT_MODE and is_esb_enabled()
 
 
 def get_bk_token_userinfo(bk_token):
@@ -51,11 +58,14 @@ def get_bk_token_userinfo(bk_token):
 
 
 class TenantAwareTokenBackend(ModelBackend):
-    """Authenticate desktop bk_token for a global multi-tenant application."""
+    """Authenticate desktop bk_token with the login service selected for this deployment."""
 
     def authenticate(self, request=None, bk_token=None, **credentials):
         if not bk_token:
             return None
+
+        if use_esb_login():
+            return TokenBackend().authenticate(request, bk_token=bk_token)
 
         user_info = get_bk_token_userinfo(bk_token)
         if not user_info or not user_info.get("bk_username"):

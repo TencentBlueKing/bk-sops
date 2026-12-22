@@ -225,7 +225,7 @@ class IAMSwitchTest(TestCase):
 
     @override_settings(IAM_VERSION="v4")
     @patch("gcloud.iam_auth.v4.IAMV4Client")
-    def test_v4_common_flow_gateway_still_checks_only_instance_actions(self, client):
+    def test_v4_common_flow_list_without_project_scope_checks_only_instance_actions(self, client):
         flow = self.common()
         client.return_value.direct_auth_by_resources.return_value = {str(flow.id): True}
         expected = {a: True for a in COMMON_FLOW_ACTIONS if a != "common_flow_create"}
@@ -233,6 +233,29 @@ class IAMSwitchTest(TestCase):
             rows = get_common_flow_allowed_actions_for_user("bob", COMMON_FLOW_ACTIONS, [flow.id], "default", project)
             self.assertEqual(rows, {str(flow.id): expected})
         self.assertEqual(client.return_value.direct_auth_by_resources.call_count, 2 * len(expected))
+
+    @override_settings(IAM_VERSION="v4")
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    def test_v4_common_template_list_requires_both_project_and_template_creation_rights(self, client):
+        flow = self.common()
+        client.return_value.list_authorized_resources.return_value = []
+        action = "common_flow_create_task"
+        for template_allowed, project_allowed, view_allowed in (
+            (True, True, True),
+            (False, True, True),
+            (True, False, True),
+            (True, True, False),
+        ):
+            with self.subTest(template=template_allowed, project=project_allowed, view=view_allowed):
+                client.return_value.direct_auth_by_resources.return_value = {str(flow.id): template_allowed}
+                client.return_value.direct_auth_by_actions.return_value = {
+                    "project_common_create_task": project_allowed,
+                    "project_view": view_allowed,
+                }
+                rows = get_common_flow_allowed_actions_for_user_and_project(
+                    "bob", [action], [flow.id], self.project.pk, "default"
+                )
+                self.assertEqual(rows[str(flow.id)][action], template_allowed and project_allowed and view_allowed)
 
     @override_settings(IAM_VERSION="v4")
     @patch("gcloud.iam_auth.v4.IAMV4Client")
@@ -362,6 +385,44 @@ class IAMSwitchTest(TestCase):
                 actions = json.loads(response.content)["permission"]["actions"]
                 self.assertEqual([a["id"] for a in actions], [action, paired])
 
+    @override_settings(IAM_VERSION="v4")
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    def test_common_periodic_gateway_requires_both_flow_and_resolved_project(self, client):
+        from gcloud.iam_auth.view_interceptors.apigw.create_periodic_task import CreatePeriodicTaskInterceptor
+
+        flow = self.common()
+        request = RequestFactory().post("/", {"template_source": "common"}, content_type="application/json")
+        request.user = SimpleNamespace(username="bob", tenant_id="default")
+        request.project = self.project
+        request.is_trust = False
+        client.return_value.list_authorized_resources.return_value = []
+        action = "common_flow_create_periodic_task"
+        project_action = "project_common_create_periodic"
+        interceptor = CreatePeriodicTaskInterceptor()
+        for flow_allowed, project_allowed in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(flow=flow_allowed, project=project_allowed):
+                grants = {
+                    ("default", action, "common_flow", str(flow.id)): flow_allowed,
+                    ("default", project_action, "project", str(self.project.id)): project_allowed,
+                }
+                client.return_value.direct_auth.side_effect = lambda tenant, subject, name, resource: grants[
+                    tenant, name, resource.type, resource.id
+                ]
+                client.return_value.direct_auth_by_resources.return_value = {str(flow.id): flow_allowed}
+                client.return_value.direct_auth_by_actions.return_value = {
+                    project_action: project_allowed,
+                    "project_view": True,
+                }
+                rows = get_common_flow_allowed_actions_for_user_and_project(
+                    "bob", [action], [flow.id], self.project.id, "default"
+                )
+                self.assertEqual(rows[str(flow.id)][action], flow_allowed and project_allowed)
+                if flow_allowed and project_allowed:
+                    interceptor.process(request, template_id=flow.id, project_id="999")
+                else:
+                    with self.assertRaises(IAMPermissionDenied):
+                        interceptor.process(request, template_id=flow.id, project_id="999")
+
     def test_function_view_and_apply(self):
         with self.assertRaises(IAMPermissionDenied):
             ScopeResolver().require_global_function_view("alice", "default")
@@ -378,11 +439,110 @@ class IAMSwitchTest(TestCase):
             PermissionService(client).is_allowed("bob", "default", self.check)
         self.policy.assert_not_called()
 
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    @patch("iam.api.client.http_post", autospec=True)
+    def test_v3_tenant_follows_each_policy_grant_and_application_request(self, post):
+        from gcloud.iam_auth.v3 import _batch_decisions
+
+        self.query.stop()
+        post.return_value = (True, "", {"code": 0, "data": []})
+        clients = [client_for("default"), client_for("other")]
+        _batch_decisions("alice", "default", ["task_view"], [self.task_resource])
+        post.return_value = (True, "", {"code": 0, "data": {"url": "https://example.test/apply"}})
+        clients[0].get_apply_url({"system_id": "bk_sops"}, bk_username="alice")
+        register_grant_resource_creator_task("alice", "other")
+        clients[1].get_apply_url({"system_id": "bk_sops"}, bk_username="alice")
+        tenants = [call.kwargs["headers"]["X-Bk-Tenant-Id"] for call in post.call_args_list]
+        self.assertEqual(tenants, ["default", "default", "other", "other", "other"])
+        self.assertTrue(all(c.args[0].startswith(settings.IAM_V3_GATEWAY + "/") for c in post.call_args_list))
+        for invalid in ("", None, " ", "a\nb"):
+            with self.assertRaises(IAMV4ProtocolError):
+                client_for(invalid)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_same_user_v3_v4_v3_keeps_tenant_boundary(self):
+        task = TaskFlowInstance.objects.create(
+            project=self.other,
+            pipeline_instance=PipelineInstance.objects.create(instance_id="tenant-switch", creator="alice"),
+        )
+        resource = res_factory.resources_for_task(task.id, "other")[0]
+        check = PermissionCheck("task_view", resource)
+        self.policy.return_value = (True, "", eq("task.iam_resource_owner", "alice"))
+        for version in ("v3", "v4", "v3"):
+            with self.subTest(version=version), override_settings(IAM_VERSION=version):
+                service = PermissionService()
+                self.assertTrue(service.is_allowed("alice", "other", check))
+                with self.assertRaises(IAMResourceNotFound):
+                    service.is_allowed("alice", "default", check)
+                if version == "v3":
+                    scope = ScopeResolver().authorized_scope("alice", "other", "task_view")
+                    self.assertEqual(scope.ids("task"), {str(task.id)})
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    @patch("iam.api.client.http_get", autospec=True)
+    def test_v3_callback_auth_and_path_are_scoped_to_header(self, get):
+        other_task = TaskFlowInstance.objects.create(
+            project=self.other,
+            pipeline_instance=PipelineInstance.objects.create(instance_id="tenant-test", creator="alice"),
+        )
+        request = RequestFactory().post(
+            "/",
+            {
+                "type": "task",
+                "method": "list_instance",
+                "filter": {"resource_type_chain": [{"type": "project"}]},
+                "page": {"limit": 20, "offset": 0},
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION="Basic " + base64.b64encode(b"bk_iam:test-only").decode(),
+        )
+        self.assertEqual(json.loads(resource_callback(request).content)["code"], 400)
+        get.assert_not_called()
+        request.META["HTTP_X_BK_TENANT_ID"] = "other"
+        get.return_value = (True, "", {"code": 0, "data": {"token": "test-only"}})
+        data = json.loads(resource_callback(request).content)
+        self.assertEqual(get.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "other")
+        self.assertEqual(data["code"], 0, data)
+        rows = data["data"]["results"]
+        self.assertEqual([r["id"] for r in rows], [str(other_task.pk)])
+        self.assertEqual(rows[0]["path"][0][0]["id"], str(self.other.pk))
+        request.META["HTTP_X_BK_TENANT_ID"] = "default"
+        get.return_value = (True, "", {"code": 0, "data": {"token": "different"}})
+        self.assertEqual(json.loads(resource_callback(request).content)["code"], 401)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    @patch("iam.api.client.http_post", autospec=True)
+    def test_v3_bulk_grants_split_tenants_and_retry_only_failed_tenant(self, post):
+        from gcloud.iam_auth.resource_creator_action.utils import grant_templates_on_commit
+        from gcloud.iam_auth.tasks import retry_creator_grant
+        from gcloud.tasktmpl3.models import TaskTemplate
+
+        first = TaskTemplate.objects.create(project=self.project, pipeline_template=self._template("first"))
+        second = TaskTemplate.objects.create(project=self.other, pipeline_template=self._template("second"))
+        success = (True, "", {"code": 0, "data": {}})
+        post.side_effect = [success, (False, "failed", None), success]
+        with patch.object(retry_creator_grant, "apply_async") as retry:
+            with self.captureOnCommitCallbacks(execute=True):
+                grant_templates_on_commit([first, second], "flow")
+            retry.assert_called_once()
+            retry_creator_grant.apply(args=json.loads(json.dumps(retry.call_args.kwargs["args"])), throw=True)
+        self.assertEqual(
+            [
+                (c.kwargs["headers"]["X-Bk-Tenant-Id"], [o["id"] for o in c.args[1]["instances"]])
+                for c in post.call_args_list
+            ],
+            [("default", [first.pk]), ("other", [second.pk]), ("other", [second.pk])],
+        )
+
     def test_configuration_and_migrations(self):
         validate_settings()
         with override_settings(IAM_VERSION="unknown"), self.assertRaises(ImproperlyConfigured):
             validate_settings()
-        with override_settings(ENABLE_MULTI_TENANT_MODE=True), self.assertRaises(ImproperlyConfigured):
+        with override_settings(ENABLE_MULTI_TENANT_MODE=True):
+            validate_settings()
+        with override_settings(ENABLE_MULTI_TENANT_MODE=True, IAM_V3_GATEWAY=""), self.assertRaises(
+            ImproperlyConfigured
+        ):
             validate_settings()
         for name in (
             "0016_bk_sops_iam_v4_model",
@@ -622,7 +782,7 @@ class IAMSwitchTest(TestCase):
                 schedule.assert_not_called()
             schedule.assert_called_once()
             args = json.loads(json.dumps(schedule.call_args.kwargs["args"]))
-            self.assertEqual(args, ["flow", [[obj.id, self.project.id]], "alice", False])
+            self.assertEqual(args, ["flow", [[obj.id, self.project.id]], "alice", False, "default"])
             with override_settings(IAM_VERSION="v4"):
                 retry_creator_grant.apply(args=args, throw=True)
             grant.assert_called_once()

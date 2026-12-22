@@ -759,7 +759,7 @@ paths:
   /get_task_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_detail
-      description: 查询任务执行详情
+      description: 查询任务执行详情。仅返回当前项目中未删除且未过期的任务详情。
       tags:
       - task
       responses:
@@ -1206,7 +1206,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
       tags:
       - task
       responses:
@@ -1298,13 +1298,21 @@ paths:
         schema:
           type: string
         required: false
-        description: 子流程堆栈，json 格式的列表
+        description: 从外到内的子流程节点 ID 列表，使用 JSON 数组，路径须与节点匹配。
       - in: query
         name: loop
         schema:
           type: integer
+          minimum: 1
         required: false
-        description: 节点循环次数
+        description: 节点循环次数，从 1 开始。查询过去的循环时，若该次执行记录不存在，返回 result=false。
+      - in: query
+        name: max_histories
+        schema:
+          type: integer
+          default: 3
+        required: false
+        description: 仅 MCP 请求生效，返回最近 N 条重试记录，0 表示返回空列表。
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: true
@@ -1429,7 +1437,7 @@ paths:
   /get_template_info/{template_id}/{bk_biz_id}/:
     get:
       operationId: get_template_info
-      description: 查询业务下的单个模板详情
+      description: 查询业务下的单个模板详情。查询公共流程详情时，用户需要同时具备公共流程查看权限和当前项目查看权限。
       tags:
       - template
       responses:
@@ -1540,7 +1548,7 @@ paths:
   /get_template_list/{bk_biz_id}/:
     get:
       operationId: get_template_list
-      description: 查询业务下的模板列表
+      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。
       tags:
       - template
       responses:
@@ -1626,7 +1634,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 流程模板id来源列表，以逗号`,`分隔
+        description: 用英文逗号分隔的整数模板 ID，允许空格，不允许空项或尾随逗号。
       - in: query
         name: name_keyword
         schema:
@@ -2360,13 +2368,31 @@ paths:
   /set_periodic_task_enabled/{task_id}/{bk_biz_id}/:
     post:
       operationId: set_periodic_task_enabled
-      description: 设置某个周期任务是否激活
+      description: 设置某个周期任务是否激活。必须显式传入布尔值 enabled，true 表示激活，false 表示停用。
       tags:
         - 通用接口
         - periodic_task
       responses:
-        default:
-          description: ''
+        '200':
+          description: 周期任务启停结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                  code:
+                    type: integer
+                  message:
+                    type: string
+                  trace_id:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
       parameters:
       - in: path
         name: task_id
@@ -2394,8 +2420,8 @@ paths:
                 scope:
                   type: string
                   default: cmdb_biz
-                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
-                    ID，反之代表项目 ID，不传时默认为 cmdb_biz
+                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为
+                    cmdb_biz
         required: true
         description: ''
       x-bk-apigateway-resource:
@@ -3298,12 +3324,61 @@ paths:
   /system/set_periodic_task_enabled/{task_id}/{bk_biz_id}/:
     post:
       operationId: system_set_periodic_task_enabled
-      description: 设置某个周期任务是否激活
+      description: 设置某个周期任务是否激活。必须显式传入布尔值 enabled，true 表示激活，false 表示停用。
       tags:
         - 通用接口
       responses:
-        default:
-          description: ''
+        '200':
+          description: 周期任务启停结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                  code:
+                    type: integer
+                  message:
+                    type: string
+                  trace_id:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+      parameters:
+      - in: path
+        name: task_id
+        schema:
+          type: string
+        required: true
+        description: 周期任务ID
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - enabled
+              properties:
+                enabled:
+                  type: boolean
+                  description: 是否激活周期任务，true：激活，false：停用
+                scope:
+                  type: string
+                  default: cmdb_biz
+                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为
+                    cmdb_biz
+        required: true
+        description: ''
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: true

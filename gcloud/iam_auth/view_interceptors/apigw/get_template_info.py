@@ -15,6 +15,7 @@ from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService
 from gcloud.iam_auth.intercept import ViewInterceptor
 from gcloud.iam_auth.request_resources import load_resource_for_request
+from gcloud.iam_auth.view_interceptors.apigw.project_view import ProjectViewInterceptor
 
 
 class GetTemplateInfoInterceptor(ViewInterceptor):
@@ -27,6 +28,7 @@ class GetTemplateInfoInterceptor(ViewInterceptor):
             action_id = IAMMeta.FLOW_VIEW_ACTION
             resource = load_resource_for_request(request, IAMMeta.FLOW_RESOURCE, template_id)
         else:
+            ProjectViewInterceptor().process(request, *args, **kwargs)
             action_id = IAMMeta.COMMON_FLOW_VIEW_ACTION
             resource = load_resource_for_request(request, IAMMeta.COMMON_FLOW_RESOURCE, template_id)
         if request.is_trust:

@@ -1,12 +1,21 @@
 import json
 from unittest import mock
 
-from django.test import SimpleTestCase, override_settings
+from blueapps.account.components.bk_token.middlewares import LoginRequiredMiddleware
+from django.conf import settings
+from django.contrib.auth import authenticate
+from django.contrib.auth.middleware import AuthenticationMiddleware
+from django.contrib.sessions.middleware import SessionMiddleware
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
+from gcloud.core.middlewares import TenantMiddleware
+from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
+from gcloud.utils.timezone import get_user_timezone
 from gcloud.utils.token_backend import TenantAwareTokenBackend, get_bk_token_userinfo
 
 
 @override_settings(
+    ENABLE_MULTI_TENANT_MODE=True,
     APP_CODE="bk_sops",
     SECRET_KEY="secret",
     BK_API_URL_TMPL="https://api.example.test/api/{api_name}",
@@ -84,3 +93,98 @@ class TokenUserinfoTest(SimpleTestCase):
 
         self.assertTrue(user.is_superuser)
         self.assertTrue(user.is_staff)
+
+
+@override_settings(
+    ENABLE_MULTI_TENANT_MODE=False,
+    BK_API_URL_TMPL="https://api.example.test/api/{api_name}",
+    SECRET_KEY="a" * 16,
+)
+class LoginCompatibilityTest(TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict("os.environ", BKPAAS_MULTI_TENANT_MODE="false", BKPAAS_ESB_ENABLED=""))
+        self.esb = self.enterContext(mock.patch("blueapps.account.components.bk_token.verification_strategy.client"))
+        self.gateway = self.enterContext(mock.patch("gcloud.utils.token_backend.requests.get"))
+        self.gateway.return_value.status_code = 502
+        self.gateway.return_value.json.return_value = {"code": 1650200}
+        self.esb.bk_login.is_login.return_value = {"result": True, "data": {"bk_username": "user"}}
+        self.esb.bk_login.get_user.return_value = {
+            "result": True,
+            "data": {"bk_username": "user", "bk_role": "0", "time_zone": "Asia/Shanghai"},
+        }
+
+    def login_and_revisit(self, expected_tenant="default"):
+        login = LoginRequiredMiddleware(lambda req: None)
+        tenant = TenantMiddleware(lambda req: None)
+        session_key = None
+        for _ in range(2):
+            request = RequestFactory().get("/")
+            request.COOKIES["bk_token"] = "token"
+            if session_key:
+                request.COOKIES[settings.SESSION_COOKIE_NAME] = session_key
+            SessionMiddleware(lambda req: None).process_request(request)
+            AuthenticationMiddleware(lambda req: None).process_request(request)
+            tenant.process_request(request)
+            try:
+                # LoginExemptMixin 会跨用例替换 process_view，直接验证实际认证及会话复用。
+                self.assertIsNotNone(login.authenticate(request))
+                self.assertEqual(request.user.username, "user")
+                self.assertEqual(request.user.tenant_id, expected_tenant)
+                self.assertEqual(get_current_tenant_id(), expected_tenant)
+                request.session.save()
+                session_key = request.session.session_key
+            finally:
+                tenant.process_response(request, None)
+        return request
+
+    def test_single_tenant_login_and_next_request_use_the_same_session(self):
+        for version in ("v3", "v4", "v3"):
+            with self.subTest(version=version), self.settings(IAM_VERSION=version):
+                request = self.login_and_revisit()
+                self.assertFalse(request.user.is_superuser)
+                self.assertEqual(get_user_timezone(request, use_cache=False), "Asia/Shanghai")
+        self.gateway.assert_not_called()
+        self.assertEqual(self.esb.bk_login.is_login.call_count, 3)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True, IAM_VERSION="v4")
+    def test_missing_gateway_tenant_does_not_grant_default_tenant(self):
+        self.gateway.return_value.status_code = 200
+        self.gateway.return_value.json.return_value = {"data": {"bk_username": "user"}}
+        self.login_and_revisit("")
+        self.esb.bk_login.is_login.assert_not_called()
+
+    def test_esb_user_lookup_failure_does_not_login(self):
+        self.esb.bk_login.get_user.return_value = {"result": False}
+        self.assertIsNone(authenticate(bk_token="token"))
+        self.gateway.assert_not_called()
+
+    def test_esb_rejection_does_not_retry_through_gateway(self):
+        self.esb.bk_login.is_login.return_value = {"result": False}
+        self.assertIsNone(authenticate(bk_token="invalid"))
+        self.esb.bk_login.get_user.assert_not_called()
+        self.gateway.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True, IAM_VERSION="v4")
+    def test_multitenant_gateway_rejection_never_falls_back_to_esb(self):
+        with mock.patch.dict("os.environ", BKPAAS_ESB_ENABLED="true"):
+            self.assertIsNone(authenticate(bk_token="invalid"))
+        self.gateway.assert_called_once()
+        self.esb.bk_login.is_login.assert_not_called()
+
+    @override_settings(IAM_VERSION="v4")
+    def test_gateway_login_preserves_tenant_and_does_not_use_esb(self):
+        self.gateway.return_value.status_code = 200
+        self.gateway.return_value.json.return_value = {"data": {"bk_username": "user", "tenant_id": "tenant-a"}}
+        for multi, esb in ((False, "false"), (True, "")):
+            with self.subTest(multi=multi), self.settings(ENABLE_MULTI_TENANT_MODE=multi), mock.patch.dict(
+                "os.environ", BKPAAS_ESB_ENABLED=esb, BKPAAS_MULTI_TENANT_MODE=str(multi), BKPAAS_APP_TENANT_ID=""
+            ):
+                request = self.login_and_revisit("tenant-a")
+                self.assertEqual(self.gateway.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "system")
+                with mock.patch("gcloud.utils.timezone.get_client_by_request") as client:
+                    lookup = client.return_value.api.get_bk_token_userinfo
+                    lookup.return_value = {"data": {"time_zone": "UTC"}}
+                    self.assertEqual(get_user_timezone(request, use_cache=False), "UTC")
+                    lookup.assert_called_once_with({"bk_token": "token"}, headers={"X-Bk-Tenant-Id": "tenant-a"})
+        self.assertEqual(self.gateway.call_count, 2)
+        self.esb.bk_login.is_login.assert_not_called()

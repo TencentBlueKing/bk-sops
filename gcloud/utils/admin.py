@@ -11,7 +11,7 @@ def get_admin_username():
     获取系统默认管理员用户名
 
     返回系统配置的管理员用户名，支持通过环境变量 BKPAAS_ADMIN_USERNAME
-    进行配置（PaaS 平台约定的变量名），未配置时返回默认值 "bk_admin"
+    进行配置（PaaS 平台约定的变量名），未配置时单租户使用 admin，多租户使用 bk_admin
 
     实现说明：
        从 settings.BK_ADMIN_USERNAME 读取，该值在 env.py 中从环境变量加载
@@ -20,7 +20,7 @@ def get_admin_username():
        str: 管理员用户名
 
     """
-    return getattr(settings, "BK_ADMIN_USERNAME", "bk_admin")
+    return getattr(settings, "BK_ADMIN_USERNAME", "bk_admin" if settings.ENABLE_MULTI_TENANT_MODE else "admin")
 
 
 def is_admin_username(username):
