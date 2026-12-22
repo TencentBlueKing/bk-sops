@@ -24,8 +24,8 @@ def validate_settings():
     if settings.IAM_VERSION not in {"v3", "v4"}:
         raise ImproperlyConfigured("BKAPP_IAM_VERSION must be v3 or v4")
     if settings.IAM_VERSION == "v3":
-        if settings.ENABLE_MULTI_TENANT_MODE:
-            raise ImproperlyConfigured("IAM V3 compatibility requires BKPAAS_MULTI_TENANT_MODE=false")
+        if settings.ENABLE_MULTI_TENANT_MODE and not settings.IAM_V3_GATEWAY:
+            raise ImproperlyConfigured("Multi-tenant IAM V3 requires an IAM gateway")
         if not all((settings.BK_APP_CODE, settings.BK_APP_SECRET, settings.BK_IAM_SYSTEM_ID)):
             raise ImproperlyConfigured("missing IAM V3 credentials or system ID")
         endpoints = (

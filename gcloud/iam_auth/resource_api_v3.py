@@ -18,7 +18,7 @@ from iam.resource.provider import ListResult, ResourceProvider
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 from gcloud.iam_auth.repository import local_resource_queryset
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
-from gcloud.iam_auth.v3 import client_for, policy_queryset
+from gcloud.iam_auth.v3 import client_for, policy_queryset, valid_tenant
 
 
 class Provider(ResourceProvider):
@@ -67,7 +67,7 @@ class Provider(ResourceProvider):
 
     pre_list_instance_by_policy = pre_list_instance
 
-    def _page(self, qs, page, with_path=False, search=False):
+    def _page(self, qs, page, path_tenant=None, search=False):
         objects = qs.order_by("id")
         if page is not None:
             objects = objects[page.slice_from : page.slice_to]
@@ -75,12 +75,12 @@ class Provider(ResourceProvider):
             {
                 "id": str(obj.id),
                 "display_name": self.provider._display_name(obj),
-                **({"project_id": obj.project_id} if with_path else {}),
+                **({"project_id": obj.project_id} if path_tenant else {}),
             }
             for obj in objects
         ]
-        if with_path:
-            projects = local_resource_queryset("project", "default").in_bulk([r["project_id"] for r in rows])
+        if path_tenant:
+            projects = local_resource_queryset("project", path_tenant).in_bulk([r["project_id"] for r in rows])
             for row in rows:
                 project_id = row.pop("project_id")
                 if project_id in projects:
@@ -113,7 +113,8 @@ class Provider(ResourceProvider):
                 qs = qs.filter(condition)
             elif resource_type == "project" and self.spec.parent_field:
                 qs = qs.filter(project_id__in=local_resource_queryset("project", tenant).filter(condition).values("id"))
-        result = self._page(qs, page, bool(self.spec.parent_field and filter.resource_type_chain))
+        with_path = self.spec.parent_field and filter.resource_type_chain
+        result = self._page(qs, page, path_tenant=tenant if with_path else None)
         if self.spec.resource_type == "common_flow" and search and filter.resource_type_chain:
             # V3 represents a root resource with one empty ancestor chain.
             for row in result.results:
@@ -151,8 +152,12 @@ class Provider(ResourceProvider):
 
 
 class Dispatcher(DjangoBasicResourceApiDispatcher):
+    def __init__(self, tenant_id):
+        super().__init__(client_for(tenant_id), settings.BK_IAM_SYSTEM_ID)
+        self.tenant_id = tenant_id
+
     def _get_options(self, request):
-        return {**super()._get_options(request), "bk_tenant_id": "default"}
+        return {**super()._get_options(request), "bk_tenant_id": self.tenant_id}
 
     def is_basic_auth_allowed(self, system, authorization):
         # The upstream SDK logs parts of credentials on malformed Basic headers.
@@ -163,16 +168,17 @@ class Dispatcher(DjangoBasicResourceApiDispatcher):
             return False
         if scheme.lower() != "basic" or username != "bk_iam" or not password:
             return False
-        ok, _, token = client_for("default").get_token(system)
+        ok, _, token = self.iam.get_token(system)
         return bool(ok and token and hmac.compare_digest(password.encode(), token.encode()))
 
 
 @csrf_exempt
 def resource_callback(request):
     request_id = request.META.get("HTTP_X_REQUEST_ID", "")
-    if request.method != "POST" or request.META.get("HTTP_X_BK_TENANT_ID", "default") != "default":
+    tenant_id = request.META.get("HTTP_X_BK_TENANT_ID", "" if settings.ENABLE_MULTI_TENANT_MODE else "default")
+    if request.method != "POST" or not valid_tenant(tenant_id):
         return fail_response(400, "invalid V3 request", request_id)
-    dispatcher = Dispatcher(None, settings.BK_IAM_SYSTEM_ID)
+    dispatcher = Dispatcher(tenant_id)
     # Authenticate before invoking the SDK, which logs rejected Authorization headers.
     if not dispatcher.is_basic_auth_allowed(dispatcher.system, request.META.get("HTTP_AUTHORIZATION", "")):
         return fail_response(401, "basic auth failed", request_id)

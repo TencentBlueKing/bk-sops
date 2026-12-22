@@ -43,7 +43,7 @@ bk-monitor-report==1.2.2
 # version log
 django-versionlog==1.8.1
 
-# Single-tenant IAM V3 compatibility (same gateway and direct clients as 7.2)
+# IAM V3: keep the 7.2 direct/ESB clients as well as the gateway transport
 bk-iam==1.3.6
 
 # API gateway client used by IAM V4
