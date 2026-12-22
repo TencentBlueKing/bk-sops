@@ -62,3 +62,18 @@ class CeleryExporterTest(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True), self.assertRaisesRegex(RuntimeError, "RABBITMQ_PASSWORD"):
             runpy.run_path(str(self.entry), run_name="__main__")
         self.exporter.main.assert_not_called()
+
+    def test_invalid_exporter_settings_do_not_silently_disable_queue_metrics(self):
+        for name, values in (
+            ("CELERY_EXPORTER_PORT", (None, "", "abc", "0", "65536")),
+            ("CELERY_EXPORTER_QUEUE", (None, "", "  ")),
+        ):
+            for value in values:
+                with self.subTest(name=name, value=value), patch.dict(os.environ, self.env, clear=True):
+                    if value is None:
+                        os.environ.pop(name)
+                    else:
+                        os.environ[name] = value
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        runpy.run_path(str(self.entry), run_name="__main__")
+                    self.exporter.main.assert_not_called()

@@ -14,6 +14,13 @@ def main():
         if not env.get(name) or env[name].startswith(CIPHER_PREFIX):
             raise RuntimeError(f"Missing or encrypted RabbitMQ setting: {name}")
 
+    port = env.get("CELERY_EXPORTER_PORT", "")
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise RuntimeError("Missing or invalid CELERY_EXPORTER_PORT")
+    queues = env.get("CELERY_EXPORTER_QUEUE", "").split()
+    if not queues:
+        raise RuntimeError("Missing or empty CELERY_EXPORTER_QUEUE")
+
     # Exporter 在导入时读取默认配置。仅在当前进程内设置，避免 Shell 展开或打印密码。
     env["BROKER_URL"] = as_url(
         "amqp",
@@ -23,8 +30,8 @@ def main():
         password=env["RABBITMQ_PASSWORD"],
         path=quote(env["RABBITMQ_VHOST"], safe=""),
     )
-    env["DEFAULT_ADDR"] = "0.0.0.0:" + env["CELERY_EXPORTER_PORT"]
-    env["QUEUE_LIST"] = ",".join(env["CELERY_EXPORTER_QUEUE"].split())
+    env["DEFAULT_ADDR"] = "0.0.0.0:" + port
+    env["QUEUE_LIST"] = ",".join(queues)
 
     from celery_prometheus_exporter import main as run_exporter
 
