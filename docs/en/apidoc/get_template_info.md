@@ -2,6 +2,8 @@
 
 Query individual flow template details of the business
 
+The common template must also be visible to your tenant and available to the target project.
+
 Viewing a common template requires permission to view both the template and the current project.
 
 ### Request Parameters

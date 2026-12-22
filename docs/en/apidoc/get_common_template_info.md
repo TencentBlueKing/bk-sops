@@ -2,6 +2,8 @@
 
 Query common flow template details
 
+You can query private templates in your tenant and shared templates across tenants. View permission is required.
+
 ### Request Parameters
 
 #### Interface Parameters

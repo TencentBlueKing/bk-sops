@@ -2,6 +2,8 @@
 
 Create a project flow template
 
+Common subprocesses must be visible to the current tenant and available to the target project.
+
 ### Request Parameters
 
 #### Interface Parameters

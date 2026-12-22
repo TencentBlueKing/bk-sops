@@ -2,6 +2,8 @@
 
 Get task tree after node exclude (used for common template)
 
+The common template must be visible to the current tenant and available to the target project. Fixed business IDs in shared templates use the target project's business ID.
+
 #### Interface Parameters
 
 |   Field         |  Type       | Required |  Description     |

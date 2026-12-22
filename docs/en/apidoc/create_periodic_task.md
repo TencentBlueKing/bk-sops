@@ -2,6 +2,8 @@
 
 Create a periodic task
 
+The common template must be visible to the current tenant and available to the target project. Fixed business IDs in shared templates use the target project's business ID.
+
 ### Request Parameters
 
 #### Interface Parameters

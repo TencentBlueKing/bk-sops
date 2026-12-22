@@ -2,6 +2,8 @@
 
 Modify template notification configuration
 
+Only the owning tenant can change notifications for private common templates. Only the system tenant can change notifications for shared templates.
+
 **Request Method**: POST
 
 ### Request Parameters
