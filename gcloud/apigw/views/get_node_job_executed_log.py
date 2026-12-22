@@ -109,16 +109,20 @@ def fetch_node_job_executed_log(
     logs = []
     matched_target_ip = False
     for instance_id in instance_ids:
-        result = get_job_instance_log(
-            tenant_id,
-            client,
-            node_logger,
-            instance_id,
-            bk_biz_id,
-            target_ip,
-            job_scope_type,
-            for_node_log=True,
-        )
+        try:
+            result = get_job_instance_log(
+                tenant_id,
+                client,
+                node_logger,
+                instance_id,
+                bk_biz_id,
+                target_ip,
+                job_scope_type,
+                for_node_log=True,
+            )
+        except (RequestException, APIError):
+            node_logger.exception("get JOB log failed for node %s, instance %s", node_id, instance_id)
+            return {"result": False, "message": "get job instance log failed", "logs": ""}
         if not result["result"]:
             return {"result": False, "message": result["message"], "logs": ""}
         if result.get("matched_target_ip"):

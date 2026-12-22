@@ -22,6 +22,7 @@ from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, pr
 from gcloud.apigw.views.utils import logger
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
+from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -59,30 +60,46 @@ def get_task_node_detail(request, task_id, project_id):
     component_code = request.GET.get("component_code")
     loop = request.GET.get("loop")
 
+    if loop is not None:
+        try:
+            loop = int(loop)
+        except ValueError:
+            return _invalid_params("loop must be a positive integer")
+        if loop < 1:
+            return _invalid_params("loop must be a positive integer")
+
     try:
         subprocess_stack = json.loads(request.GET.get("subprocess_stack", "[]"))
-    except Exception:
-        return {
-            "result": False,
-            "message": "subprocess_stack is not a valid array json",
-            "code": err_code.UNKNOWN_ERROR.code,
-        }
-    result = task.get_node_detail(
-        node_id=node_id,
-        username=request.user.username,
-        component_code=component_code,
-        subprocess_stack=subprocess_stack,
-        project_id=project.id,
-        loop=loop,
-    )
+    except ValueError:
+        return _invalid_params("subprocess_stack is not a valid JSON array")
+    if not isinstance(subprocess_stack, list) or any(
+        type(item) not in (str, int) or item == "" for item in subprocess_stack
+    ):
+        return _invalid_params("subprocess_stack must be a list of node IDs")
+
+    try:
+        result = task.get_node_detail(
+            node_id=node_id,
+            username=request.user.username,
+            component_code=component_code,
+            subprocess_stack=subprocess_stack,
+            project_id=project.id,
+            loop=loop,
+        )
+    except InvalidNodePath:
+        return _invalid_params("node not found at the specified subprocess_stack")
 
     if getattr(request, "is_mcp_request", False) and result.get("result"):
         max_histories = _get_max_histories(request)
         histories = result.get("data", {}).get("histories")
         if histories is not None and len(histories) > max_histories:
-            result["data"]["histories"] = histories[-max_histories:]
+            result["data"]["histories"] = histories[-max_histories:] if max_histories else []
 
     return result
+
+
+def _invalid_params(message):
+    return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
 
 def _get_max_histories(request):

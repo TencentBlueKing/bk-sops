@@ -23,7 +23,7 @@ from gcloud.apigw.decorators import (
     timezone_inject,
 )
 from gcloud.apigw.serializers import IncludeTemplateSerializer
-from gcloud.apigw.views.utils import format_template_list_data, logger
+from gcloud.apigw.views.utils import format_template_list_data
 from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
@@ -60,10 +60,13 @@ def get_template_list(request, project_id):
 
     if id_in:
         try:
-            id_in = id_in.split(",")
-        except Exception:
-            id_in = None
-            logger.exception("[API] id_in[{}] resolve fail, ignore.".format(id_in))
+            id_in = [int(item) for item in id_in.split(",")]
+        except ValueError:
+            return {
+                "result": False,
+                "message": "id_in must be a comma-separated list of integers",
+                "code": err_code.REQUEST_PARAM_INVALID.code,
+            }
 
     filter_kwargs = dict(is_deleted=False)
     if id_in:

@@ -34,8 +34,8 @@ def has_biz_set(tenant_id, bk_scope_id: int):
         },
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
-    if not isinstance(resp, dict) or "result" not in resp:
-        raise APIError(system="cc", api="list_business_set", message="missing result", result=resp)
+    if not isinstance(resp, dict) or not isinstance(resp.get("result"), bool):
+        raise APIError(system="cc", api="list_business_set", message="missing or invalid result", result=resp)
     if not resp["result"]:
         raise APIError(system="cc", api="list_business_set", message=resp.get("message"), result=resp)
     data = resp.get("data")
@@ -43,4 +43,6 @@ def has_biz_set(tenant_id, bk_scope_id: int):
     if not isinstance(data, dict) or "info" not in data:
         raise APIError(system="cc", api="list_business_set", message="missing data.info", result=resp)
     info = data["info"]
-    return info is not None and len(info) > 0
+    if info is not None and not isinstance(info, list):
+        raise APIError(system="cc", api="list_business_set", message="invalid data.info", result=resp)
+    return bool(info)

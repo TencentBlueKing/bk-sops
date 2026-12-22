@@ -20,6 +20,7 @@ from gcloud import err_code
 from gcloud.iam_auth.exceptions import IAMPermissionDenied
 from gcloud.tests.mock import MockProject, MockTaskFlowInstance
 from gcloud.tests.mock_settings import PROJECT_GET, TASKINSTANCE_GET
+from pipeline_plugins.components.collections.sites.open.job.base import get_job_instance_log
 
 from .utils import APITest
 
@@ -243,6 +244,9 @@ class GetNodeJobExecutedLogAPITest(APITest):
             {"result": True},
             {"result": True, "data": None},
             {"result": True, "data": {}},
+            {"result": "false", "data": {"info": []}},
+            {"result": True, "data": {"info": {}}},
+            {"result": True, "data": {"info": "invalid"}},
         ):
             with self.subTest(reply=reply):
                 lookup.reset_mock()
@@ -370,3 +374,75 @@ class GetNodeJobExecutedLogAPITest(APITest):
                 self.assertEqual(result["logs"], "")
                 self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_type"], "biz_set")
                 self.assertEqual(api.get_job_instance_ip_log.call_args[0][0]["bk_scope_id"], "1234")
+
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    @patch(TASKINSTANCE_GET)
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_execution_data_for_node")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_client_by_username")
+    def test_invalid_job_response_discards_previous_instance_logs(self, client, execution, get_task, get_project):
+        execution.return_value = (MagicMock(inputs={}, outputs={"job_instance_id_list": [1, 2]}), None)
+        api = client.return_value.api
+        step = {"step_instance_id": 1, "step_ip_result_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]}
+        status = {"result": True, "data": {"step_instance_list": [step]}}
+        log = {"result": True, "data": {"log_content": "first"}}
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_BIZ_CC_ID)
+        failures = [
+            ReadTimeout("timeout"),
+            HTTPResponseError(response=MagicMock(status_code=503)),
+            {},
+            {"result": "false", "data": {}},
+            {"result": True},
+            {"result": True, "data": None},
+            {"result": True, "data": {}},
+        ]
+        for stage, replies in [
+            (
+                "status",
+                failures
+                + [
+                    {"result": True, "data": {"step_instance_list": None}},
+                    {"result": True, "data": {"step_instance_list": [{"step_instance_id": 1}]}},
+                    {
+                        "result": True,
+                        "data": {"step_instance_list": [{"step_instance_id": 1, "step_ip_result_list": [{}]}]},
+                    },
+                ],
+            ),
+            (
+                "log",
+                failures
+                + [{"result": True, "data": {"file_logs": [None]}}, {"result": True, "data": {"file_logs": [{}]}}],
+            ),
+        ]:
+            for reply in replies:
+                with self.subTest(stage=stage, reply=reply):
+                    api.get_job_instance_status.side_effect = [status, reply if stage == "status" else status]
+                    api.get_job_instance_ip_log.side_effect = [log, reply]
+                    response = self.client.get(url, {"node_id": TEST_NODE_ID}, HTTP_BK_USERNAME="tester")
+                    self.assertEqual(response.status_code, 200)
+                    result = json.loads(response.content)
+                    self.assertFalse(result["result"])
+                    self.assertEqual(result["logs"], "")
+                    self.assertTrue(result["message"])
+
+        for empty in [{"log_content": ""}, {"file_logs": []}]:
+            with self.subTest(empty=empty):
+                api.get_job_instance_status.side_effect = [status, status]
+                api.get_job_instance_ip_log.side_effect = [log, {"result": True, "data": empty}]
+                response = self.client.get(url, {"node_id": TEST_NODE_ID}, HTTP_BK_USERNAME="tester")
+                self.assertEqual(json.loads(response.content), {"result": True, "message": "success", "logs": "first"})
+
+    @patch("pipeline_plugins.components.collections.sites.open.job.base.settings.ENABLE_IPV6", True)
+    def test_job_log_preserves_host_id_and_plugin_behavior(self):
+        client = MagicMock()
+        host = {"bk_cloud_id": 0, "bk_host_id": 8}
+        step = {"step_instance_id": 1, "step_ip_result_list": [host]}
+        client.api.get_job_instance_status.return_value = {"result": True, "data": {"step_instance_list": [step]}}
+        client.api.get_job_instance_ip_log.return_value = {"result": True, "data": {"log_content": "log"}}
+        args = ("tenant-a", client, MagicMock(), 7, 456)
+        self.assertEqual(get_job_instance_log(*args, for_node_log=True)["data"], "log")
+        self.assertEqual(client.api.get_job_instance_ip_log.call_args[0][0]["bk_host_id"], 8)
+        self.assertEqual(get_job_instance_log(*args), {"result": True, "data": "log"})
+        client.api.get_job_instance_status.side_effect = ReadTimeout("timeout")
+        with self.assertRaises(ReadTimeout):
+            get_job_instance_log(*args)

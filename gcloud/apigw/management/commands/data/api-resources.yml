@@ -1298,13 +1298,21 @@ paths:
         schema:
           type: string
         required: false
-        description: 子流程堆栈，json 格式的列表
+        description: 从外到内的子流程节点 ID 列表，使用 JSON 数组，路径须与节点匹配。
       - in: query
         name: loop
         schema:
           type: integer
+          minimum: 1
         required: false
-        description: 节点循环次数
+        description: 节点循环次数，从 1 开始。
+      - in: query
+        name: max_histories
+        schema:
+          type: integer
+          default: 3
+        required: false
+        description: 仅 MCP 请求生效，返回最近 N 条重试记录，0 表示返回空列表。
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: true
@@ -1626,7 +1634,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 流程模板id来源列表，以逗号`,`分隔
+        description: 用英文逗号分隔的整数模板 ID，允许空格，不允许空项或尾随逗号。
       - in: query
         name: name_keyword
         schema:

@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
+from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
 from gcloud.tests.mock import *  # noqa
@@ -233,3 +234,15 @@ class GetTemplateListAPITest(APITest):
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(data["data"], assert_data)
+
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_id_in_rejects_invalid_items_and_accepts_spaces(self, project):
+        url = self.url().format(project_id=TEST_PROJECT_ID)
+        for source in ("business", "common"):
+            for ids in ("abc", "1,2,", "1,,2", "1,   ", "1.5"):
+                with self.subTest(source=source, ids=ids):
+                    response = self.client.get(url, {"template_source": source, "id_in": ids})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(json.loads(response.content)["code"], err_code.REQUEST_PARAM_INVALID.code)
+            response = self.client.get(url, {"template_source": source, "id_in": "1, 2, 3"})
+            self.assertTrue(json.loads(response.content)["result"])
