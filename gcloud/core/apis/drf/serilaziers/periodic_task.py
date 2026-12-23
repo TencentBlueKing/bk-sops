@@ -25,9 +25,8 @@ from rest_framework.fields import SerializerMethodField
 from rest_framework.validators import ValidationError
 
 import env
-from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import COMMON, PROJECT
+from gcloud.constants import PROJECT
 from gcloud.core.apis.drf.serilaziers.project import ProjectSerializer
 from gcloud.core.models import EnvironmentVariables, Project, ProjectConfig
 from gcloud.periodictask.models import PeriodicTask
@@ -73,15 +72,12 @@ class PeriodicTaskReadOnlySerializer(serializers.ModelSerializer):
     last_run_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
     create_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
     edit_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
-    is_latest = serializers.SerializerMethodField(help_text="版本是否最新", read_only=True)
+    is_latest = serializers.BooleanField(allow_null=True, help_text="版本是否最新", read_only=True)
     timezone = serializers.CharField(help_text="时区", read_only=True)
     template_scheme_ids = serializers.SerializerMethodField(
         help_text="任务创建时执行方案列表，任务创建以pipeline_tree为准，仅供参考", read_only=True
     )
     template_expired = serializers.BooleanField(allow_null=True, read_only=True, help_text="周期任务的流程是否已过时")
-
-    def get_is_latest(self, obj):
-        return obj.template_version == obj.template.version if obj.template_version else None
 
     def get_template_scheme_ids(self, obj):
         try:
@@ -235,10 +231,6 @@ class CreatePeriodicTaskSerializer(CronFieldSerializer, serializers.ModelSeriali
     def validate(self, attrs):
         project_id = attrs.get("project").id
         check_cron_params(attrs.get("cron"))
-        if attrs.get("template_source") == COMMON:
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), attrs.get("template_id"))
-            if not result["result"]:
-                raise serializers.ValidationError(f"创建任务失败，{result['message']}")
         if settings.PERIODIC_TASK_SHORTEST_TIME and not self.context["request"].user.is_superuser:
             exempt_project_ids = EnvironmentVariables.objects.get_var("PERIODIC_TASK_EXEMPT_PROJECTS") or "[]"
             exempt_project_ids = set(json.loads(exempt_project_ids))
@@ -268,10 +260,6 @@ class PatchUpdatePeriodicTaskSerializer(CronFieldSerializer, serializers.Seriali
     def validate(self, attrs):
         project_id = attrs.get("project")
         check_cron_params(attrs.get("cron"))
-        if attrs.get("template_source") == COMMON:
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), attrs.get("template_id"))
-            if not result["result"]:
-                raise serializers.ValidationError(f"创建任务失败，{result['message']}")
         if settings.PERIODIC_TASK_SHORTEST_TIME and not self.context["request"].user.is_superuser:
             exempt_project_ids = EnvironmentVariables.objects.get_var("PERIODIC_TASK_EXEMPT_PROJECTS") or "[]"
             exempt_project_ids = set(json.loads(exempt_project_ids))

@@ -538,27 +538,32 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
 
     def test_periodic_task_common_template_applies_tenant_filter(self):
         template_tree = _build_two_node_tree()
-        template = SimpleNamespace(pipeline_template_id="pt_common", pipeline_tree=template_tree, version="v1")
+        template = SimpleNamespace(
+            pipeline_template_id="pt_common",
+            pipeline_tree=template_tree,
+            version="v1",
+            bind_business=lambda tree, project, **kwargs: None,
+        )
         request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="tenant-a"))
         serializer = SimpleNamespace(
             instance=None,
             validated_data={
                 "template_source": "common",
                 "template_id": 9,
-                "project": SimpleNamespace(id=10),
+                "project": SimpleNamespace(id=10, tenant_id="tenant-a"),
                 "pipeline_tree": copy.deepcopy(template_tree),
                 "name": "common_ptask",
             },
         )
         with patch(
-            "gcloud.core.apis.drf.viewsets.periodic_task.CommonTemplate.objects.filter",
-            return_value=SimpleNamespace(first=lambda: template),
+            "gcloud.core.apis.drf.viewsets.periodic_task.CommonTemplate.objects.usable_by",
+            return_value=template,
         ) as mock_filter, patch("gcloud.core.apis.drf.viewsets.periodic_task.replace_template_id"), patch(
             "gcloud.core.apis.drf.viewsets.periodic_task.validate_web_pipeline_tree"
         ):
             PeriodicTaskViewSet._handle_serializer(request, serializer)
 
-        mock_filter.assert_called_once_with(id=9, tenant_id="tenant-a", is_deleted=False)
+        mock_filter.assert_called_once_with(serializer.validated_data["project"], 9)
 
     def test_apigw_create_template_validates_template_executor_proxy(self):
         from gcloud.apigw.views.create_template import create_template

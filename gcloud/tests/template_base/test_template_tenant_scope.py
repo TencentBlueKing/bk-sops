@@ -16,7 +16,7 @@ import json
 from copy import deepcopy
 from inspect import unwrap
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -28,9 +28,13 @@ from pipeline.models import PipelineTemplate, TemplateRelationship, TemplateSche
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from gcloud import err_code
-from gcloud.apigw.validators.create_task import CreateTaskValidator
+from gcloud.apigw.validators.create_periodic_task import CreatePriodicTaskValidator
+from gcloud.apigw.validators.create_task import CreateTaskValidator, task_template_source
 from gcloud.apigw.views.create_and_start_task import create_and_start_task
+from gcloud.apigw.views.create_periodic_task import create_periodic_task
 from gcloud.apigw.views.get_common_template_list import get_common_template_list
+from gcloud.apigw.views.get_periodic_task_info import get_periodic_task_info
+from gcloud.apigw.views.get_periodic_task_list import get_periodic_task_list
 from gcloud.apigw.views.get_template_list import get_template_list
 from gcloud.apigw.views.modify_template_notify import modify_template_notify
 from gcloud.apigw.views.task_node_selector import TaskNodeSelectionValidationError
@@ -42,16 +46,19 @@ from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
 from gcloud.core.apis.drf.serilaziers.common_template import CreateCommonTemplateSerializer
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
 from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
+from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskFilter, PeriodicTaskPermission
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
-from gcloud.iam_auth.exceptions import MultiAuthFailedException
+from gcloud.iam_auth.exceptions import IAMPermissionDenied, MultiAuthFailedException
 from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
+from gcloud.iam_auth.view_interceptors.apigw.create_periodic_task import CreatePeriodicTaskInterceptor
 from gcloud.iam_auth.view_interceptors.apigw.create_task import CreateTaskInterceptor
+from gcloud.periodictask.api import get_period_tasks_with_expired_template
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.shortcuts.message import send_periodic_task_message
 from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
@@ -549,6 +556,17 @@ class CommonSharingTest(TestCase):
         self.assertTrue(result["result"], result)
         self.assertCountEqual([form["scheme_id_list"] for form in result["data"][flow.pk]], [[], [scheme.pk]])
 
+    def test_same_id_periodic_version_filter_uses_template_source(self):
+        flow = self.project_flow(self.project, pk=self.shared.pk)
+        project_task = self.make_schedule(self.shared)
+        shared_task = self.make_schedule(self.shared)
+        PeriodicTask.objects.filter(pk=project_task.pk).update(template_source="project", template_version=flow.version)
+        tasks = PeriodicTask.objects.filter(pk__in=[project_task.pk, shared_task.pk])
+        with patch.object(CommonTemplate, "version", new_callable=PropertyMock, return_value="new-version"):
+            for expired, expected in [("false", project_task.pk), ("true", shared_task.pk)]:
+                filtered = PeriodicTaskFilter({"template_expired": expired}, queryset=tasks, request=_make_request({}))
+                self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), [expected])
+
     @patch("gcloud.apigw.views.get_common_template_list.get_common_flow_allowed_actions_for_user", return_value={})
     def test_broken_global_definition_skipped_in_resource_and_gateway_lists(self, _actions):
         CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
@@ -564,6 +582,26 @@ class CommonSharingTest(TestCase):
             options = SimpleNamespace(parent=None, search={}, resource_type_chain=[])
             rows = Provider(provider).list_instance(options, None, bk_tenant_id=tenant).results
             self.assertEqual({int(row["id"]) for row in rows}, expected)
+
+    def test_periodic_update_count_matches_filter_with_same_id_and_missing_definition(self):
+        flow = self.project_flow(self.project, tree=_build_two_node_tree(), pk=self.shared.pk)
+        project_task = self.make_schedule(self.shared)
+        self.make_schedule(self.shared)
+        tasks = PeriodicTask.objects.filter(project=self.project)
+
+        def check(expected):
+            request = _make_request({})
+            response = unwrap(get_period_tasks_with_expired_template)(request, self.project.pk)
+            self.assertEqual(json.loads(response.content)["data"], expected)
+            filtered = PeriodicTaskFilter({"template_expired": "true"}, queryset=tasks, request=request)
+            self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), expected)
+
+        tasks.filter(pk=project_task.pk).update(template_source="project", template_version=flow.version)
+        check([])
+        tasks.filter(pk=project_task.pk).update(template_version=self.shared.version)
+        check([project_task.pk])
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        check([project_task.pk])
 
     @patch("gcloud.template_base.apis.drf.permission.allow_or_raise_auth_failed")
     def test_scheme_names_are_scoped_to_pipeline_and_legacy_ids_are_stable(self, _authorize):
@@ -812,6 +850,38 @@ class CommonSharingTest(TestCase):
             pipeline_tree=tree,
         )
 
+    @patch("gcloud.apigw.views.get_periodic_task_list.get_periodic_task_allowed_actions_for_user", return_value={})
+    def test_periodic_edit_info_keeps_tasks_with_missing_or_invisible_templates(self, _actions):
+        request = _make_request({}, username="bob", tenant_id=self.project.tenant_id)
+        request.project = self.project
+        request.tz = None
+        request.GET = {"include_edit_info": "true"}
+        current = self.make_schedule(self.shared)
+        outdated = self.make_schedule(self.shared)
+        unknown = self.make_schedule(self.shared)
+        PeriodicTask.objects.filter(pk=unknown.pk).update(template_version=None)
+        deleted = self.make_schedule(self.local)
+        hidden = self.make_schedule(self.legacy)
+        PeriodicTask.objects.filter(pk=outdated.pk).update(template_version="older")
+        self.local.delete()
+        CommonTemplate.objects.filter(pk=self.legacy.pk).update(tenant_mode="single", tenant_id="system")
+
+        result = unwrap(get_periodic_task_list)(request, self.project.pk)
+        self.assertTrue(result["result"])
+        self.assertEqual(
+            {row["id"]: row["is_latest"] for row in result["data"]},
+            {current.pk: True, outdated.pk: False, unknown.pk: None, deleted.pk: None, hidden.pk: None},
+        )
+        for task in (deleted, hidden):
+            detail = unwrap(get_periodic_task_info)(request, task.pk, self.project.pk)
+            self.assertTrue(detail["result"])
+            self.assertIsNone(detail["data"]["is_latest"])
+            self.assertIsNone(task.template_expired)
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        self.assertIsNone(unwrap(get_periodic_task_info)(request, current.pk, self.project.pk)["data"]["is_latest"])
+        request.GET = {}
+        self.assertNotIn("is_latest", unwrap(get_periodic_task_info)(request, deleted.pk, self.project.pk)["data"])
+
     @patch("gcloud.iam_auth.v4.IAMV4Client")
     @patch.object(Client, "v2_policy_query_by_actions")
     def test_gateway_common_flow_actions_match_writable_scope(self, query, client):
@@ -880,6 +950,131 @@ class CommonSharingTest(TestCase):
                 self.assertCountEqual(row["auth_actions"], expected)
                 detail = view.injection_auth_actions(request, {"id": template.pk}, template)
                 self.assertCountEqual(detail["auth_actions"], expected)
+
+    def test_periodic_changes_use_saved_business_fields(self):
+        hidden = {"source_tag": "job.bk_biz_id", "show_type": "hide", "value": 101, "source_type": "custom"}
+        fields = {
+            "fixed": hidden,
+            "visible": dict(hidden, show_type="show"),
+            "ref": dict(hidden, value="${visible}"),
+            "other": dict(hidden, source_tag="job.other"),
+        }
+        changes = {k: 222 for k in fields}
+        for template in (self.shared, self.local):
+            schedule = self.make_schedule(template, deepcopy(fields))
+            schedule.modify_constants(changes)
+            saved = PeriodicTask.objects.get(pk=schedule.pk).task.execution_data["constants"]
+            expected = dict(changes, fixed=101, ref="${visible}") if template == self.shared else changes
+            self.assertEqual({k: f["value"] for k, f in saved.items()}, expected)
+        self.assertEqual(changes["fixed"], 222)
+
+    def test_periodic_source_is_checked_before_iam_and_saved_canonically(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        self.project.tenant_id = tenant
+        self.project.save()
+        request = _make_request({}, username="bob", tenant_id=tenant)
+        request.project = self.project
+        request.is_trust = False
+        for invalid in ("", "unknown", None, [], 1):
+            request.body = json.dumps({"template_source": invalid})
+            self.assertFalse(CreatePriodicTaskValidator().validate(request)[0])
+        self.assertEqual(task_template_source({}), "project")
+        for alias in ("business", " project "):
+            self.assertEqual(task_template_source({"template_source": alias}), "project")
+
+        key = "${hidden_var}"
+        request.body = json.dumps(
+            {"template_source": "common ", "name": "task", "constants": {key: "${other}"}, "cron": {"minute": "0"}}
+        )
+        self.assertTrue(CreatePriodicTaskValidator().validate(request)[0])
+        with patch.object(PermissionService, "require_all") as authorize:
+            CreatePeriodicTaskInterceptor().process(request, template_id=self.shared.pk, project_id=self.project.pk)
+            authorize.assert_called_once()
+        tree = _build_two_node_tree()
+        tree["constants"][key].update(source_tag="job.bk_biz_id", value=99)
+        tree["activities"]["act_1"]["component"]["data"]["hidden_param"]["hook"] = True
+        with patch.object(CommonTemplate, "pipeline_tree", new_callable=PropertyMock, return_value=tree), patch(
+            "gcloud.apigw.views.create_periodic_task.bk_audit_add_event_on_commit"
+        ):
+            result = unwrap(create_periodic_task)(request, self.shared.pk, self.project.pk)
+        self.assertTrue(result["result"], result)
+        schedule = PeriodicTask.objects.get()
+        self.assertEqual(schedule.template_source, "common")
+        self.assertEqual(schedule.task.execution_data["constants"][key]["value"], 101)
+        # 旧网关已保存带空格的来源，修改时仍以原公共流程为准。
+        PeriodicTask.objects.filter(pk=schedule.pk).update(template_source="common ")
+        PeriodicTask.objects.get(pk=schedule.pk).modify_constants({key: 222})
+        self.assertEqual(PeriodicTask.objects.get(pk=schedule.pk).task.execution_data["constants"][key]["value"], 101)
+
+    def test_periodic_rebinding_checks_target_and_original_edit_right(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        self.project.tenant_id = tenant
+        self.project.save()
+        schedule = self.make_schedule(self.shared)
+        request = _make_request(
+            {"project": str(self.project.pk), "template_source": "common", "template_id": str(self.shared.pk)},
+            username="bob",
+            tenant_id=tenant,
+        )
+        view = SimpleNamespace(action="update")
+        permission = PeriodicTaskPermission()
+        client = MagicMock()
+        service = PermissionService(client)
+        with patch.object(permission, "iam_auth_check") as edit, patch(
+            "gcloud.core.apis.drf.viewsets.periodic_task.PermissionService", return_value=service
+        ) as target:
+            self.assertTrue(permission.has_object_permission(request, view, schedule))
+            edit.assert_called_once()
+            self.assertEqual(edit.call_args.kwargs["action"], IAMMeta.PERIODIC_TASK_EDIT_ACTION)
+            target.assert_not_called()
+            request.data["template_id"] = self.private.pk
+            self.assertFalse(permission.has_object_permission(request, view, schedule))
+            request.data["template_id"] = self.legacy.pk
+            client.return_value.is_allowed.return_value = False
+            client.direct_auth.side_effect = [True, False]
+            with self.assertRaises(IAMPermissionDenied):
+                permission.has_object_permission(request, view, schedule)
+            client.return_value.is_allowed.return_value = True
+            client.direct_auth.side_effect = None
+            client.direct_auth.return_value = True
+            self.assertTrue(permission.has_object_permission(request, view, schedule))
+            if settings.IAM_VERSION == "v3":
+                pair = client.return_value.is_allowed.call_args.args[0]
+                self.assertEqual([r.id for r in pair.resources], [str(self.legacy.pk), str(self.project.pk)])
+            else:
+                self.assertEqual(
+                    [c.args[2] for c in client.direct_auth.call_args_list[-2:]],
+                    [IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION],
+                )
+            request.data.update(template_id=schedule.template_id, project=self.other.pk)
+            self.assertFalse(permission.has_object_permission(request, view, schedule))
+
+    def test_periodic_source_change_same_id_keeps_backend_creator_rules(self):
+        schedule = self.make_schedule(self.shared)
+        TaskTemplate.objects.create(
+            pk=self.shared.pk,
+            project=self.project,
+            pipeline_template=PipelineTemplate.objects.create_model(
+                _dummy_pipeline_tree(), name="project", creator="alice"
+            ),
+        )
+        request = _make_request({"project": self.project.pk, "template_id": self.shared.pk})
+        permission = PeriodicTaskPermission()
+        with patch.object(permission, "iam_auth_check") as check:
+            self.assertTrue(permission.has_object_permission(request, SimpleNamespace(action="update"), schedule))
+            expected = [IAMMeta.PERIODIC_TASK_EDIT_ACTION]
+            if settings.IAM_VERSION == "v3":
+                expected.append(IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION)
+            self.assertEqual([c.kwargs["action"] for c in check.call_args_list], expected)
+
+    def test_periodic_version_filter_skips_missing_common_definition(self):
+        current = self.make_schedule(self.shared)
+        broken = self.make_schedule(self.local)
+        CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
+        tasks = PeriodicTask.objects.filter(pk__in=[current.pk, broken.pk])
+        for expired, expected in [("false", [current.pk]), ("true", [])]:
+            filtered = PeriodicTaskFilter({"template_expired": expired}, queryset=tasks, request=_make_request({}))
+            self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), expected)
 
     def test_missing_definition_skips_only_broken_common_flow_in_history_and_iam(self):
         CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
