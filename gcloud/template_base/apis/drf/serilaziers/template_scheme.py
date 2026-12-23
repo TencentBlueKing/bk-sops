@@ -53,7 +53,8 @@ class DefaultTemplateSchemeSerializer(serializers.ModelSerializer):
         return [int(scheme_id) for scheme_id in obj.default_scheme_ids.split(",")]
 
     def set_scheme_ids(self, data):
-        return {"default_scheme_ids": ",".join([str(scheme_id) for scheme_id in data])}
+        ids = serializers.ListField(child=serializers.IntegerField(min_value=1)).run_validation(data)
+        return {"default_scheme_ids": ",".join(map(str, ids))}
 
     class Meta:
         model = DefaultTemplateScheme

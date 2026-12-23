@@ -115,9 +115,8 @@ class PipelineTemplateWebWrapper(object):
                         if act.get("template_source") == "common"
                         else template_model
                     )
-                    subproc_data = subprocess_template_model.objects.get(
-                        pipeline_template__template_id=act["template_id"]
-                    ).get_pipeline_tree_by_version(version)
+                    template = subprocess_template_model.objects.get(pipeline_template__template_id=act["template_id"])
+                    subproc_data = template.get_pipeline_tree_by_version(version)
 
                     if "constants" in subproc_data:
                         # 处理子流程中为下拉框并且隐藏的变量:
@@ -151,7 +150,7 @@ class PipelineTemplateWebWrapper(object):
                     # 根据执行方案创建子流程实例
                     scheme_id_list = act.get("scheme_id_list", [])
                     exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-                        subproc_data, scheme_id_list
+                        subproc_data, scheme_id_list, template_id=template.pipeline_template.id
                     )
                     PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(
                         subproc_data, exclude_task_nodes_id, False
