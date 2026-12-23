@@ -79,7 +79,7 @@
                                     @selected="overriders[row.meta.id] = $event"
                                     @scroll-end="onSelectScrollLoad(row)">
                                     <bk-option
-                                        v-for="item in (common ? commonTemplateList : templateList)"
+                                        v-for="item in getReferList(row)"
                                         :key="item.id"
                                         :id="item.id"
                                         :disabled="!hasPermission(getApplyPerm(row), item.auth_actions)"
@@ -152,7 +152,7 @@
                                         @selected="onSelectRefer(row, $event)"
                                         @scroll-end="onSelectScrollLoad(row)">
                                         <bk-option
-                                            v-for="item in ((common || row.refer === 'useCommonExisting') ? commonTemplateList : templateList)"
+                                            v-for="item in getReferList(row)"
                                             :key="item.id"
                                             :id="item.id"
                                             :disabled="!hasPermission(getApplyPerm(row), item.auth_actions)"
@@ -273,10 +273,26 @@
                     current: 1,
                     count: 0,
                     limit: 15
-                }
+                },
+                // 覆盖场景专用：非 system 租户覆盖公共流程时，只显示本租户流程（排除 global，与 N2 一致）
+                commonOverrideTemplateList: [],
+                commonOverridePagination: {
+                    current: 1,
+                    count: 0,
+                    limit: 15
+                },
+                commonOverrideTotalPage: 1
             }
         },
         computed: {
+            // 是否 system 租户
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
+            },
+            // 是否多租户模式
+            isMultiTenantMode () {
+                return !!window.ENABLE_MULTI_TENANT_MODE
+            },
             // 顶层流程
             topFlowTableList () {
                 return this.topFlowList.slice((this.topFlowPagination.current - 1) * 5, this.topFlowPagination.current * 5)
@@ -337,6 +353,10 @@
                         // 查询项目流程列表及公共流程列表
                         let offset = (this.commonPagination.current - 1) * this.commonPagination.limit
                         const promiseArr = [this.getTemplateData({ common: 1, offset, limit: 15 })]
+                        // 非 system 租户：额外加载覆盖场景专用的本租户流程列表（排除 global）
+                        if (!this.isSystemTenant) {
+                            promiseArr.push(this.getOverrideTemplateData(this.getOverrideQueryData()))
+                        }
                         if (!this.common) {
                             offset = (this.pagination.current - 1) * this.pagination.limit
                             promiseArr.push(this.getTemplateData({ project__id: this.project_id, offset, limit: 15 }))
@@ -390,6 +410,24 @@
                     this.scrollLoading = false
                 }
             },
+            // 覆盖场景专用：加载本租户流程列表（非 system 时排除 global）
+            async getOverrideTemplateData (data, add) {
+                try {
+                    const respData = await this.loadTemplateList(data)
+                    if (add) {
+                        this.commonOverrideTemplateList.push(...respData.results)
+                    } else {
+                        this.commonOverrideTemplateList = respData.results
+                    }
+                    this.commonOverridePagination.count = respData.count
+                    const totalPage = Math.ceil(respData.count / 15)
+                    this.commonOverrideTotalPage = totalPage || 1
+                } catch (e) {
+                    console.log(e)
+                } finally {
+                    this.scrollLoading = false
+                }
+            },
             renderTableHeader (h, { column, $index }) {
                 return h('p', {
                     class: 'label-text',
@@ -402,36 +440,50 @@
             },
             // 下拉框搜索
             handleTplSearch (val) {
-                this.pagination.current = 1
                 this.flowName = val
-                const params = this.getQueryData()
-                this.getTemplateData(params)
+                // 顶层覆盖下拉候选列表来源与「覆盖」语义一致
+                this.searchByType(this.getReferListType({ refer: 'overrider' }))
             },
             // 公共模板下拉框搜索
             handleCommonTplSearch (val) {
-                this.commonPagination.current = 1
                 this.flowName = val
                 const row = this.subFlowList[this.subFlowIndex]
-                const isCommon = this.common || row?.refer === 'useCommonExisting'
-                const params = this.getQueryData(isCommon)
-                this.getTemplateData(params)
+                this.searchByType(this.getReferListType(row))
             },
             // 下拉框滚动加载
             onSelectScrollLoad (row) {
-                if (['useExisting', 'overrider'].includes(row.refer)) {
-                    if (this.totalPage !== this.pagination.current) {
+                const type = this.getReferListType(row)
+                if (type === 'commonOverride') {
+                    if (this.commonOverrideTotalPage !== this.commonOverridePagination.current) {
                         this.scrollLoading = true
-                        this.pagination.current += 1
-                        const params = this.getQueryData()
-                        this.getTemplateData(params, true)
+                        this.commonOverridePagination.current += 1
+                        this.getOverrideTemplateData(this.getOverrideQueryData(), true)
                     }
-                } else if (row.refer === 'useCommonExisting') {
+                } else if (type === 'common') {
                     if (this.commonTotalPage !== this.commonPagination.current) {
                         this.scrollLoading = true
                         this.commonPagination.current += 1
-                        const params = this.getQueryData(true)
-                        this.getTemplateData(params, true)
+                        this.getTemplateData(this.getQueryData(true), true)
                     }
+                } else {
+                    if (this.totalPage !== this.pagination.current) {
+                        this.scrollLoading = true
+                        this.pagination.current += 1
+                        this.getTemplateData(this.getQueryData(false), true)
+                    }
+                }
+            },
+            // 按候选列表类型触发首屏搜索
+            searchByType (type) {
+                if (type === 'commonOverride') {
+                    this.commonOverridePagination.current = 1
+                    this.getOverrideTemplateData(this.getOverrideQueryData())
+                } else if (type === 'common') {
+                    this.commonPagination.current = 1
+                    this.getTemplateData(this.getQueryData(true))
+                } else {
+                    this.pagination.current = 1
+                    this.getTemplateData(this.getQueryData(false))
                 }
             },
             getQueryData (common = this.common) {
@@ -450,6 +502,45 @@
                     pipeline_template__name__icontains: this.flowName || undefined
                 }
                 return data
+            },
+            // 覆盖场景专用查询：非 system 租户只返回本租户流程（排除 global，与 N2 管理列表一致）
+            getOverrideQueryData () {
+                const data = {
+                    common: 1,
+                    offset: (this.commonOverridePagination.current - 1) * this.commonOverridePagination.limit,
+                    limit: 15,
+                    pipeline_template__name__icontains: this.flowName || undefined
+                }
+                if (!this.isSystemTenant) {
+                    data.only_self_tenant = true
+                }
+                return data
+            },
+            // 候选列表类型：覆盖是写操作，复用公共子流程是读操作
+            getReferListType (row) {
+                if (row.refer === 'overrider') {
+                    // 覆盖已有流程：公共流程导入时非 system 只看本租户，system 看读共享
+                    if (this.common) {
+                        return this.isSystemTenant ? 'common' : 'commonOverride'
+                    }
+                    return 'project'
+                }
+                // 复用公共子流程：读共享
+                if (row.refer === 'useCommonExisting') {
+                    return 'common'
+                }
+                return 'project'
+            },
+            // 覆盖/复用下拉的候选列表
+            getReferList (row) {
+                const type = this.getReferListType(row)
+                if (type === 'commonOverride') {
+                    return this.commonOverrideTemplateList
+                }
+                if (type === 'common') {
+                    return this.commonTemplateList
+                }
+                return this.templateList
             },
             handleErrorMsg (data) {
                 if (data && data.error && Object.keys(data.error).length > 0) {
