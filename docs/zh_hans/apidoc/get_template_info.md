@@ -270,4 +270,4 @@ MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact
 
 默认省略 `data.pipeline_tree`。传入 `include_pipeline_tree=true` 可获取去掉画布布局等信息的流程树。
 
-非 MCP 请求指定 `format=yaml` 时，仍返回导出的 YAML。
+指定 `format=yaml` 时，`data.pipeline_tree` 返回导出的 YAML，无需传入 `include_pipeline_tree`。

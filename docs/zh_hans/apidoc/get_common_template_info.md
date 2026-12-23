@@ -248,4 +248,4 @@ MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact
 
 默认省略 `data.pipeline_tree`。传入 `include_pipeline_tree=true` 可获取去掉画布布局等信息的流程树。
 
-非 MCP 请求可通过 `include_constants=true` 获取 `data.template_constants`。MCP 请求始终省略该字段。
+默认省略 `data.template_constants`。传入 `include_constants=true` 时返回该字段。

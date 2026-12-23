@@ -265,40 +265,32 @@ def _remove_nested_key(data, path_tuple):
             _remove_nested_key(item, path_tuple)
 
 
-def mcp_apigw(exclude_responses=None, trim_responses=None, mcp_only_exclude_responses=()):
+def compact_apigw_response(exclude_fields=(), trim_fields=None):
     """
-    识别 MCP 来源，为 MCP 和显式要求精简的工具请求裁剪响应。
+    为 MCP 和携带精简请求头的工具调用应用相同的响应裁剪规则。
 
-    @param exclude_responses: 要无条件移除的键列表，支持 "xx.yy.zz" 格式
-    @param mcp_only_exclude_responses: 仅对 MCP 隐藏的字段，其他请求仍按接口参数返回。
-    @param trim_responses: 可选裁剪字段映射 {字段名: 裁剪函数}。
-        字段名为 data 下的直接键名（如 "pipeline_tree"）。
-        精简响应默认移除这些字段，客户端传入 include_{字段名}=true 时，
-        调用裁剪函数处理后返回。
+    @param exclude_fields: 精简响应中始终移除的字段路径，支持 "xx.yy.zz" 格式。
+    @param trim_fields: data 下的字段名到裁剪函数的映射。默认移除这些字段，
+        传入 include_{字段名}=true 时返回裁剪后的内容。
     """
-    exclude_responses = exclude_responses or ()
-    mcp_exclusions = (*exclude_responses, *mcp_only_exclude_responses)
-    if trim_responses is None:
-        trim_responses = {}
 
     def decorator(view_func):
         @wraps(view_func)
         def wrapper(request, *args, **kwargs):
             request.is_mcp_request = is_mcp_request(request)
-            # 精简响应不改变任务创建来源，也不能关闭 MCP 原有的过滤。
+            # 精简请求头只控制响应格式，不改变任务创建来源。
             request.compact_response = request.is_mcp_request or (
                 request.META.get("HTTP_X_BK_SOPS_COMPACT", "").strip().lower() == "true"
             )
             result = view_func(request, *args, **kwargs)
 
-            excluded = mcp_exclusions if request.is_mcp_request else exclude_responses
-            if request.compact_response and (excluded or trim_responses):
+            if request.compact_response and (exclude_fields or trim_fields):
                 if isinstance(result, JsonResponse):
                     result_data = json.loads(result.content.decode("utf-8"))
-                    _apply_compact_transforms(request, result_data, excluded, trim_responses)
+                    _apply_compact_transforms(request, result_data, exclude_fields, trim_fields)
                     result.content = JsonResponse(result_data).content
                 elif isinstance(result, dict):
-                    _apply_compact_transforms(request, result, excluded, trim_responses)
+                    _apply_compact_transforms(request, result, exclude_fields, trim_fields)
 
             return result
 
@@ -307,21 +299,16 @@ def mcp_apigw(exclude_responses=None, trim_responses=None, mcp_only_exclude_resp
     return decorator
 
 
-def _apply_compact_transforms(request, result_data, exclude_responses, trim_responses):
+def _apply_compact_transforms(request, result_data, exclude_fields, trim_fields):
     """按接口配置精简响应字段"""
     data = result_data.get("data") if isinstance(result_data, dict) else None
 
-    if trim_responses and isinstance(data, dict):
-        for field, trimmer in trim_responses.items():
+    if trim_fields and isinstance(data, dict):
+        for field, trimmer in trim_fields.items():
             if field not in data:
                 continue
-            # 工具显式导出 YAML 时，流程树已转换为字符串，保留导出内容。
-            if (
-                field == "pipeline_tree"
-                and not request.is_mcp_request
-                and request.GET.get("format") == "yaml"
-                and isinstance(data[field], str)
-            ):
+            # 显式导出的 YAML 已是字符串，保留原始导出内容。
+            if field == "pipeline_tree" and request.GET.get("format") == "yaml" and isinstance(data[field], str):
                 continue
             include_param = "include_{}".format(field)
             if _is_param_true(request, include_param):
@@ -329,8 +316,8 @@ def _apply_compact_transforms(request, result_data, exclude_responses, trim_resp
             else:
                 del data[field]
 
-    if exclude_responses:
-        cleaned = _remove_keys_from_dict(result_data, exclude_responses)
+    if exclude_fields:
+        cleaned = _remove_keys_from_dict(result_data, exclude_fields)
         result_data.clear()
         result_data.update(cleaned)
 

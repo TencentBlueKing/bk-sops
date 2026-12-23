@@ -19,7 +19,12 @@ from blueapps.account.decorators import login_exempt
 from django.views.decorators.http import require_GET
 from pipeline.eri.runtime import BambooDjangoRuntime
 
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.log_auth import get_execution_data_for_node, get_taskflow_for_log, validate_task_node
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
@@ -191,7 +196,7 @@ def fetch_node_job_executed_log(
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject

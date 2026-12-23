@@ -266,4 +266,4 @@ MCP requests always use compact responses. Other requests use compact responses 
 
 The response omits `data.pipeline_tree` by default. Set `include_pipeline_tree=true` to get a trimmed tree without canvas layout details.
 
-Non-MCP requests with `format=yaml` still return the YAML export.
+With `format=yaml`, `data.pipeline_tree` contains the YAML export even if `include_pipeline_tree` is omitted.

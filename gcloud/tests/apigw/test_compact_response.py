@@ -16,13 +16,13 @@ from types import SimpleNamespace
 from django.http import JsonResponse
 from django.test import RequestFactory, SimpleTestCase
 
-from gcloud.apigw.decorators import mcp_apigw
+from gcloud.apigw.decorators import compact_apigw_response
 from gcloud.conf import settings
 
 
 class CompactResponseTest(SimpleTestCase):
     def test_compact_header_does_not_change_request_origin(self):
-        @mcp_apigw(exclude_responses=["data.pipeline_tree"])
+        @compact_apigw_response(exclude_fields=["data.pipeline_tree"])
         def view(request):
             return {"result": True, "data": {"pipeline_tree": {}, "mcp": request.is_mcp_request}}
 
@@ -41,7 +41,7 @@ class CompactResponseTest(SimpleTestCase):
                 self.assertEqual("pipeline_tree" not in data, compact)
 
     def test_error_keeps_status_headers_and_body(self):
-        @mcp_apigw(exclude_responses=["data.pipeline_tree"])
+        @compact_apigw_response(exclude_fields=["data.pipeline_tree"])
         def view(request):
             response = JsonResponse({"result": False, "message": "denied", "data": None}, status=403)
             response["X-Request-Id"] = "test"

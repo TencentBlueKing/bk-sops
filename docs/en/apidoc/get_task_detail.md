@@ -348,4 +348,4 @@ MCP requests always use compact responses. Other requests use compact responses 
 
 The response omits `data.pipeline_tree` by default. Set `include_pipeline_tree=true` to get a trimmed tree without canvas layout details.
 
-Non-MCP requests can use `include_webhook_history=true` to retrieve `data.task_webhook_history`. MCP requests always omit this field.
+The response omits `data.task_webhook_history` by default. Set `include_webhook_history=true` to include it.

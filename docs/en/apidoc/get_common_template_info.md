@@ -248,4 +248,4 @@ MCP requests always use compact responses. Other requests use compact responses 
 
 The response omits `data.pipeline_tree` by default. Set `include_pipeline_tree=true` to get a trimmed tree without canvas layout details.
 
-Non-MCP requests can use `include_constants=true` to retrieve `data.template_constants`. MCP requests always omit this field.
+The response omits `data.template_constants` by default. Set `include_constants=true` to include it.

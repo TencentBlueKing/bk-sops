@@ -23,7 +23,7 @@ from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
 
-from .utils import TEST_USERNAME, APITest
+from .utils import COMPACT_REQUESTS, TEST_USERNAME, APITest
 
 MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS = (
     "gcloud.apigw.views.get_template_list.get_common_flow_allowed_actions_for_user_and_project"
@@ -103,7 +103,7 @@ class GetTemplateListAPITest(APITest):
 
                 self.assertTrue(data["result"], msg=data)
                 self.assertEqual(data["data"], assert_data)
-                for mcp, headers in [(True, {}), (False, {"HTTP_X_BK_SOPS_COMPACT": "true"})]:
+                for mcp, headers in COMPACT_REQUESTS:
                     with self.subTest(mcp=mcp), patch("gcloud.apigw.decorators.is_mcp_request", return_value=mcp):
                         response = self.client.get(
                             self.url().format(project_id=TEST_PROJECT_ID), HTTP_BK_USERNAME=TEST_USERNAME, **headers

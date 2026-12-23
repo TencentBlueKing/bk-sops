@@ -22,7 +22,7 @@ from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
 
-from .utils import APITest
+from .utils import COMPACT_REQUESTS, APITest
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -302,12 +302,14 @@ class GetTemplateInfoAPITest(APITest):
             self.assertIn("schema_version", data["data"]["pipeline_tree"])
             self.assertEqual(data["data"]["id"], tmpl.id)
             self.assertEqual(data["data"]["name"], tmpl.pipeline_template.name)
-            compact = self.client.get(
-                self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
-                {"format": "yaml"},
-                HTTP_X_BK_SOPS_COMPACT="true",
-            )
-            self.assertEqual(compact.json()["data"]["pipeline_tree"], data["data"]["pipeline_tree"])
+            for mcp, headers in COMPACT_REQUESTS:
+                with self.subTest(mcp=mcp), mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=mcp):
+                    compact = self.client.get(
+                        self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                        {"format": "yaml"},
+                        **headers,
+                    )
+                    self.assertEqual(compact.json()["data"]["pipeline_tree"], data["data"]["pipeline_tree"])
 
     @mock.patch(
         PROJECT_GET,
