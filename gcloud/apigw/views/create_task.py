@@ -21,7 +21,7 @@ from pipeline.exceptions import PipelineException
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.schemas import APIGW_CREATE_TASK_PARAMS
-from gcloud.apigw.validators import CreateTaskValidator
+from gcloud.apigw.validators.create_task import CreateTaskValidator, task_template_source
 from gcloud.apigw.views.task_node_selector import (
     TaskNodeSelectionValidationError,
     normalize_template_scheme_params,
@@ -30,7 +30,7 @@ from gcloud.apigw.views.task_node_selector import (
 from gcloud.apigw.views.utils import logger
 from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT, TaskCreateMethod
+from gcloud.constants import PROJECT, TaskCreateMethod
 from gcloud.contrib.audit.mappings import get_task_create_action
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit, get_audit_event_kwargs
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -65,7 +65,7 @@ from pipeline_web.parser.validator import validate_web_pipeline_tree
 def create_task(request, template_id, project_id):
     params = json.loads(request.body)
     project = request.project
-    template_source = params.get("template_source", PROJECT)
+    template_source = task_template_source(params)
 
     logger.info(
         "[API] create_task info, template_id: {template_id}, project_id: {project_id}, params: {params}".format(
@@ -85,8 +85,7 @@ def create_task(request, template_id, project_id):
     callback_version = params.get("callback_version", None)
 
     # 兼容老版本的接口调用
-    if template_source in NON_COMMON_TEMPLATE_TYPES:
-        template_source = PROJECT
+    if template_source == PROJECT:
         try:
             tmpl = TaskTemplate.objects.select_related("pipeline_template").get(
                 id=template_id, project_id=project.id, is_deleted=False

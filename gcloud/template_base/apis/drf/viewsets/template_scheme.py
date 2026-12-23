@@ -58,6 +58,12 @@ class DefaultTemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
 
     def _save_for_template(self, serializer):
         template = self.request.scheme_template
+        scheme_ids = serializer.validated_data.get("default_scheme_ids")
+        if scheme_ids:
+            ids = set(scheme_ids.split(","))
+            owned = TemplateScheme.objects.filter(template_id=template.pipeline_template.id, pk__in=ids)
+            if owned.count() != len(ids):
+                raise ValidationError({"scheme_ids": _("执行方案不存在或不属于当前流程")})
         serializer.save(project_id=getattr(template, "project_id", -1), template_id=template.pk)
 
     def perform_create(self, serializer):

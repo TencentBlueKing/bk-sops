@@ -12,7 +12,7 @@ The common template must be visible to the current tenant and available to the t
 |---------------|------------|--------|------------------|
 |   bk_biz_id    |   string     |   YES   |  the business ID |
 |   template_id  |   string     |   YES   |  the flow template ID |
-|   template_source | string   | NO    | source of flow，default value is business. business: from business, common: from common flow |
+|   template_source | string   | NO    | Defaults to business. Both business and project select a project template. Use common for a common template. Other values are rejected. |
 |   name         |   string     |   YES   |  task name |
 |   flow_type    |   string     |   NO    |  flow type，common: common flow，common_func：functional flow. Default is common |
 |   constants    |   dict       |   NO    |  global variables，details are described below |

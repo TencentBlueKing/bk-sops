@@ -21,7 +21,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.core.data import library
 from pipeline.parser.utils import replace_all_id
 
-from gcloud.constants import TENANT_MODE_GLOBAL
+from gcloud.constants import COMMON, PROJECT
 from gcloud.core.models import Project
 from pipeline_web.drawing_new.drawing import draw_pipeline
 
@@ -332,12 +332,13 @@ class YamlSchemaConverter(BaseSchemaConverter):
                     # Raise explicitly if the template_id is missing from the cache (e.g. filtered out
                     # by project_id), rather than silently returning empty constants which would cause
                     # the subprocess inputs to be lost and only fail at runtime.
-                    if template_id not in external_constants_cache:
+                    reference = self._external_reference(node)
+                    if reference not in external_constants_cache:
                         raise ValueError(
                             "SubProcess references template_id '{}' which was not found or does not belong "
                             "to the current project. Please verify the template_id is correct.".format(template_id)
                         )
-                    constants = external_constants_cache[template_id]
+                    constants = external_constants_cache[reference]
                 constants = copy.deepcopy(constants)
                 for key, constant in constants.items():
                     if key in hooked_inputs:
@@ -538,87 +539,47 @@ class YamlSchemaConverter(BaseSchemaConverter):
         return orders
 
     @staticmethod
+    def _external_reference(node):
+        # 与 validate_subprocess_scope 和 replace_template_id 保持一致，未指定来源时引用项目流程。
+        source = COMMON if node.get("template_source") == COMMON else PROJECT
+        return source, str(node["template_id"])
+
+    @classmethod
     def _prefetch_external_subprocess_constants(
-        data: dict, template_order: list, template_model_cls=None, project_id=None
+        cls, data: dict, template_order: list, template_model_cls=None, project_id=None
     ):
-        """Batch-fetch constants for all external subprocess templates referenced in the YAML.
-
-        Collects all SubProcess template_ids that are NOT defined within the YAML, then queries
-        the database in bulk to build a cache dict, avoiding N+1 queries.
-
-        :param data: parsed YAML template dict
-        :param template_order: topological order of templates defined in the YAML
-        :param template_model_cls: template model class (e.g. TaskTemplate)
-        :param project_id: project ID used to restrict lookup to the same project (security check)
-        :return: dict mapping external template_id -> constants dict
-        """
-        # Collect all external template_ids (referenced but not defined in YAML).
-        # Note: template_id in YAML may be int/str, cast to string for consistent lookup.
-        yaml_template_ids = {str(template_id) for template_id in data.keys()}
-        external_ids = set()
-        for template_id in template_order:
-            for node in data[template_id]["spec"]["nodes"]:
-                if node["type"] == "SubProcess" and str(node["template_id"]) not in yaml_template_ids:
-                    external_ids.add(str(node["template_id"]))
-
-        if not external_ids:
+        """按来源批量加载 YAML 外部子流程的输入参数，项目流程和公共流程可能同 ID。"""
+        yaml_ids = {str(pk) for pk in data}
+        references = {
+            cls._external_reference(node)
+            for pk in template_order
+            for node in data[pk]["spec"]["nodes"]
+            if node["type"] == "SubProcess" and str(node["template_id"]) not in yaml_ids
+        }
+        if not references:
             return {}
-
         if template_model_cls is None:
-            raise ValueError(
-                "SubProcess nodes reference external template_ids {}, "
-                "but template_model_cls is not provided to fetch their constants.".format(list(external_ids))
-            )
+            raise ValueError("SubProcess nodes reference external template_ids but template_model_cls is not provided")
 
         cache = {}
-        # Build queryset with optional project_id security filter
-        qs = template_model_cls.objects.filter(pk__in=external_ids)
-        if project_id is not None:
-            qs = qs.filter(project_id=project_id)
-        for template_obj in qs:
-            tree = template_obj.pipeline_tree
-            cache[str(template_obj.pk)] = {
-                key: value
-                for key, value in tree.get("constants", {}).items()
-                if value.get("source_type") != "component_outputs"
-            }
-
-        # Check for any template_ids not found in the primary model.
-        # Fall back to CommonTemplate (supports both global and single-tenant modes)
-        missing_ids = external_ids - set(cache.keys())
-        if missing_ids:
-            CommonTemplate = apps.get_model("template", "CommonTemplate")
-
-            # 获取租户ID（从project获取）
-            tenant_id = None
-            if project_id is not None:
-                try:
-                    project = Project.objects.get(id=project_id)
-                    tenant_id = project.tenant_id
-                except Project.DoesNotExist:
-                    pass
-
-            # 支持全租户和单租户公共流程
-            if tenant_id:
-                qs = CommonTemplate.objects.visible_to(tenant_id).filter(pk__in=missing_ids)
+        for source in (PROJECT, COMMON):
+            ids = {pk for kind, pk in references if kind == source}
+            if not ids:
+                continue
+            if source == COMMON:
+                project = Project.objects.get(pk=project_id)
+                common = apps.get_model("template", "CommonTemplate")
+                templates = common.objects.visible_to(project.tenant_id).filter(pk__in=ids)
             else:
-                # 无租户上下文，只查询全租户流程
-                qs = CommonTemplate.objects.filter(tenant_mode=TENANT_MODE_GLOBAL, pk__in=missing_ids, is_deleted=False)
-
-            for template_obj in qs:
-                tree = template_obj.pipeline_tree
-                cache[str(template_obj.pk)] = {
+                templates = template_model_cls.objects.filter(pk__in=ids, is_deleted=False)
+                if project_id is not None:
+                    templates = templates.filter(project_id=project_id)
+            for template in templates:
+                cache[source, str(template.pk)] = {
                     key: value
-                    for key, value in tree.get("constants", {}).items()
+                    for key, value in template.pipeline_tree.get("constants", {}).items()
                     if value.get("source_type") != "component_outputs"
                 }
-            still_missing = missing_ids - set(cache.keys())
-            if still_missing:
-                raise ValueError(
-                    "SubProcess references template_id(s) {} which do not exist "
-                    "in the database. Please create the subprocess templates first.".format(list(still_missing))
-                )
-
         return cache
 
     @staticmethod

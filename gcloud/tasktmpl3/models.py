@@ -446,14 +446,11 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
 
         template = template_data["template"]
 
-        relate_project_ids = self.filter(id__in=list(template.keys()), is_deleted=False).values_list(
-            "project_id", flat=True
-        )
-        is_multiple_relate = len(set(relate_project_ids)) > 1
-        is_across_override = relate_project_ids and relate_project_ids[0] != int(project_id)
+        # 覆盖导入会恢复已删除的记录，只有原项目可以复用这些 ID。
+        is_across_override = self.filter(pk__in=list(template)).exclude(project_id=project_id).exists()
         has_common_template = not all([tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())])
 
-        can_override = not (is_multiple_relate or is_across_override or has_common_template)
+        can_override = not (is_across_override or has_common_template)
 
         # 以文件中设定的禁止覆盖设定为最高优先级
         if template_data.get("override_forbidden", False):

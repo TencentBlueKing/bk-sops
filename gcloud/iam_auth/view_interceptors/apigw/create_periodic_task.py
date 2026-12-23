@@ -13,7 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-from gcloud.apigw.validators.create_periodic_task import periodic_template_source
+from gcloud.apigw.validators.create_task import task_template_source
 from gcloud.constants import PROJECT
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService
 from gcloud.iam_auth.intercept import ViewInterceptor
@@ -24,7 +24,7 @@ class CreatePeriodicTaskInterceptor(ViewInterceptor):
     def process(self, request, *args, **kwargs):
         tenant_id = request.user.tenant_id
         params = json.loads(request.body)
-        template_source = periodic_template_source(params)
+        template_source = task_template_source(params)
         template_id = kwargs["template_id"]
 
         if template_source == PROJECT:

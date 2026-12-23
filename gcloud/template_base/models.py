@@ -107,7 +107,13 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             for child in common_children:
                 if not common_template_model.objects.check_template_project_scope(str(project.pk), child)["result"]:
                     raise FlowExportError(_("公共子流程不在当前项目使用范围内"))
-            subprocess_temp_list.extend(common_children.values())
+            # DAT 按数字 ID 关联业务记录，子流程引用另用流程定义 ID。冲突时仅给公共子流程
+            # 分配包内负数 ID，保留项目流程原 ID 及轻应用、计划任务的关联。
+            project_ids = set(template) | {row["id"] for row in subprocess_temp_list}
+            for row in common_children.values():
+                if key == "id" and row["id"] in project_ids:
+                    row["id"] = -row["id"]
+                subprocess_temp_list.append(row)
             if {row["pipeline_template_id"] for row in subprocess_temp_list} != additional_template_id:
                 raise FlowExportError(_("流程包含不存在或当前项目不可用的子流程"))
 
