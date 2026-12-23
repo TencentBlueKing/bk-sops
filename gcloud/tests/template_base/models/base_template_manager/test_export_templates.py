@@ -13,9 +13,9 @@ specific language governing permissions and limitations under the License.
 
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
-from gcloud.common_template.models import CommonTemplateManager
+from gcloud.common_template.models import CommonTemplate
 from gcloud.exceptions import FlowExportError
 from gcloud.template_base.models import BaseTemplateManager
 
@@ -32,20 +32,20 @@ class ExportTemplatesTestCase(SimpleTestCase):
             manager.export_templates([1])
 
 
-class CommonTemplateExportTemplatesTestCase(SimpleTestCase):
+class CommonTemplateExportTemplatesTestCase(TestCase):
     def test_full_export_excludes_deleted_templates(self):
-        manager = CommonTemplateManager()
-        active_queryset = MagicMock()
-        active_queryset.values_list.return_value = [1, 2]
-        unrestricted_queryset = MagicMock()
-        unrestricted_queryset.values.return_value = [
-            {"id": 1, "extra_info": {"project_scope": ["*"]}},
-            {"id": 2, "extra_info": {"project_scope": ["*"]}},
-        ]
-        manager.filter = MagicMock(side_effect=[active_queryset, unrestricted_queryset])
-
-        with patch.object(BaseTemplateManager, "export_templates", return_value={}) as export_templates:
-            manager.export_templates([], is_full=True)
-
-        manager.filter.assert_any_call(is_deleted=False)
-        export_templates.assert_called_once_with([1, 2], is_full=True)
+        CommonTemplate.objects.bulk_create(
+            [
+                CommonTemplate(tenant_id="a"),
+                CommonTemplate(tenant_id="a", is_deleted=True),
+                CommonTemplate(tenant_id="b"),
+                CommonTemplate(tenant_id="system", tenant_mode="global"),
+                CommonTemplate(tenant_id="system", tenant_mode="global", is_deleted=True),
+            ]
+        )
+        with patch.object(
+            BaseTemplateManager, "export_templates", return_value={"pipeline_template_data": {"template": {}}}
+        ) as export:
+            CommonTemplate.objects.export_templates([], is_full=True, tenant_id="a")
+        active = CommonTemplate.objects.filter(is_deleted=False, tenant_id__in=["a", "system"])
+        self.assertCountEqual(export.call_args.args[0], active.values_list("pk", flat=True))
