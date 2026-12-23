@@ -438,7 +438,7 @@ paths:
   /get_common_template_list/:
     get:
       operationId: get_common_template_list
-      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
+      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
       - template
       responses:
@@ -516,7 +516,7 @@ paths:
   /get_periodic_task_info/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_periodic_task_info
-      description: 查询某个周期任务的详情
+      description: 查询某个周期任务的详情。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
         - periodic_task
@@ -570,7 +570,7 @@ paths:
   /get_periodic_task_list/{bk_biz_id}/:
     get:
       operationId: get_periodic_task_list
-      description: 查询某个业务下所有的周期任务
+      description: 查询某个业务下所有的周期任务。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
         - periodic_task
@@ -1548,7 +1548,7 @@ paths:
   /get_template_list/{bk_biz_id}/:
     get:
       operationId: get_template_list
-      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
+      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
       - template
       responses:
@@ -2698,7 +2698,7 @@ paths:
   /system/get_common_template_list/:
     get:
       operationId: system_get_common_template_list
-      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
+      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
         - 通用接口
       responses:
@@ -2722,7 +2722,7 @@ paths:
   /system/get_periodic_task_info/{task_id}/{bk_biz_id}/:
     get:
       operationId: system_get_periodic_task_info
-      description: 查询某个周期任务的详情
+      description: 查询某个周期任务的详情。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
       responses:
@@ -2746,7 +2746,7 @@ paths:
   /system/get_periodic_task_list/{bk_biz_id}/:
     get:
       operationId: system_get_periodic_task_list
-      description: 查询某个业务下所有的周期任务
+      description: 查询某个业务下所有的周期任务。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
       responses:
@@ -2962,7 +2962,7 @@ paths:
   /system/get_template_list/{bk_biz_id}/:
     get:
       operationId: system_get_template_list
-      description: 查询业务下的模板列表。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
+      description: 查询业务下的模板列表。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
         - 通用接口
       responses:

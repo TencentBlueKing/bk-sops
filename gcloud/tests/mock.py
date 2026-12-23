@@ -117,6 +117,7 @@ class MockCommonTemplate(MockBaseTemplate):
         self.extra_info = kwargs.get("extra_info", {"project_scope": ["*"]})
         self.bind_business = MagicMock()
         self.owner_for = MagicMock(return_value="creator")
+        self.owned_by_tenant = MagicMock(return_value=True)
 
 
 class MockTaskFlowInstance(object):
@@ -189,6 +190,7 @@ class MockPeriodicTask(object):
         self.template_version = kwargs.get("template_version", 1)
         self.template = kwargs.get("template", MockPipelineTemplate())
         self.template.version = kwargs.get("version", 1)
+        self.is_latest = self.template_version == self.template.version if self.template_version else None
 
 
 class MockPipelinePeriodicTaskHistory(object):

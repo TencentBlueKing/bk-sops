@@ -15,6 +15,7 @@ import logging
 
 import ujson as json
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import models, transaction
 from django.utils.translation import gettext_lazy as _
 from pipeline.contrib.periodic_task.models import BAMBOO_ENGINE_TRIGGER_TASK
@@ -264,17 +265,22 @@ class PeriodicTask(models.Model):
             return CommonTemplate.objects.tenant_get(self.project.tenant_id, pk=self.template_id, is_deleted=False)
 
     @property
-    def template_expired(self):
-        """周期任务关联的流程模板是否已过时（当前版本与创建时版本不一致）"""
+    def is_latest(self):
+        """流程已删除、当前租户不可见或版本未知时，无法判断是否最新。"""
         if not self.template_version:
             return None
         try:
             template = self.template
-        except (TaskTemplate.DoesNotExist, CommonTemplate.DoesNotExist):
+            if template is None or template.pipeline_template_id is None:
+                return None
+            return self.template_version == template.version
+        except ObjectDoesNotExist:
             return None
-        if template is None:
-            return None
-        return self.template_version != template.version
+
+    @property
+    def template_expired(self):
+        latest = self.is_latest
+        return None if latest is None else not latest
 
     def set_enabled(self, enabled):
         self.task.set_enabled(enabled)

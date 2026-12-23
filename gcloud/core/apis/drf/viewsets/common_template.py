@@ -47,7 +47,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.models import Action
-from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
+from gcloud.iam_auth.utils import filter_common_flow_actions, get_common_flow_allowed_actions_for_user_and_project
 from gcloud.taskflow3.models import TaskConfig
 from gcloud.template_base.domains.template_manager import TemplateManager
 
@@ -145,6 +145,16 @@ class CommonTemplateViewSet(GcloudModelViewSet):
                 IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION,
             ],
         )
+
+    def iam_get_instances_auth_actions(self, request, instances):
+        actions = super().iam_get_instances_auth_actions(request, instances)
+        if not actions:
+            return actions
+        return {obj.id: filter_common_flow_actions(obj, request.user.tenant_id, actions[obj.id]) for obj in instances}
+
+    def iam_get_instance_auth_actions(self, request, instance):
+        actions = super().iam_get_instance_auth_actions(request, instance)
+        return filter_common_flow_actions(instance, request.user.tenant_id, actions)
 
     def get_serializer_class(self):
         if self.action in ["list", "list_with_top_collection", "list_for_periodic_task"]:

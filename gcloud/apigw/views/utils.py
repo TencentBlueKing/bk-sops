@@ -46,7 +46,7 @@ def info_data_from_period_task(task, detail=True, tz=None, include_edit_info=Non
             {
                 "editor": task.editor,
                 "edit_time": format_datetime(task.edit_time, tz),
-                "is_latest": task.template_version == task.template.version if task.template_version else None,
+                "is_latest": task.is_latest,
             }
         )
 

@@ -58,6 +58,17 @@ def get_flow_allowed_actions_for_user(username, actions, flow_id_list, tenant_id
     )
 
 
+def filter_common_flow_actions(template, tenant_id, actions):
+    """共享仅扩展可读范围，IAM 授予的编辑、删除操作仍受流程归属限制。"""
+    if not actions or template.owned_by_tenant(tenant_id):
+        return actions
+    return [
+        action
+        for action in actions
+        if action not in (IAMMeta.COMMON_FLOW_EDIT_ACTION, IAMMeta.COMMON_FLOW_DELETE_ACTION)
+    ]
+
+
 def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list, tenant_id, project_id=None):
     resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list, tenant_id)
 

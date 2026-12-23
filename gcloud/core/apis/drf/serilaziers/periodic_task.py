@@ -14,7 +14,6 @@ import logging
 
 import ujson as json
 from croniter import croniter
-from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django_celery_beat.models import CrontabSchedule as DjangoCeleryBeatCrontabSchedule
@@ -73,22 +72,12 @@ class PeriodicTaskReadOnlySerializer(serializers.ModelSerializer):
     last_run_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
     create_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
     edit_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z", read_only=True)
-    is_latest = serializers.SerializerMethodField(help_text="版本是否最新", read_only=True)
+    is_latest = serializers.BooleanField(allow_null=True, help_text="版本是否最新", read_only=True)
     timezone = serializers.CharField(help_text="时区", read_only=True)
     template_scheme_ids = serializers.SerializerMethodField(
         help_text="任务创建时执行方案列表，任务创建以pipeline_tree为准，仅供参考", read_only=True
     )
     template_expired = serializers.BooleanField(allow_null=True, read_only=True, help_text="周期任务的流程是否已过时")
-
-    def get_is_latest(self, obj):
-        if not obj.template_version:
-            return None
-        try:
-            return obj.template_version == obj.template.version
-        except ObjectDoesNotExist:
-            # 关联流程模板已被删除或当前租户不可见（如 global 流程被切回 single），
-            # 降级返回 None，避免整个列表接口报错
-            return None
 
     def get_template_scheme_ids(self, obj):
         try:

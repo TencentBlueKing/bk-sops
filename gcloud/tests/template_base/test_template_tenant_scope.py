@@ -22,6 +22,7 @@ from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from iam.api.client import Client
 from pipeline.exceptions import PipelineException
 from pipeline.models import PipelineTemplate, TemplateRelationship, TemplateScheme
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -29,6 +30,10 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from gcloud import err_code
 from gcloud.apigw.validators.create_periodic_task import CreatePriodicTaskValidator, periodic_template_source
 from gcloud.apigw.views.create_periodic_task import create_periodic_task
+from gcloud.apigw.views.get_common_template_list import get_common_template_list
+from gcloud.apigw.views.get_periodic_task_info import get_periodic_task_info
+from gcloud.apigw.views.get_periodic_task_list import get_periodic_task_list
+from gcloud.apigw.views.get_template_list import get_template_list
 from gcloud.apigw.views.modify_template_notify import TemplateNotifyUpdateSerializer, modify_template_notify
 from gcloud.apigw.views.utils import format_template_data, format_template_list_data
 from gcloud.clocked_task.models import ClockedTask
@@ -41,11 +46,13 @@ from gcloud.core.apis.drf.serilaziers.common_template import (
     CreateCommonTemplateSerializer,
 )
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
+from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
 from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskPermission
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
 from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
+from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
 from gcloud.iam_auth.exceptions import IAMPermissionDenied, MultiAuthFailedException
 from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
@@ -694,6 +701,107 @@ class CommonSharingTest(TestCase):
             template_version=template.version,
             pipeline_tree=tree,
         )
+
+    @patch("gcloud.apigw.views.get_periodic_task_list.get_periodic_task_allowed_actions_for_user", return_value={})
+    def test_periodic_edit_info_keeps_tasks_with_missing_or_invisible_templates(self, _actions):
+        request = _make_request({}, username="bob", tenant_id=self.project.tenant_id)
+        request.project = self.project
+        request.tz = None
+        request.GET = {"include_edit_info": "true"}
+        current = self.make_schedule(self.shared)
+        outdated = self.make_schedule(self.shared)
+        unknown = self.make_schedule(self.shared)
+        PeriodicTask.objects.filter(pk=unknown.pk).update(template_version=None)
+        deleted = self.make_schedule(self.local)
+        hidden = self.make_schedule(self.legacy)
+        PeriodicTask.objects.filter(pk=outdated.pk).update(template_version="older")
+        self.local.delete()
+        CommonTemplate.objects.filter(pk=self.legacy.pk).update(tenant_mode="single", tenant_id="system")
+
+        result = unwrap(get_periodic_task_list)(request, self.project.pk)
+        self.assertTrue(result["result"])
+        self.assertEqual(
+            {row["id"]: row["is_latest"] for row in result["data"]},
+            {current.pk: True, outdated.pk: False, unknown.pk: None, deleted.pk: None, hidden.pk: None},
+        )
+        for task in (deleted, hidden):
+            detail = unwrap(get_periodic_task_info)(request, task.pk, self.project.pk)
+            self.assertTrue(detail["result"])
+            self.assertIsNone(detail["data"]["is_latest"])
+            self.assertIsNone(task.template_expired)
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        self.assertIsNone(unwrap(get_periodic_task_info)(request, current.pk, self.project.pk)["data"]["is_latest"])
+        request.GET = {}
+        self.assertNotIn("is_latest", unwrap(get_periodic_task_info)(request, deleted.pk, self.project.pk)["data"])
+
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    @patch.object(Client, "v2_policy_query_by_actions")
+    def test_gateway_common_flow_actions_match_writable_scope(self, query, client):
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            self.local.tenant_id = self.project.tenant_id = "default"
+            self.local.save()
+            self.project.save()
+        request = _make_request({}, username="bob", tenant_id=self.project.tenant_id)
+        request.project = self.project
+        request.tz = None
+        request.GET = {"template_source": "common"}
+        query.return_value = (
+            True,
+            "",
+            [
+                {"action": {"id": action}, "condition": {"op": "any", "field": "", "value": ""}}
+                for action in COMMON_FLOW_ACTIONS
+            ],
+        )
+        client.return_value.direct_auth_by_resources.return_value = {
+            str(t.pk): True for t in (self.local, self.shared, self.legacy)
+        }
+        client.return_value.direct_auth_by_actions.return_value = {
+            "project_view": True,
+            "project_common_create_task": True,
+            IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION: True,
+        }
+        client.return_value.list_authorized_resources.return_value = []
+        writes = {"common_flow_edit", "common_flow_delete"}
+        for endpoint, args in ((get_common_template_list, ()), (get_template_list, (self.project.pk,))):
+            with self.subTest(endpoint=endpoint.__name__):
+                result = unwrap(endpoint)(request, *args)
+                actions = {row["id"]: set(row["auth_actions"]) for row in result["data"]}
+                self.assertEqual(set(actions), {self.local.pk, self.shared.pk, self.legacy.pk})
+                self.assertTrue(writes <= actions[self.local.pk])
+                self.assertTrue(
+                    {"common_flow_view", "common_flow_create_task", "common_flow_create_periodic_task"}
+                    <= actions[self.local.pk]
+                )
+                if endpoint is get_common_template_list and settings.IAM_VERSION == "v3":
+                    self.assertIn("common_flow_create", actions[self.shared.pk])
+                for template in (self.shared, self.legacy):
+                    self.assertEqual(actions[template.pk], actions[self.local.pk] - writes)
+
+    @patch("gcloud.core.apis.drf.viewsets.common_template.get_iam_client")
+    def test_web_common_flow_actions_intersect_iam_and_tenant_ownership(self, iam):
+        view = CommonFlowViewSet()
+        decisions = {
+            "common_flow_view": True,
+            "common_flow_create_task": True,
+            "common_flow_edit": True,
+            "common_flow_delete": False,
+        }
+        iam.return_value.resource_multi_actions_allowed.return_value = decisions
+        iam.return_value.batch_resource_multi_actions_allowed.return_value = {
+            str(t.pk): decisions for t in (self.local, self.shared, self.legacy)
+        }
+        for tenant, own in (("tenant-a", self.local), ("system", self.shared)):
+            request = _make_request({}, username="bob", tenant_id=tenant)
+            templates = [own, self.legacy] if tenant == "system" else [own, self.shared, self.legacy]
+            data = view.injection_auth_actions(request, [{"id": t.pk} for t in templates], templates)
+            for template, row in zip(templates, data):
+                expected = ["common_flow_view", "common_flow_create_task"]
+                if tenant == "system" or template == self.local:
+                    expected.append("common_flow_edit")
+                self.assertCountEqual(row["auth_actions"], expected)
+                detail = view.injection_auth_actions(request, {"id": template.pk}, template)
+                self.assertCountEqual(detail["auth_actions"], expected)
 
     def test_periodic_changes_use_saved_business_fields(self):
         hidden = {"source_tag": "job.bk_biz_id", "show_type": "hide", "value": 101, "source_type": "custom"}
