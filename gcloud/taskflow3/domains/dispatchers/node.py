@@ -353,7 +353,11 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         node_id_constants_map = {}
         try:
             # 尝试搜索并替换变量重命名的值
-            constants = pipeline_instance.execution_data.get("constants", {})
+            pipeline = pipeline_instance.execution_data
+            if subprocess_stack:
+                for subprocess_id in subprocess_stack or []:
+                    pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+            constants = pipeline.get("constants", {})
 
             for key, value in constants.items():
                 # 只对输出进行重命名，如果变量来源非输出，则跳过
