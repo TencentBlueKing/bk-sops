@@ -1,5 +1,4 @@
 import base64
-import importlib
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -49,7 +48,6 @@ def eq(field, value):
 
 @override_settings(
     IAM_VERSION="v3",
-    IAM_VERSION_EXPLICIT=True,
     ENABLE_MULTI_TENANT_MODE=False,
     IAM_V3_GATEWAY="https://example.test/bk-iam/prod",
     BK_IAM_SKIP=True,
@@ -559,24 +557,15 @@ class IAMSwitchTest(TestCase):
             ImproperlyConfigured
         ):
             validate_settings()
-        for name in (
-            "0016_bk_sops_iam_v4_model",
-            "0017_retry_bk_sops_iam_v4_model",
-            "0018_sync_bk_sops_iam_v4_roles",
-            "0019_sync_bk_sops_iam_v4_role_metadata",
-        ):
-            module = importlib.import_module("bksops_iam_migrations.migrations." + name)
-            with override_settings(BK_IAM_SKIP=False), patch("gcloud.iam_auth.model_registration._api_request") as api:
-                module.forward_func(None, None)
-                api.assert_not_called()
         with self.assertRaises(CommandError):
             call_command("register_iam_v4_model", tenant_id="system")
 
     @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
-    def test_explicit_v4_preserves_imported_model_and_handles_missing_system(self, api):
+    def test_v4_preserves_imported_model_and_handles_missing_system(self, api):
         model, roles = load_models()
-        api.side_effect = [model["system"]] + [
+        imported = dict(model["system"], managers=["old_manager"], clients=[*model["system"]["clients"], "other"])
+        api.side_effect = [imported] + [
             {"count": len(items), "results": items} for items in (model["resource_types"], model["actions"], roles)
         ]
         call_command("ensure_iam_v4_model")

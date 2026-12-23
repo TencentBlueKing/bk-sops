@@ -241,9 +241,9 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
 
 
 @override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test")
-@override_settings(IAM_VERSION="v4", IAM_VERSION_EXPLICIT=False)
+@override_settings(IAM_VERSION="v4")
 class MigrationAndRegistrationCommandTest(SimpleTestCase):
-    def test_legacy_v3_migrations_are_noops_without_sdk_imports(self):
+    def test_migrations_do_not_write_to_iam(self):
         migration_names = [
             "0001_initial",
             "0002_bk_sops_202007091136",
@@ -260,59 +260,16 @@ class MigrationAndRegistrationCommandTest(SimpleTestCase):
             "0013_bk_sops_202203010917",
             "0014_bk_sops_202209211105",
             "0015_bk_sops_202212122120",
+            "0016_bk_sops_iam_v4_model",
+            "0017_retry_bk_sops_iam_v4_model",
+            "0018_sync_bk_sops_iam_v4_roles",
+            "0019_sync_bk_sops_iam_v4_role_metadata",
         ]
         for migration_name in migration_names:
             with self.subTest(migration=migration_name):
                 migration = importlib.import_module("bksops_iam_migrations.migrations.{}".format(migration_name))
                 self.assertFalse(hasattr(migration, "IAMMigrator"))
                 self.assertIs(migration.Migration.operations[0].code, migrations.RunPython.noop)
-
-    def test_migration_0016_uses_gateway_registrar_instead_of_iam_sdk(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-        self.assertFalse(hasattr(migration, "IAMMigrator"))
-
-    def test_migration_honors_existing_iam_skip_switch(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(BK_IAM_SKIP=True), mock.patch.object(migration, "register_base_model") as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_not_called()
-
-    def test_migration_does_not_treat_false_string_as_skip(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP="False"), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_corrective_migration_retries_registration_after_0016(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0017_retry_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_migration_0018_synchronizes_roles_without_rewriting_base_model(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0018_sync_bk_sops_iam_v4_roles")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_roles"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_migration_0019_synchronizes_corrected_role_metadata(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0019_sync_bk_sops_iam_v4_role_metadata")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_roles"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
 
     @mock.patch.object(model_command, "register_base_model")
     def test_model_dry_run_validates_without_writing_iam(self, registrar):
