@@ -38,7 +38,7 @@ from gcloud.apigw.views.get_common_template_list import get_common_template_list
 from gcloud.apigw.views.get_periodic_task_info import get_periodic_task_info
 from gcloud.apigw.views.get_periodic_task_list import get_periodic_task_list
 from gcloud.apigw.views.get_template_list import get_template_list
-from gcloud.apigw.views.modify_template_notify import modify_template_notify
+from gcloud.apigw.views.modify_template_notify import TemplateNotifyUpdateSerializer, modify_template_notify
 from gcloud.apigw.views.task_node_selector import TaskNodeSelectionValidationError
 from gcloud.apigw.views.utils import format_template_data, format_template_list_data
 from gcloud.clocked_task.models import ClockedTask
@@ -359,6 +359,21 @@ class CommonSharingTest(TestCase):
         with self.assertRaises(CommonTemplate.DoesNotExist):
             manager.usable_by(self.project, self.local.pk)
 
+    def test_global_parent_rejects_private_children(self):
+        serializer = CreateCommonTemplateSerializer(context={"request": _make_request({}, tenant_id="system")})
+
+        def validate(child):
+            tree = _dummy_pipeline_tree()
+            tree["activities"]["a"] = {"type": "SubProcess", "template_source": "common", "template_id": child.pk}
+            return serializer.validate(
+                {"tenant_mode": "global", "extra_info": {"project_scope": ["*"]}, "pipeline_tree": json.dumps(tree)}
+            )
+
+        for child in (self.local, self.private):
+            with self.assertRaises(ValidationError):
+                validate(child)
+        self.assertEqual(validate(self.shared)["tenant_id"], "system")
+
     def test_legacy_import_checks_global_parent(self):
         def check(child, proxy="", receivers=None):
             data = {
@@ -383,6 +398,22 @@ class CommonSharingTest(TestCase):
         self.assertTrue(check(self.legacy))
         self.assertFalse(check(self.legacy, "alice"))
         self.assertFalse(check(self.legacy, receivers={"extra_info": {"bkchat": {"fail": "group"}}}))
+
+    def test_yaml_import_rejects_private_child_of_global_parent(self):
+        tree = _dummy_pipeline_tree()
+        tree["activities"]["child"] = {"type": "SubProcess", "template_id": self.private.pk}
+        item = {
+            "name": "parent",
+            "description": "",
+            "pipeline_tree": tree,
+            "id": "tpl",
+            "template_kwargs": {"tenant_mode": "global"},
+            "override_template_id": None,
+            "refer_template_config": None,
+        }
+        result = TemplateImporter(CommonTemplate).import_template("alice", [item], None, None, tenant_id="system")
+        self.assertFalse(result["data"][0]["result"])
+        self.assertIn("全租户", result["data"][0]["message"])
 
     def test_same_name_is_not_a_shared_owner(self):
         for template in (self.legacy, self.shared):
@@ -1228,6 +1259,22 @@ class CommonSharingTest(TestCase):
         self.assertEqual(fields["biz_cc_id"]["value"], 101)
         self.assertEqual(fields["bk_biz_id"]["value"], 22)
         self.assertEqual(tree["constants"]["ref"]["value"], 101)
+
+    def test_fixed_chat_group_is_rejected_on_shared_templates_only(self):
+        request = _make_request({}, tenant_id="system")
+        request.project = self.project
+        serializer = CreateCommonTemplateSerializer(context={"request": request})
+        attrs = {"extra_info": {"project_scope": ["*"]}, "pipeline_tree": json.dumps(_dummy_pipeline_tree())}
+        gateway = TemplateNotifyUpdateSerializer(self.shared, context={"request": request})
+        for event in ("success", "fail", "pending_processing"):
+            receivers = json.dumps({"extra_info": {"bkchat": {"success": "", "fail": "", event: "group"}}})
+            with self.assertRaisesRegex(ValidationError, "BKChat"):
+                serializer.validate(dict(attrs, tenant_mode="global", notify_receivers=receivers))
+            with self.assertRaisesRegex(ValidationError, "BKChat"):
+                gateway.validate_notify_receivers(receivers)
+            self.assertEqual(serializer.validate(dict(attrs, notify_receivers=receivers))["tenant_mode"], "single")
+        empty = json.dumps({"extra_info": {"bkchat": {"success": "", "fail": ""}}})
+        self.assertEqual(gateway.validate_notify_receivers(empty), empty)
 
     def test_legacy_fixed_group_not_inherited_by_another_tenant(self):
         receivers = {"receiver_group": ["Maintainers"], "extra_info": {"bkchat": {"success": "group"}}}

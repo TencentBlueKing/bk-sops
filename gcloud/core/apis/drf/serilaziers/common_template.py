@@ -19,6 +19,7 @@ from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import (
     COMMON,
     DATETIME_FORMAT,
+    SYSTEM_TENANT_ID,
     TASK_CATEGORY,
     TENANT_MODE_CHOICES,
     TENANT_MODE_GLOBAL,
@@ -206,10 +207,14 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         user = getattr(self.context.get("request"), "user", None)
         tenant_mode = attrs.get("tenant_mode")
         if self.instance is None:
+            # 创建：缺省 single；global 仅 system 租户可设，归属 system
             tenant_mode = tenant_mode or TENANT_MODE_SINGLE
             if tenant_mode == TENANT_MODE_GLOBAL:
-                raise serializers.ValidationError(_("暂不支持创建全租户公共流程"))
-            attrs["tenant_id"] = user.tenant_id
+                if user.tenant_id != SYSTEM_TENANT_ID:
+                    raise serializers.ValidationError(_("仅 system 租户可将公共流程设置为全租户共享模式"))
+                attrs["tenant_id"] = SYSTEM_TENANT_ID
+            else:
+                attrs["tenant_id"] = user.tenant_id
             attrs["tenant_mode"] = tenant_mode
         else:
             # 更新：禁止切换租户模式、禁止修改租户归属
