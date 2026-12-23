@@ -16,17 +16,30 @@ import ujson as json
 from cachetools.keys import hashkey
 from django.core.handlers.wsgi import WSGIRequest
 
-from gcloud.core.models import Project
 from gcloud.apigw.constants import PROJECT_SCOPE_CMDB_BIZ
+from gcloud.core.models import Project
 
 
-def get_project_with(obj_id, scope):
+def parse_subprocess_stack(value):
+    try:
+        stack = json.loads(value)
+    except ValueError as exc:
+        raise ValueError("subprocess_stack is not a valid JSON array") from exc
+    if not isinstance(stack, list) or any(type(item) not in (str, int) or item == "" for item in stack):
+        raise ValueError("subprocess_stack must be a list of node IDs")
+    return stack
+
+
+def get_project_with(obj_id, scope, tenant_id):
     get_filters = {}
     if scope == PROJECT_SCOPE_CMDB_BIZ:
         get_filters.update({"bk_biz_id": obj_id, "from_cmdb": True})
     else:
         get_filters.update({"id": obj_id})
 
+    if not tenant_id:
+        raise Project.DoesNotExist
+    get_filters.update({"tenant_id": tenant_id, "is_disable": False})
     return Project.objects.get(**get_filters)
 
 

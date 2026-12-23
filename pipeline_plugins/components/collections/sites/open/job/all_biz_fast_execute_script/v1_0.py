@@ -32,13 +32,14 @@ import base64
 
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import BooleanItemSchema, StringItemSchema
+from pipeline.core.flow.io import BooleanItemSchema
 
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
 from pipeline_plugins.components.collections.sites.open.job.all_biz_fast_execute_script.base_service import (
     BaseAllBizJobFastExecuteScriptService,
 )
+from pipeline_plugins.components.collections.sites.open.job.base import job_tagged_ip_schema
 from pipeline_plugins.components.collections.sites.open.job.ipv6_base import GetJobTargetServerMixin
 from pipeline_plugins.components.utils import get_node_callback_url
 
@@ -64,10 +65,10 @@ class AllBizJobFastExecuteScriptService(BaseAllBizJobFastExecuteScriptService, G
     def outputs_format(self):
         return super(AllBizJobFastExecuteScriptService, self).outputs_format() + [
             self.OutputItem(
-                name=_("JOB执行IP分组"),
+                name=_("JOB 执行 IP 分组"),
                 key="job_tagged_ip_dict",
-                type="string",
-                schema=StringItemSchema(description=_("根据JOB步骤执行标签获取的IP分组")),
+                type="object",
+                schema=job_tagged_ip_schema(grouped=False),
             ),
         ]
 

@@ -27,7 +27,8 @@
                 requestOptions: {
                     context: () => this.buildContext(),
                     headers: () => ({
-                        Accept: ['application/json', 'text/event-stream']
+                        Accept: 'application/json, text/event-stream',
+                        'X-Bk-Tenant-Id': window.TENANT_ID || ''
                     })
                 }
             }
@@ -94,7 +95,7 @@
         padding: 5px 10px !important;
         background-color: rgba(0, 0, 0, 0.8) !important;
     }
-    
+
     %popper-arrow-base {
         border-right: 8px solid transparent !important;
         border-left: 8px solid transparent !important;
@@ -118,7 +119,7 @@
             }
         }
     }
-    
+
     .chat-input-container {
         .chat-input-wrapper {
             .ai-blueking-form-content {

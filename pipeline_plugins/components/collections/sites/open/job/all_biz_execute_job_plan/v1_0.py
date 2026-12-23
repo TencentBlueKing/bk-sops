@@ -12,12 +12,13 @@ specific language governing permissions and limitations under the License.
 """
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import BooleanItemSchema, StringItemSchema
+from pipeline.core.flow.io import BooleanItemSchema
 
 from gcloud.conf import settings
 from pipeline_plugins.components.collections.sites.open.job.all_biz_execute_job_plan.base_service import (
     BaseAllBizJobExecuteJobPlanService,
 )
+from pipeline_plugins.components.collections.sites.open.job.base import job_tagged_ip_schema
 
 __group_name__ = _("作业平台(JOB)")
 
@@ -30,9 +31,7 @@ class AllBizJobExecuteJobPlanService(BaseAllBizJobExecuteJobPlanService):
                 name=_("IP 存在性校验"),
                 key="ip_is_exist",
                 type="boolean",
-                schema=BooleanItemSchema(
-                    description=_("是否做 IP 存在性校验，如果ip校验开关打开，校验通过的ip数量若减少，即返回错误")
-                ),
+                schema=BooleanItemSchema(description=_("是否做 IP 存在性校验，如果ip校验开关打开，校验通过的ip数量若减少，即返回错误")),
             ),
             self.InputItem(
                 name=_("IP Tag 分组"),
@@ -45,10 +44,10 @@ class AllBizJobExecuteJobPlanService(BaseAllBizJobExecuteJobPlanService):
     def outputs_format(self):
         return super(AllBizJobExecuteJobPlanService, self).outputs_format() + [
             self.OutputItem(
-                name=_("JOB执行IP分组"),
+                name=_("JOB 执行 IP 分组"),
                 key="job_tagged_ip_dict",
-                type="string",
-                schema=StringItemSchema(description=_("根据JOB步骤执行标签获取的IP分组")),
+                type="object",
+                schema=job_tagged_ip_schema(grouped=False),
             ),
         ]
 

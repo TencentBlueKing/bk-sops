@@ -7,13 +7,9 @@ RESTART_INTERVAL=${EXPORTER_RESTART_INTERVAL:-604800}
 # 随机偏移百分比，默认 10%（表示 ±10% 的随机偏移）
 RESTART_RANDOM_PERCENT=${EXPORTER_RESTART_RANDOM_PERCENT:-10}
 
-# 获取 exporter 命令参数
-EXPORTER_ARGS="$@"
-
 echo "[$(date)] Celery Prometheus Exporter auto-restart wrapper started"
 echo "[$(date)] Base restart interval: ${RESTART_INTERVAL} seconds"
 echo "[$(date)] Random offset: ±${RESTART_RANDOM_PERCENT}%"
-echo "[$(date)] Exporter args: ${EXPORTER_ARGS}"
 echo "[$(date)] First startup: immediate (no initial delay)"
 
 while true; do
@@ -38,7 +34,7 @@ while true; do
     # 临时禁用 set -e，以便捕获真实的退出码
     set +e
     timeout --foreground --kill-after=600 ${ACTUAL_INTERVAL}s \
-        celery-prometheus-exporter ${EXPORTER_ARGS}
+        python bin/start_celery_exporter.py
     EXIT_CODE=$?
     set -e
 

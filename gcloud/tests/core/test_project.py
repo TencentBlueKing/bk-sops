@@ -91,13 +91,43 @@ class ProjectModelTestCase(TestCase):
             for update_or_create_params in cls.generate_business_update_or_create_params_list(biz_list)
         ]
 
+    @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST)
+    def test_empty_then_recovered_and_explicitly_archived(self, get_businesses):
+        biz = CaseData.sync_projects_from_cmdb_business_data()["biz_list"][0]
+        get_businesses.side_effect = [[], [biz], [dict(biz, bk_data_status="disabled")]]
+        obj = Project.objects.create(name="name_1", tenant_id="system", from_cmdb=True, bk_biz_id=1, is_disable=True)
+        for disabled in (True, False, True):
+            project.sync_projects_from_cmdb("user", tenant_id="system")
+            obj.refresh_from_db()
+            self.assertEqual(obj.is_disable, disabled)
+
+    @patch("gcloud.core.utils.sites.open.utils.get_client_by_username")
+    def test_same_cmdb_account_caches_separate_businesses_per_tenant(self, get_client):
+        search = get_client.return_value.api.search_business
+        search.side_effect = [{"result": True, "data": {"info": [{"bk_biz_id": biz_id}]}} for biz_id in (1, 2)]
+        for tenant_id, biz_id in (("first", 1), ("second", 2), ("first", 1)):
+            self.assertEqual(project.get_user_business_list("admin", tenant_id), [{"bk_biz_id": biz_id}])
+        self.assertEqual(search.call_count, 2)
+
     @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, MagicMock(return_value=[]))
     @patch(CORE_MODEL_PROJECT_SYNC_PROJECT, MagicMock(return_value=[]))
-    @patch(CORE_MODEL_USER_DEFAULT_PROJECT_INIT_USER_DEFAULT_PROJECT, MagicMock())
     def test_sync_projects_from_cmdb__empty_business_list(self):
-        project.sync_projects_from_cmdb("user", tenant_id="system")
+        active = Project.objects.create(name="active", tenant_id="system", from_cmdb=True, bk_biz_id=1)
+        archived = Project.objects.create(name="old", tenant_id="system", from_cmdb=True, bk_biz_id=2, is_disable=True)
+        with self.assertLogs("root", level="WARNING"):
+            project.sync_projects_from_cmdb("user", tenant_id="system")
+        Project.objects.sync_project_from_cmdb_business.assert_not_called()
+        active.refresh_from_db()
+        archived.refresh_from_db()
+        self.assertFalse(active.is_disable)
+        self.assertTrue(archived.is_disable)
 
-        Project.objects.sync_project_from_cmdb_business.assert_called_once_with({})
+    @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=[{"bk_biz_name": "资源池"}])
+    def test_resource_pool_alone_cannot_archive_projects(self, get_businesses):
+        active = Project.objects.create(name="active", tenant_id="system", from_cmdb=True, bk_biz_id=1)
+        project.sync_projects_from_cmdb("user", tenant_id="system")
+        active.refresh_from_db()
+        self.assertFalse(active.is_disable)
 
     @patch(
         CORE_PROJECT_GET_USER_BUSINESS_LIST,

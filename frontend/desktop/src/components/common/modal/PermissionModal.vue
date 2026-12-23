@@ -44,7 +44,7 @@
                                 <td width="50%">
                                     <p
                                         class="resource-type-item"
-                                        v-for="(reItem, reIndex) in getResource(action.related_resource_types)"
+                                        v-for="(reItem, reIndex) in getResource(action.related_resource_types || [])"
                                         :key="reIndex">
                                         {{reItem}}
                                     </p>
@@ -57,6 +57,7 @@
                     </tbody>
                 </table>
             </div>
+            <p v-if="errorMessage" class="permission-error">{{errorMessage}}</p>
         </div>
         <div class="permission-footer" slot="footer">
             <div class="button-group">
@@ -74,8 +75,12 @@
 </template>
 <script>
     import { mapActions } from 'vuex'
-    import openOtherApp from '@/utils/openOtherApp.js'
-
+    import {
+        normalizeIamApplyUrlError,
+        normalizeIamApplyUrlResponse,
+        mergeIamPermissionData,
+        openIamApplyUrl
+    } from '@/utils/iamApplyUrl.js'
     export default {
         name: 'permissionModal',
         props: {},
@@ -86,7 +91,10 @@
                 loading: false,
                 hasClicked: false,
                 lock: require('../../../assets/images/lock-radius.svg'),
-                hasAbnormalReturn: false // 接口是否返回异常
+                hasAbnormalReturn: false, // 接口是否返回异常
+                errorMessage: '',
+                url: '',
+                applyUrlRequestId: 0
             }
         },
         watch: {
@@ -101,24 +109,63 @@
                 'getIamUrl'
             ]),
             async loadPermissionUrl () {
+                if (this.hasAbnormalReturn || !this.permissionData.actions || !this.permissionData.actions.length) {
+                    return
+                }
+                const requestId = ++this.applyUrlRequestId
                 try {
                     this.loading = true
                     const res = await this.getIamUrl(this.permissionData)
-                    if (res.result) {
-                        this.url = res.data.url
-                    } else {
+                    if (requestId !== this.applyUrlRequestId) {
+                        return
+                    }
+                    const result = normalizeIamApplyUrlResponse(res, this.$t('获取权限申请链接失败'))
+                    this.url = result.url
+                    if (result.error) {
                         this.hasAbnormalReturn = true
+                        this.errorMessage = result.error
                     }
                 } catch (e) {
-                    console.log(e)
+                    if (requestId !== this.applyUrlRequestId) {
+                        return
+                    }
+                    this.hasAbnormalReturn = true
+                    this.errorMessage = normalizeIamApplyUrlError(e, this.$t('获取权限申请链接失败'))
                 } finally {
-                    this.loading = false
+                    if (requestId === this.applyUrlRequestId) {
+                        this.loading = false
+                    }
                 }
             },
             show (data) {
-                this.isModalShow = true
+                if (this.isModalShow) {
+                    if (this.permissionData.system_id === 'bk_job' && data && data.system_id === 'bk_job') {
+                        const merged = mergeIamPermissionData(this.permissionData, data)
+                        if (merged !== this.permissionData) {
+                            const shouldReload = this.loading || this.url || this.hasAbnormalReturn
+                            this.permissionData = merged
+                            this.url = ''
+                            this.errorMessage = ''
+                            this.hasAbnormalReturn = false
+                            this.hasClicked = false
+                            if (shouldReload) {
+                                this.loadPermissionUrl()
+                            }
+                        }
+                    }
+                    return
+                }
                 this.hasClicked = false
                 this.permissionData = data
+                this.url = ''
+                this.errorMessage = ''
+                this.hasAbnormalReturn = !(data && Array.isArray(data.actions) && data.actions.length)
+                if (this.hasAbnormalReturn) {
+                    this.errorMessage = this.$t('权限数据无效，请记录 trace-id 并联系管理员')
+                }
+                // Set visible last: the watcher must only request an apply URL
+                // after the new permission payload has been fully validated.
+                this.isModalShow = true
             },
             getResource (resources) {
                 if (resources.length === 0) {
@@ -127,7 +174,7 @@
 
                 const data = []
                 resources.forEach(resource => {
-                    if (resource.instances.length > 0) {
+                    if (Array.isArray(resource.instances) && resource.instances.length > 0) {
                         resource.instances.forEach(instanceItem => {
                             instanceItem.forEach(item => {
                                 data.push(`${item.type_name}：${item.name}`)
@@ -135,7 +182,7 @@
                         })
                     }
                 })
-                return data
+                return data.length ? data : ['--']
             },
             goToApply () {
                 if (this.loading) {
@@ -144,13 +191,17 @@
 
                 if (this.hasClicked) {
                     window.location.reload()
-                } else {
+                } else if (openIamApplyUrl(this.url)) {
                     this.hasClicked = true
-                    openOtherApp(window.BK_IAM_APP_CODE, this.url)
+                } else {
+                    this.hasAbnormalReturn = true
+                    this.errorMessage = this.$t('权限申请链接无效，请联系管理员')
                 }
             },
             onCloseDialog () {
+                this.applyUrlRequestId++
                 this.isModalShow = false
+                this.loading = false
                 this.hasAbnormalReturn = false
             }
         }
@@ -158,6 +209,10 @@
 </script>
 <style lang="scss" scoped>
     .permission-modal {
+        .permission-error {
+            margin: 12px 0 0;
+            color: #ea3636;
+        }
         .permission-header {
             text-align: center;
             .title-icon {

@@ -12,12 +12,12 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
-from iam import Action, MultiActionRequest, Request, Subject
-from iam.contrib.http import HTTP_AUTH_FORBIDDEN_CODE
-from iam.exceptions import AuthFailedException, MultiAuthFailedException, RawAuthFailedException
-from iam.shortcuts import allow_or_raise_auth_failed
-
 from gcloud.core.models import Project
+from gcloud.iam_auth.backends import backend_class
+from gcloud.iam_auth.constants import HTTP_AUTH_FORBIDDEN_CODE
+from gcloud.iam_auth.exceptions import AuthFailedException, MultiAuthFailedException, RawAuthFailedException
+from gcloud.iam_auth.models import Action, MultiActionRequest, Request, Subject
+from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 
 from . import res_factory
 from .conf import IAMMeta
@@ -58,19 +58,24 @@ def get_flow_allowed_actions_for_user(username, actions, flow_id_list, tenant_id
     )
 
 
-def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list, tenant_id):
+def filter_common_flow_actions(template, tenant_id, actions):
+    """共享仅扩展可读范围，IAM 授予的编辑、删除操作仍受流程归属限制。"""
+    if not actions or template.owned_by_tenant(tenant_id):
+        return actions
+    return [
+        action
+        for action in actions
+        if action not in (IAMMeta.COMMON_FLOW_EDIT_ACTION, IAMMeta.COMMON_FLOW_DELETE_ACTION)
+    ]
+
+
+def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list, tenant_id, project_id=None):
     resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list, tenant_id)
 
     if not resources_list:
         return {}
 
-    return get_resources_allowed_actions_for_user(
-        username,
-        IAMMeta.SYSTEM_ID,
-        actions,
-        resources_list,
-        tenant_id,
-    )
+    return backend_class().common_flow_list_actions(username, tenant_id, actions, resources_list, project_id)
 
 
 def get_mini_app_allowed_actions_for_user(username, actions, mini_app_id_list, tenant_id):
@@ -119,18 +124,19 @@ def iam_multi_resource_auth_or_raise(username, action, resource_ids, get_resourc
     iam = get_iam_client(tenant_id)
     action = Action(action)
     subject = Subject("user", username)
+    if not resource_ids:
+        raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, [])
+    requested_ids = {str(rid) for rid in resource_ids}
     resource_list = getattr(res_factory, get_resource_func)(resource_ids, tenant_id)
-    if not resource_list:
-        return
-    resource_map = {resource[0].id: resource for resource in resource_list}
+    resource_map = {str(resource[0].id): resource for resource in resource_list}
+    resolved_ids = set(resource_map.keys())
+    if not resource_list or not requested_ids.issubset(resolved_ids):
+        raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resource_list)
     request = Request(IAMMeta.SYSTEM_ID, subject, action, [], {})
     result = iam.batch_is_allowed(request, resource_list)
     if not result:
         raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resource_list)
-    not_allowed_list = []
-    for tid, allow in result.items():
-        if not allow:
-            not_allowed_list.append(resource_map[tid])
+    not_allowed_list = [resource for tid, resource in resource_map.items() if not result.get(tid)]
 
     if not_allowed_list:
         raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)
@@ -162,21 +168,19 @@ def check_project_or_admin_view_action_for_user(project_id, username, tenant_id)
 
 
 def check_and_raise_raw_auth_fail_exception(result: dict, message=None):
-    if result.get("code", 0) == HTTP_AUTH_FORBIDDEN_CODE:
+    permission = result.get("permission")
+    # An upstream gateway may preserve the IAM payload while changing the error code.
+    has_permission = isinstance(permission, dict) and bool(permission.get("actions"))
+    if result.get("code", 0) == HTTP_AUTH_FORBIDDEN_CODE or (result.get("result") is False and has_permission):
         logger.warning(message or result.get("message", "[check_and_raise_raw_auth_fail_exception]"))
-        raise RawAuthFailedException(permissions=result.get("permission", {}))
+        raise RawAuthFailedException(permissions=permission or {})
 
 
 def get_common_flow_allowed_actions_for_user_and_project(username, actions, common_flow_id_list, project_id, tenant_id):
-    resources_list = res_factory.resources_list_for_common_flows_project(common_flow_id_list, project_id, tenant_id)
-
-    if not resources_list:
+    resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list, tenant_id)
+    if not resources_list or not project_id:
         return {}
-
-    return get_resources_allowed_actions_for_user(
-        username,
-        IAMMeta.SYSTEM_ID,
-        actions,
-        resources_list,
-        tenant_id,
-    )
+    project_resources = res_factory.resources_for_project(project_id, tenant_id)
+    if not project_resources:
+        return {}
+    return backend_class().common_flow_decisions(username, tenant_id, actions, resources_list, project_resources[0])

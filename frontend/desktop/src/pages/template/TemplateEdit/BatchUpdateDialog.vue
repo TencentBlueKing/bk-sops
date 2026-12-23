@@ -153,9 +153,11 @@
     import tools from '@/utils/tools.js'
     import i18n from '@/config/i18n/index.js'
     import formSchema from '@/utils/formSchema.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import InputParams from './NodeConfig/InputParams.vue'
     import OutputParams from './NodeConfig/OutputParams.vue'
     import NoData from '@/components/common/base/NoData.vue'
+    import { selectSubflowForms } from './subflowPreviewScope.js'
 
     export default {
         name: 'BatchUpdateDialog',
@@ -237,7 +239,7 @@
                     this.list.map(item => {
                         if (item.expired) {
                             const nodeInfo = nodeList.find(node => node.id === item.subprocess_node_id) || {}
-                            const template_source = nodeInfo.template_source && nodeInfo.template_source === 'common' ? 'common' : 'project'
+                            const template_source = this.common || nodeInfo.template_source === 'common' ? 'common' : 'project'
                             tpls.push({
                                 id: item.template_id,
                                 nodeId: item.subprocess_node_id,
@@ -251,9 +253,10 @@
                     const subflowForms = []
                     tpls.forEach(tpl => {
                         const activity = this.activities[tpl.nodeId]
-                        const { name, id, template_id, version } = activity
-                        const latestForm = this.getNodeFormData(res.data[template_id].find(item => item.is_current))
-                        const currentForm = this.getNodeFormData(res.data[template_id].find(item => item.version === version))
+                        const { name, id, template_id } = activity
+                        const { latest, current } = selectSubflowForms(res.data[template_id], tpl)
+                        const latestForm = this.getNodeFormData(latest)
+                        const currentForm = this.getNodeFormData(current)
 
                         for (const key in latestForm.form) {
                             const latestFormItem = latestForm.form[key]
@@ -386,8 +389,7 @@
                         // 输入参数
                         $.atoms[plugin] = {}
                         const renderFrom = forms.renderform
-                        /* eslint-disable-next-line */
-                        eval(renderFrom)
+                        executePluginForm(renderFrom, plugin, this)
                     } else {
                         await this.loadAtomConfig({ atom: plugin, version, classify, name, project_id })
                     }

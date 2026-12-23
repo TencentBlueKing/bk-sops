@@ -2,6 +2,14 @@
 
 Query individual flow template details of the business
 
+The common template must also be visible to your tenant and available to the target project.
+
+Viewing a common template requires permission to view both the template and the current project.
+
+When a tenant reads another tenant's shared template, notification recipients include only business roles. Fixed groups and named recipients are omitted.
+
+When exporting a project template as YAML, project subprocesses must belong to the current project and common subprocesses must be available to it. The export keeps both templates and their references even when a project template and a common template have the same numeric ID.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -19,6 +27,7 @@ Query individual flow template details of the business
 | unfold_subprocess        | bool    | NO       | whether to expand subprocess configurations recursively, default false. When set to true, each SubProcess node in pipeline_tree will include a pipeline field containing the complete pipeline_tree of that subprocess (recursively expanded at all levels). Returns result=false on failure.                                                                                                        |
 | format                   | string  | NO       | Return format for pipeline_tree field. Accepted values: json (default), yaml. When set to yaml, pipeline_tree returns a YAML schema string (with schema_version/meta/spec structure, same as page export). Note: when format=yaml with include_constants=true, template_constants remains a JSON object (extracted from the original pipeline_tree), independent of the YAML-formatted pipeline_tree |
 | scope                    | string  | NO       | bk_biz_id scope. default value is 'cmdb_biz' and bk_sops will find a project which relate cmdb business id equal to bk_biz_id. otherwise, bk_sops will find a project which id equal to bk_biz_id when scope value is 'project'                                                                                                                                                                      |
+| include_pipeline_tree | bool | NO | Include a trimmed tree in compact responses. Defaults to false. Ignored for regular responses. |
 
 ### Request Parameters Example
 
@@ -257,8 +266,10 @@ KEY, the format is like ${key}
 |  source_tag   | string   |      source tag and standard plugin info, which is not empty when source_type is  component_inputs or component_outputs  |
 |  source_info | dict    |        source info about task node ID  |
 
-### MCP Request Notice
+### Compact responses
 
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
 
-- `data.pipeline_tree` - Pipeline tree information
+The response omits `data.pipeline_tree` by default. Set `include_pipeline_tree=true` to get a trimmed tree without canvas layout details.
+
+With `format=yaml`, `data.pipeline_tree` contains the YAML export even if `include_pipeline_tree` is omitted.

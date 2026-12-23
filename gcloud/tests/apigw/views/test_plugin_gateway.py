@@ -36,6 +36,7 @@ class PluginGatewayAPITest(APITest):
             display_name="BKFlow",
             default_project_id=2001,
             callback_domain_allow_list=["bkflow.example.com"],
+            allowed_app_codes=[TEST_APP_CODE],
             is_enabled=True,
         )
 
@@ -158,6 +159,7 @@ class PluginGatewayAPITest(APITest):
             display_name="Strict Source",
             default_project_id=2001,
             callback_domain_allow_list=["bkflow.example.com"],
+            allowed_app_codes=[TEST_APP_CODE],
             is_enabled=True,
         )
         payload = {
@@ -535,7 +537,7 @@ class PluginGatewayAPITest(APITest):
         self.assertEqual(kwargs["payload"]["operator"], TEST_USERNAME)
 
     @patch("gcloud.apigw.views.plugin_gateway.PluginGatewayExecutionService.create_run")
-    def test_create_run_keeps_explicit_operator_over_apigw_username(self, mock_create_run):
+    def test_create_run_overwrites_operator_and_sets_tenant_from_apigw_user(self, mock_create_run):
         run = self.run_model(
             open_plugin_run_id=self.HEX_RUN_ID,
             run_status="WAITING_CALLBACK",
@@ -552,6 +554,7 @@ class PluginGatewayAPITest(APITest):
             "callback_token": "token-001",
             "inputs": {"biz_id": 2},
             "operator": "bkflow-user",
+            "context": {"scope_type": "biz", "scope_value": "2", "operator": "other-user"},
         }
 
         response = self.client.post(
@@ -559,11 +562,14 @@ class PluginGatewayAPITest(APITest):
             data=json.dumps(payload),
             content_type="application/json",
             HTTP_BK_USERNAME=TEST_USERNAME,
+            HTTP_X_BK_TENANT_ID="tenant-a",
         )
 
         self.assertEqual(response.status_code, 200)
         _, kwargs = mock_create_run.call_args
-        self.assertEqual(kwargs["payload"]["operator"], "bkflow-user")
+        self.assertEqual(kwargs["payload"]["operator"], TEST_USERNAME)
+        self.assertEqual(kwargs["payload"]["context"]["operator"], TEST_USERNAME)
+        self.assertEqual(kwargs["payload"]["tenant_id"], "tenant-a")
 
     def test_caller_app_code_requires_apigw_app(self):
         from gcloud.apigw.views.plugin_gateway import _caller_app_code

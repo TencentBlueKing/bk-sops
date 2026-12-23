@@ -20,7 +20,6 @@ from rest_framework.exceptions import ValidationError
 
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
-from gcloud.apigw.validators import CreateTaskValidator
 from gcloud.apigw.views.utils import logger
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.clocked_task.serializer import ClockedTaskSerializer
@@ -31,6 +30,21 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw.create_clocked_task import CreateClockedTaskInterceptor
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
+from gcloud.utils.validate import ObjectJsonBodyValidator
+
+CLOCKED_TASK_MUTABLE_FIELDS = {"task_name", "plan_start_time", "task_parameters", "timezone"}
+
+
+def build_clocked_task_params(template, project, request_params):
+    params = {
+        "template_id": template.id,
+        "project_id": project.id,
+        "template_name": template.name,
+        "template_source": PROJECT,
+        "task_parameters": {"constants": {}, "template_schemes_id": []},
+    }
+    params.update({key: value for key, value in request_params.items() if key in CLOCKED_TASK_MUTABLE_FIELDS})
+    return params
 
 
 @login_exempt
@@ -40,7 +54,7 @@ from gcloud.utils.decorators import request_validate
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
-@request_validate(CreateTaskValidator)
+@request_validate(ObjectJsonBodyValidator)
 @iam_intercept(CreateClockedTaskInterceptor())
 def create_clocked_task(request, template_id, project_id):
     project = request.project
@@ -71,14 +85,7 @@ def create_clocked_task(request, template_id, project_id):
         return result
 
     try:
-        params = {
-            "template_id": template_id,
-            "project_id": project.id,
-            "template_name": template.name,
-            "template_source": PROJECT,
-            "task_parameters": {"constants": {}, "template_schemes_id": []},
-        }
-        params.update(request_params)
+        params = build_clocked_task_params(template, project, request_params)
 
         serializer = ClockedTaskSerializer(data=params)
         serializer.is_valid(raise_exception=True)

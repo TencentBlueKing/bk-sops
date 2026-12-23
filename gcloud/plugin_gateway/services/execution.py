@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import os
 from datetime import timedelta
 from uuid import uuid4
 
@@ -19,6 +20,8 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.models import Action, Request, Subject
 from gcloud.plugin_gateway.exceptions import (
     PluginGatewayConflictError,
     PluginGatewayDisabledError,
@@ -36,6 +39,10 @@ from gcloud.utils import crypto
 logger = logging.getLogger("root")
 
 
+def _allow_unbound_source_apps():
+    return os.getenv("PLUGIN_GATEWAY_ALLOW_UNBOUND_SOURCE_APPS", "").strip().lower() in ("1", "true", "yes")
+
+
 class PluginGatewayExecutionService:
     # 幂等冲突检测按字段优先级排序：前两个字段不涉及解密，可作为快速比对通道；
     # 只有当其它字段都一致时才解密 callback_token 做最终比对。
@@ -47,18 +54,29 @@ class PluginGatewayExecutionService:
         if not settings.PLUGIN_GATEWAY_ENABLE:
             raise PluginGatewayDisabledError("plugin gateway is disabled")
 
-        source_config = cls._get_source_config(payload["source_key"])
+        source_config = cls._get_source_config(payload["source_key"], caller_app_code=caller_app_code)
         cls._validate_do_not_open_plugin(source_config, payload["plugin_id"])
         plugin_reference = cls._get_plugin_reference(payload["plugin_id"], payload["plugin_version"])
         PluginGatewayContextService.validate_callback_domain(source_config, payload["callback_url"])
+        tenant_id = payload.get("tenant_id", "")
+        context = dict(payload.get("context") or {})
+        if payload.get("operator") and "operator" not in context:
+            context["operator"] = payload.get("operator")
+        cls._check_project_permission(
+            source_config=source_config,
+            context=context,
+            operator=payload.get("operator") or context.get("operator") or "",
+            tenant_id=tenant_id,
+        )
         trigger_payload = PluginGatewayContextService.build_trigger_payload(
             source_config=source_config,
             plugin_id=payload["plugin_id"],
             payload={
                 "inputs": payload.get("inputs", {}),
-                "context": payload.get("context", {}),
+                "context": context,
                 "project_id": payload.get("project_id"),
                 "operator": payload.get("operator"),
+                "tenant_id": tenant_id,
                 "plugin_source": plugin_reference["plugin_source"],
                 "plugin_code": plugin_reference["plugin_code"],
             },
@@ -149,9 +167,55 @@ class PluginGatewayExecutionService:
     def _generate_run_id():
         return uuid4().hex
 
-    @staticmethod
-    def _get_source_config(source_key):
-        return PluginGatewaySourceConfig.objects.get(source_key=source_key, is_enabled=True)
+    @classmethod
+    def validate_source_caller(cls, source_config, caller_app_code):
+        allowed_app_codes = source_config.allowed_app_codes or []
+        if not allowed_app_codes:
+            if _allow_unbound_source_apps():
+                return
+            raise PermissionError(
+                "app({}) is not allowed to use plugin gateway source({})".format(
+                    caller_app_code, source_config.source_key
+                )
+            )
+        if caller_app_code not in allowed_app_codes:
+            raise PermissionError(
+                "app({}) is not allowed to use plugin gateway source({})".format(
+                    caller_app_code, source_config.source_key
+                )
+            )
+
+    @classmethod
+    def _get_source_config(cls, source_key, caller_app_code=None):
+        source_config = PluginGatewaySourceConfig.objects.get(source_key=source_key, is_enabled=True)
+        if caller_app_code is not None:
+            cls.validate_source_caller(source_config, caller_app_code)
+        return source_config
+
+    @classmethod
+    def _check_project_permission(cls, source_config, context, operator, tenant_id=""):
+        if getattr(settings, "BK_IAM_SKIP", False) or not operator:
+            return
+        resolved = PluginGatewayContextService.resolve_run_context(
+            source_config=source_config,
+            context=context,
+            tenant_id=tenant_id or None,
+        )
+        project_id = resolved["project_id"]
+        effective_tenant_id = tenant_id or resolved["tenant_id"]
+        resources = res_factory.resources_for_project(project_id, effective_tenant_id)
+        if not resources:
+            raise PermissionError("user({}) has no permission on project({})".format(operator, project_id))
+        iam = get_iam_client(effective_tenant_id)
+        iam_request = Request(
+            IAMMeta.SYSTEM_ID,
+            Subject("user", operator),
+            Action(IAMMeta.PROJECT_VIEW_ACTION),
+            resources,
+            {},
+        )
+        if not iam.is_allowed(iam_request):
+            raise PermissionError("user({}) has no permission on project({})".format(operator, project_id))
 
     @staticmethod
     def _validate_do_not_open_plugin(source_config, plugin_id):

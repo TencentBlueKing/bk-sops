@@ -11,18 +11,17 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import copy
+import json
 import logging
 import re
 
-import json
-
 from bamboo_engine.template import Template
 from django.conf import settings
+from django.utils.translation import gettext_lazy as _
+from pipeline.component_framework.library import ComponentLibrary
 from pipeline.core.flow.activity import Service
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.utils.collections import FancyDict
-
-from gcloud.utils import crypto
 
 from gcloud.core.trace import (
     PLUGIN_SCHEDULE_COUNT_KEY,
@@ -33,6 +32,8 @@ from gcloud.core.trace import (
     plugin_method_span,
     start_plugin_span,
 )
+from gcloud.utils import crypto
+from pipeline_plugins.base.utils import CROSS_BIZ_PLUGIN_CODES
 
 logger = logging.getLogger("root")
 
@@ -63,6 +64,8 @@ class BasePluginService(Service):
 
     # 是否启用插件 Span 追踪，子类可以覆盖
     enable_plugin_span = True
+    # 是否允许节点入参中的 biz_cc_id 不同于任务所属业务，仅跨业务插件覆盖为 True
+    allow_cross_biz = False
 
     def _get_trace_context(self, data, parent_data):
         """
@@ -207,8 +210,9 @@ class BasePluginService(Service):
             elif isinstance(value, (dict, list)):
                 self._decrypt_nested_passwords(value, input_password_refs=input_password_refs, mask_flag=mask_flag)
             elif isinstance(value, str):
-                self._try_decrypt_value(value, inputs, key, input_password_refs=input_password_refs,
-                                        mask_flag=mask_flag)
+                self._try_decrypt_value(
+                    value, inputs, key, input_password_refs=input_password_refs, mask_flag=mask_flag
+                )
 
     def _try_decrypt_value(self, password_struct, container, key_or_index, input_password_refs=None, mask_flag=False):
         """
@@ -363,6 +367,40 @@ class BasePluginService(Service):
                 else:
                     target[i] = copy.deepcopy(source[i])
 
+    def _is_cross_biz_service(self):
+        """判断当前插件服务是否属于允许跨业务执行的插件白名单"""
+        if getattr(self, "allow_cross_biz", False):
+            return True
+        for code in CROSS_BIZ_PLUGIN_CODES:
+            for comp_cls in ComponentLibrary.components.get(code, {}).values():
+                bound_service = getattr(comp_cls, "bound_service", None)
+                if bound_service is not None and isinstance(self, bound_service):
+                    return True
+        return False
+
+    def _validate_biz_cc_id(self, data, parent_data):
+        """保持节点业务与任务所属业务一致"""
+        if self._is_cross_biz_service():
+            return True
+        if data is None or parent_data is None:
+            return True
+        if not hasattr(data, "get_one_of_inputs") or not hasattr(parent_data, "get_one_of_inputs"):
+            return True
+
+        task_biz_cc_id = parent_data.get_one_of_inputs("biz_cc_id")
+        node_biz_cc_id = data.get_one_of_inputs("biz_cc_id")
+        if task_biz_cc_id in (None, "") or node_biz_cc_id in (None, ""):
+            return True
+
+        if str(node_biz_cc_id).strip() != str(task_biz_cc_id).strip():
+            message = _(
+                "节点业务 ID({node_biz_cc_id})与任务所属业务 ID({task_biz_cc_id})不一致，请检查节点配置"
+            ).format(node_biz_cc_id=node_biz_cc_id, task_biz_cc_id=task_biz_cc_id)
+            logger.error("[%s] %s", _camel_to_snake(self.__class__.__name__), message)
+            data.set_outputs("ex_data", str(message))
+            return False
+        return True
+
     def execute(self, data, parent_data):
         """
         执行插件，包装原有逻辑并添加 Span 追踪
@@ -372,6 +410,10 @@ class BasePluginService(Service):
         :return: 执行结果
         """
         self._start_plugin_span(data, parent_data)
+
+        if not self._validate_biz_cc_id(data, parent_data):
+            self._end_plugin_span(data, success=False, error_message=self._get_error_message(data))
+            return False
 
         trace_context = self._get_trace_context(data, parent_data)
         method_attrs = self._get_method_span_attributes(data, parent_data)
@@ -403,18 +445,19 @@ class BasePluginService(Service):
             copy_data_mask = copy.deepcopy(copy_data)
             copy_parent_data_mask = copy.deepcopy(copy_parent_data)
             self._auto_decrypt_password_inputs(copy_data_mask, input_password_refs=input_password_refs, mask_flag=True)
-            self._auto_decrypt_password_inputs(copy_parent_data_mask, input_password_refs=input_password_refs,
-                                               mask_flag=True)
+            self._auto_decrypt_password_inputs(
+                copy_parent_data_mask, input_password_refs=input_password_refs, mask_flag=True
+            )
 
         result = False
         try:
             if self.enable_plugin_span and settings.ENABLE_OTEL_TRACE:
                 with plugin_method_span(
-                        method_name="execute",
-                        trace_id=trace_context.get("trace_id"),
-                        parent_span_id=trace_context.get("parent_span_id"),
-                        plugin_span_id=trace_context.get("plugin_span_id"),
-                        **method_attrs,
+                    method_name="execute",
+                    trace_id=trace_context.get("trace_id"),
+                    parent_span_id=trace_context.get("parent_span_id"),
+                    plugin_span_id=trace_context.get("plugin_span_id"),
+                    **method_attrs,
                 ) as span_result:
                     result = self.plugin_execute(data, parent_data)
                     if not result:
@@ -428,7 +471,7 @@ class BasePluginService(Service):
                 self._sync_new_fields(copy_data_mask.inputs, data.inputs)
                 self._deep_update(data.inputs, copy_data_mask.inputs)
                 _mask_meta_system_mask_info = {
-                    'decrypt_input_data': copy_data.inputs,
+                    "decrypt_input_data": copy_data.inputs,
                 }
                 data.inputs._mask_meta_system_mask_info = _mask_meta_system_mask_info
 
@@ -436,7 +479,7 @@ class BasePluginService(Service):
                 self._sync_new_fields(copy_parent_data_mask.inputs, parent_data.inputs)
                 self._deep_update(parent_data.inputs, copy_parent_data_mask.inputs)
                 _mask_meta_system_parent_mask_info = {
-                    'decrypt_input_data': copy_parent_data.inputs,
+                    "decrypt_input_data": copy_parent_data.inputs,
                 }
                 parent_data.inputs._mask_meta_system_parent_mask_info = _mask_meta_system_parent_mask_info
 
@@ -457,6 +500,9 @@ class BasePluginService(Service):
         :param callback_data: 回调数据
         :return: 调度结果
         """
+        if not self._validate_biz_cc_id(data, parent_data):
+            self._end_plugin_span(data, success=False, error_message=self._get_error_message(data))
+            return False
 
         trace_context = self._get_trace_context(data, parent_data)
         method_attrs = self._get_method_span_attributes(data, parent_data)
@@ -497,8 +543,9 @@ class BasePluginService(Service):
             copy_parent_data = copy.deepcopy(parent_data)
             copy_parent_data_mask = copy.deepcopy(parent_data)
             self._auto_decrypt_password_inputs(parent_data, input_password_refs=input_password_refs)
-            self._auto_decrypt_password_inputs(copy_parent_data_mask, input_password_refs=input_password_refs,
-                                               mask_flag=True)
+            self._auto_decrypt_password_inputs(
+                copy_parent_data_mask, input_password_refs=input_password_refs, mask_flag=True
+            )
         result = False
         try:
             if self.enable_plugin_span and settings.ENABLE_OTEL_TRACE:
@@ -507,11 +554,11 @@ class BasePluginService(Service):
                 method_attrs["schedule_count"] = schedule_count
 
                 with plugin_method_span(
-                        method_name="schedule",
-                        trace_id=trace_context.get("trace_id"),
-                        parent_span_id=trace_context.get("parent_span_id"),
-                        plugin_span_id=trace_context.get("plugin_span_id"),
-                        **method_attrs,
+                    method_name="schedule",
+                    trace_id=trace_context.get("trace_id"),
+                    parent_span_id=trace_context.get("parent_span_id"),
+                    plugin_span_id=trace_context.get("plugin_span_id"),
+                    **method_attrs,
                 ) as span_result:
                     result = self.plugin_schedule(data, parent_data, callback_data)
                     if not result:
@@ -527,7 +574,7 @@ class BasePluginService(Service):
                 self._deep_update(data.inputs, copy_data_mask.inputs)
 
                 _mask_meta_system_mask_info = {
-                    'decrypt_input_data': copy_data.inputs,
+                    "decrypt_input_data": copy_data.inputs,
                 }
                 data.inputs._mask_meta_system_mask_info = _mask_meta_system_mask_info
 
@@ -536,7 +583,7 @@ class BasePluginService(Service):
                 self._sync_new_fields(copy_parent_data_mask.inputs, parent_data.inputs)
                 self._deep_update(parent_data.inputs, copy_parent_data_mask.inputs)
                 _mask_meta_system_parent_mask_info = {
-                    'decrypt_input_data': copy_parent_data.inputs,
+                    "decrypt_input_data": copy_parent_data.inputs,
                 }
                 parent_data.inputs._mask_meta_system_parent_mask_info = _mask_meta_system_parent_mask_info
 

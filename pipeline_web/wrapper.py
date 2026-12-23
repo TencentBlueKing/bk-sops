@@ -20,11 +20,13 @@ import ujson as json
 from django.apps import apps
 from django.conf import settings
 from django.db.models import Q
+from django.utils.translation import gettext_lazy
 from pipeline.exceptions import PipelineException, SubprocessExpiredError
 from pipeline.models import PipelineTemplate, Snapshot, TemplateScheme
 from pipeline.parser.utils import replace_all_id
 from pipeline.utils.uniqid import uniqid
 
+from gcloud.constants import TENANT_MODE_GLOBAL
 from gcloud.template_base.utils import replace_template_id
 from gcloud.utils.algorithms import topology_sort
 from pipeline_web.constants import PWE
@@ -33,6 +35,7 @@ from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.drawing_new.drawing import draw_pipeline
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
+from pipeline_web.scheme_import import SchemeImportError, resolve_scheme, scheme_nodes
 
 WEB_TREE_FIELDS = {"location", "line"}
 
@@ -79,11 +82,12 @@ class PipelineTemplateWebWrapper(object):
         return outputs
 
     @classmethod
-    def unfold_subprocess(cls, pipeline_data, template_model):
+    def unfold_subprocess(cls, pipeline_data, template_model, project=None):
         """展开 pipeline 数据中所有的子流程
 
         :param pipeline_data: pipeline tree
         :type pipeline_data: dict
+        :param project: 执行项目，展开公共子流程时校验使用范围并绑定业务
         :param template_model: 用于获取子流程 tree 的 Model
         :type template_model: TaskTemplate or CommonTemplate
         """
@@ -110,19 +114,31 @@ class PipelineTemplateWebWrapper(object):
                         version = None
                     else:
                         version = act.get("version")
+                    common_model = apps.get_model("template", "CommonTemplate")
                     subprocess_template_model = (
-                        apps.get_model("template", "CommonTemplate")
-                        if act.get("template_source") == "common"
-                        else template_model
+                        common_model if act.get("template_source") == "common" else template_model
                     )
-                    subproc_data = subprocess_template_model.objects.get(
-                        pipeline_template__template_id=act["template_id"]
-                    ).get_pipeline_tree_by_version(version)
+                    child = None
+                    if project is not None and subprocess_template_model is common_model:
+                        try:
+                            child = common_model.objects.usable_by(project, pipeline_id=act["template_id"])
+                        except common_model.DoesNotExist as exc:
+                            raise PipelineException("Common subprocess is unavailable for this project") from exc
+                        template = child
+                    else:
+                        filters = {"pipeline_template__template_id": act["template_id"]}
+                        if project is not None:
+                            filters.update(project=project, is_deleted=False)
+                        try:
+                            template = subprocess_template_model.objects.get(**filters)
+                        except subprocess_template_model.DoesNotExist as exc:
+                            raise PipelineException("Subprocess is unavailable for this project") from exc
+                    subproc_data = template.get_pipeline_tree_by_version(version)
 
+                    supplied = set()
                     if "constants" in subproc_data:
                         # 处理子流程中为下拉框并且隐藏的变量:
                         for key, constant in subproc_data.get("constants", {}).items():
-
                             # 如果是下拉框并且设置了隐藏, 则自动获取默认值
                             if constant.get("is_meta") and constant.get("show_type") == "hide":
                                 constant["value"] = constant.get("value", {}).get("default")
@@ -131,6 +147,18 @@ class PipelineTemplateWebWrapper(object):
                         # replace show constants with inputs
                         subproc_constants = {}
                         for key, info in subproc_inputs.items():
+                            if child is not None and child.tenant_mode == TENANT_MODE_GLOBAL:
+                                # 父流程快照可能已过期。共享子流程只接收可见输入值，参数定义以子流程为准。
+                                field = subproc_data["constants"].get(key)
+                                if (
+                                    field
+                                    and field.get("show_type") == "show"
+                                    and field.get("source_type") != "component_outputs"
+                                    and "value" in info
+                                ):
+                                    field["value"] = info["value"]
+                                    supplied.add(key)
+                                continue
                             # ignore expired parent constants data
                             if always_use_latest and key not in subproc_data["constants"]:
                                 continue
@@ -145,13 +173,15 @@ class PipelineTemplateWebWrapper(object):
 
                         subproc_data["constants"].update(subproc_constants)
 
+                    if child is not None:
+                        child.bind_business(subproc_data, project, supplied=supplied)
                     replace_template_id(subprocess_template_model, subproc_data)
 
                     # 需要将父流程中修改的 constants 传到子流程的 act constants 中
                     # 根据执行方案创建子流程实例
                     scheme_id_list = act.get("scheme_id_list", [])
                     exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-                        subproc_data, scheme_id_list
+                        subproc_data, scheme_id_list, template_id=template.pipeline_template.id
                     )
                     PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(
                         subproc_data, exclude_task_nodes_id, False
@@ -167,7 +197,7 @@ class PipelineTemplateWebWrapper(object):
         except Exception as e:
             logger.error(
                 f"[unfold_subprocess] pipeline with start_event "
-                f'{pipeline_data.get("start_event", {"id", None})["id"]} error: {e}'
+                f'{pipeline_data.get("start_event", {}).get("id")} error: {e}'
             )
             raise
 
@@ -299,16 +329,23 @@ class PipelineTemplateWebWrapper(object):
 
         return topology_sort(forward_refs)
 
-    @classmethod
-    def _update_or_create_version(cls, tid__template_map, order):
-        """
-        根据传入的顺序更新子流程引用模板的版本
-        @param tid__template_map: 模板数据字典
-        @param order: 更新顺序
-        @return:
-        """
-        for tid in order:
-            cls._update_or_create_version_single(tid, tid__template_map)
+    @staticmethod
+    def _restore_schemes(node, child, definition, scheme_map):
+        schemes = {int(item["id"]): item for item in definition.get("schemes", [])}
+        restored = []
+        for pk in node["scheme_id_list"]:
+            if pk in schemes:
+                scheme = schemes[pk]
+                target_id = resolve_scheme(child, scheme["name"], scheme_nodes(scheme["data"]))
+            else:
+                # 旧版 DAT 只有方案 ID，覆盖时仅可沿用该子流程上仍然有效的方案。
+                existing = TemplateScheme.objects.filter(template=child, pk=pk).first()
+                if schemes or not existing or not set(scheme_nodes(existing.data)).issubset(child.data["activities"]):
+                    raise SchemeImportError(gettext_lazy("子流程缺少匹配的执行方案，请在源流程确认方案后重新导出"))
+                target_id = pk
+            scheme_map[pk] = target_id
+            restored.append(target_id)
+        node["scheme_id_list"] = restored
 
     @classmethod
     def _update_or_create_version_single(cls, tid, tid__template_map):
@@ -342,6 +379,12 @@ class PipelineTemplateWebWrapper(object):
 
         template = template_data_copy["template"]
         refs = template_data_copy["refs"]
+
+        # 编辑器用 0 表示不选择方案。保存前移除占位值，避免创建指向方案 0 的关联。
+        for definition in template.values():
+            for node in definition["tree"][PWE.activities].values():
+                if node[PWE.type] == PWE.SubProcess and node.get("scheme_id_list"):
+                    node["scheme_id_list"] = [int(pk) for pk in node["scheme_id_list"] if pk not in (0, "0")]
 
         temp_id_old_to_new = {}
 
@@ -414,10 +457,10 @@ class PipelineTemplateWebWrapper(object):
 
                 # 替换执行方案 ID
                 for act_id, act in list(template_dict["tree"][PWE.activities].items()):
-                    if act[PWE.type] == PWE.SubProcess and act.get("scheme_id_list"):
+                    # 已复用的公共流程使用目标环境方案，不参与包内 ID 替换。
+                    if act[PWE.type] == PWE.SubProcess and act.get("scheme_id_list") and act["template_id"] in template:
                         act["scheme_id_list"] = [
-                            scheme_id_old_to_new.get(old_scheme_id, old_scheme_id)
-                            for old_scheme_id in act["scheme_id_list"]
+                            scheme_id_old_to_new[old_scheme_id] for old_scheme_id in act["scheme_id_list"]
                         ]
 
                 # 替换引用子流程版本，仅涉及引用/被引关系的流程需要处理
@@ -450,7 +493,7 @@ class PipelineTemplateWebWrapper(object):
                         logger.exception("scheme node id replace error for template(%s)" % pipeline_template.name)
 
                     unique_id = uniqid()
-                    unique_id__old_scheme_id_map[unique_id] = scheme_data["id"]
+                    unique_id__old_scheme_id_map[unique_id] = int(scheme_data["id"])
                     scheme_objs_to_be_created.append(
                         TemplateScheme(
                             template_id=pipeline_template.id,
@@ -469,7 +512,6 @@ class PipelineTemplateWebWrapper(object):
                         old_scheme_id = unique_id__old_scheme_id_map[scheme_data["unique_id"]]
                         scheme_id_old_to_new[old_scheme_id] = scheme_data["id"]
         else:
-
             # 1. replace subprocess template id
             tid_to_reuse = tid_to_reuse or {}
             scheme_id_old_to_new = {}
@@ -502,12 +544,26 @@ class PipelineTemplateWebWrapper(object):
                 pipeline_web_tree.clean()
                 origin_data[tid] = pipeline_web_tree.origin_data
 
-            cls._update_or_create_version(template, cls._update_order_from_refs(refs, tid_to_reuse))
-
-            # override
-            for tid, template_dict in list(template.items()):
+            # 先落库子流程，再把父流程的方案指向实际目标，最后生成父流程快照。
+            saved = {}
+            order = cls._update_order_from_refs(refs, tid_to_reuse)
+            referenced = set(order)
+            for tid in order + [key for key in template if key not in referenced]:
+                template_dict = template[tid]
+                for node in template_dict["tree"][PWE.activities].values():
+                    if node[PWE.type] != PWE.SubProcess or not node.get("scheme_id_list"):
+                        continue
+                    child_id = node["template_id"]
+                    if child_id not in template:
+                        continue  # 已绑定外部公共流程，沿用目标环境的方案。
+                    if tid not in referenced or child_id not in saved:
+                        raise SchemeImportError(gettext_lazy("导入文件的子流程引用关系不完整，请重新导出"))
+                    cls._restore_schemes(node, saved[child_id], template[child_id], scheme_id_old_to_new)
+                if tid in referenced:
+                    cls._update_or_create_version_single(tid, template)
                 defaults = cls._kwargs_for_template_dict(template_dict, include_str_id=False)
                 pipeline_template, _ = PipelineTemplate.objects.update_or_create(template_id=tid, defaults=defaults)
+                saved[tid] = pipeline_template
                 temp_id_old_to_new[template_dict.get("old_id", tid)] = tid
 
                 # create node in template

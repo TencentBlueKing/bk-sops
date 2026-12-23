@@ -10,24 +10,21 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from django.dispatch import receiver
 from django.db.models.signals import post_save
+from django.dispatch import receiver
 
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
-from gcloud.iam_auth.resource_creator_action.utils import (
-    register_grant_resource_creator_actions, register_batch_grant_resource_creator_actions
-)
+from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit, grant_templates_on_commit
+from gcloud.tasktmpl3.models import TaskTemplate
 
 
 @receiver(post_save, sender=TaskTemplate)
 def flow_resource_creator_action_handler(sender, instance, created, **kwargs):
-    register_grant_resource_creator_actions(instance, IAMMeta.FLOW_RESOURCE, with_ancestors=True)
+    if created and not kwargs.get("raw"):
+        grant_on_commit(instance, IAMMeta.FLOW_RESOURCE)
 
 
 @receiver(batch_create, sender=TaskTemplate)
 def flow_batch_resource_creator_action_handler(sender, instance, creator, **kwargs):
-    if isinstance(instance, list):
-        #  batch register
-        register_batch_grant_resource_creator_actions(instance, IAMMeta.FLOW_RESOURCE, creator, with_ancestors=True)
+    grant_templates_on_commit(instance, IAMMeta.FLOW_RESOURCE)

@@ -324,6 +324,7 @@
     import { mapActions, mapState, mapMutations } from 'vuex'
     import atomFilter from '@/utils/atomFilter.js'
     import tools from '@/utils/tools.js'
+    import { subflowPreviewScope } from '../subflowPreviewScope.js'
     import BasicInfo from './BasicInfo.vue'
     import InputParams from './InputParams.vue'
     import JsonschemaInputParams from './JsonschemaInputParams.vue'
@@ -335,6 +336,7 @@
     import bus from '@/utils/bus.js'
     import permission from '@/mixins/permission.js'
     import formSchema from '@/utils/formSchema.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
 
     export default {
         name: 'NodeConfig',
@@ -662,8 +664,7 @@
                         // 输入参数
                         $.atoms[plugin] = {}
                         const renderFrom = forms.renderform
-                        /* eslint-disable-next-line */
-                        eval(renderFrom)
+                        executePluginForm(renderFrom, plugin, this)
                     } else {
                         $.atoms[plugin] = inputs
                     }
@@ -696,14 +697,10 @@
                 try {
                     const schemeIds = this.basicInfo.schemeIdList.filter(item => item)
                     const params = {
+                        ...subflowPreviewScope(this.$route, this.isCommonTpl),
                         template_id: tpl,
                         scheme_id_list: schemeIds,
                         version
-                    }
-                    if (this.isCommonTpl) {
-                        params.template_source = 'common'
-                    } else {
-                        params.project_id = this.project_id
                     }
                     const resp = await this.loadSubflowConfig(params)
                     // 子流程的输入参数包括流程引用的变量、自定义变量和未被引用的变量

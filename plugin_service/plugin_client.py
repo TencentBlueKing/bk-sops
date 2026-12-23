@@ -14,6 +14,7 @@ import copy
 import json
 import logging
 import os
+import time
 
 import requests
 from django.core.files.uploadedfile import UploadedFile
@@ -24,8 +25,11 @@ from . import env
 from .client_decorators import check_use_plugin_service, data_parser, json_response_decoder
 from .conf import PLUGIN_CLIENT_LOGGER
 from .exceptions import PluginServiceException, PluginServiceNotUse
+from .utils import dump_masked, handle_plain_message, mask_headers, mask_url_query
 
 logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
+
+LOG_HEADER_ALLOWLIST = ("content-type", "x-bk-tenant-id")
 
 
 class PluginServiceApiClient:
@@ -386,57 +390,118 @@ class PluginServiceApiClient:
         return url, headers
 
     @staticmethod
-    def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
-        """请求API接口,失败进行重试"""
+    def _build_masked_log_context(kwargs, sensitive_data=None):
+        log_kwargs = {}
+        headers = kwargs.get("headers")
+        if headers is not None:
+            log_kwargs["headers"] = mask_headers(headers, allowlist=LOG_HEADER_ALLOWLIST)
 
-        # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
-        sensitive_data = kwargs.pop("sensitive_data", None)
+        if "params" in kwargs and kwargs["params"] is not None:
+            log_kwargs["params"] = dump_masked(kwargs["params"])
 
-        # 构造日志消息（对敏感信息进行掩码处理）
-        log_kwargs = copy.deepcopy(kwargs)
-
-        # 如果有 sensitive_data，则替换 log_kwargs["data"] 中的 data 字段（用于日志掩码）
-        if sensitive_data:
-            raw_data = log_kwargs.get("data")
-            if raw_data:
-                # 统一转换为字典处理
-                if isinstance(raw_data, str):
+        raw_data = kwargs.get("data")
+        if raw_data is not None:
+            data_for_log = copy.deepcopy(raw_data)
+            if sensitive_data:
+                if isinstance(data_for_log, str):
                     try:
-                        data_dict = json.loads(raw_data)
+                        data_dict = json.loads(data_for_log)
                     except Exception:
-                        # 预期不会遇到这种情况，如果真有遇到这种情况，默认会在日志里面打印，方便追踪问题
                         data_dict = None
                 else:
-                    data_dict = raw_data
+                    data_dict = data_for_log
 
-                # 将 data 字段替换为掩码版本
                 if isinstance(data_dict, dict) and "data" in data_dict:
                     data_dict["data"] = sensitive_data
-                    # 写回 log_kwargs，保持原有类型
-                    if isinstance(raw_data, str):
-                        log_kwargs["data"] = json.dumps(data_dict)
-                    else:
-                        log_kwargs["data"] = data_dict
+                    data_for_log = json.dumps(data_dict) if isinstance(raw_data, str) else data_dict
+            log_kwargs["data"] = dump_masked(data_for_log)
 
-        message = f"request url {url} with method {method} and kwargs {log_kwargs}".replace(
-            env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******"
-        )
-        if env.PAASV3_APIGW_API_TOKEN:
-            message = message.replace(env.PAASV3_APIGW_API_TOKEN, "******")
+        if "json" in kwargs and kwargs["json"] is not None:
+            log_kwargs["json"] = dump_masked(kwargs["json"])
+
+        if "files" in kwargs and isinstance(kwargs["files"], dict):
+            log_kwargs["files"] = {
+                k: v[0] if isinstance(v, tuple) and v else "<file>" for k, v in kwargs["files"].items()
+            }
+
+        return log_kwargs
+
+    @staticmethod
+    def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
+        """请求API接口,失败进行重试"""
+        # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
+        sensitive_data = kwargs.pop("sensitive_data", None)
+        masked_url = mask_url_query(url)
+        log_context = PluginServiceApiClient._build_masked_log_context(kwargs, sensitive_data=sensitive_data)
 
         if not retry:
-            logger.info(f"[PluginServiceApiClient] {message}")
-            return getattr(requests, method)(url, **kwargs)
-
-        for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
+            start_time = time.monotonic()
             try:
-                logger.info(f"[PluginServiceApiClient] {message}")
                 result = getattr(requests, method)(url, **kwargs)
-                result.raise_for_status()
-                break
+                duration_ms = int((time.monotonic() - start_time) * 1000)
+                logger.info(
+                    "[PluginServiceApiClient] method=%s url=%s status=%s duration_ms=%s invoke_num=%s context=%s",
+                    method,
+                    masked_url,
+                    result.status_code,
+                    duration_ms,
+                    1,
+                    log_context,
+                )
+                return result
             except Exception as e:
+                duration_ms = int((time.monotonic() - start_time) * 1000)
                 logger.error(
-                    f"[PluginServiceApiClient] request api error, invoke_num: {invoke_num}, error: {str(e)}, {message}"
+                    "[PluginServiceApiClient] request api error, method=%s url=%s status=%s duration_ms=%s "
+                    "invoke_num=%s error=%s context=%s",
+                    method,
+                    masked_url,
+                    None,
+                    duration_ms,
+                    1,
+                    handle_plain_message(str(e)),
+                    log_context,
+                )
+                raise
+
+        result = None
+        last_error = None
+        max_attempts = max(1, int(env.BKAPP_INVOKE_PAAS_RETRY_NUM))
+        for invoke_num in range(1, max_attempts + 1):
+            start_time = time.monotonic()
+            result = None
+            try:
+                result = getattr(requests, method)(url, **kwargs)
+                duration_ms = int((time.monotonic() - start_time) * 1000)
+                logger.info(
+                    "[PluginServiceApiClient] method=%s url=%s status=%s duration_ms=%s invoke_num=%s context=%s",
+                    method,
+                    masked_url,
+                    result.status_code,
+                    duration_ms,
+                    invoke_num,
+                    log_context,
+                )
+                result.raise_for_status()
+                return result
+            except Exception as e:
+                last_error = e
+                duration_ms = int((time.monotonic() - start_time) * 1000)
+                status_code = getattr(result, "status_code", None)
+                logger.error(
+                    "[PluginServiceApiClient] request api error, method=%s url=%s status=%s duration_ms=%s "
+                    "invoke_num=%s error=%s context=%s",
+                    method,
+                    masked_url,
+                    status_code,
+                    duration_ms,
+                    invoke_num,
+                    handle_plain_message(str(e)),
+                    log_context,
                 )
 
-        return result
+        if result is not None:
+            return result
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError(f"request failed without response: {method} {masked_url}")

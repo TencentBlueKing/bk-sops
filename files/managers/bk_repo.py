@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 import os
+import re
 import uuid
 
 from bkstorages.backends.bkrepo import BKRepoStorage
@@ -21,6 +22,8 @@ from files.managers.base import Manager
 from files.models import BKJobFileCredential, BKJobFileSource
 
 logger = logging.getLogger("root")
+
+SAFE_SHIMS_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class BKRepoManager(Manager):
@@ -43,11 +46,56 @@ class BKRepoManager(Manager):
     def _uniq_id():
         return uuid.uuid3(uuid.uuid1(), uuid.uuid4().hex).hex
 
+    @staticmethod
+    def _normalize_file_name(name):
+        raw_name = "" if name is None else str(name)
+        if "\x00" in raw_name:
+            raise ValueError("invalid file name")
+        normalized = os.path.basename(raw_name.replace("\\", "/")).strip()
+        if not normalized or normalized in {".", ".."}:
+            raise ValueError("invalid file name")
+        return normalized
+
+    @staticmethod
+    def _validate_shims(shims):
+        if shims is None or shims == "":
+            return None
+        if not isinstance(shims, str) or "\\" in shims or "\x00" in shims:
+            raise ValueError("invalid shims")
+        if shims.startswith("/") or shims.endswith("/"):
+            raise ValueError("invalid shims")
+        segments = shims.split("/")
+        for segment in segments:
+            if not segment or segment in {".", ".."} or not SAFE_SHIMS_SEGMENT_PATTERN.match(segment):
+                raise ValueError("invalid shims")
+        return "/".join(segments)
+
+    @staticmethod
+    def _validate_single_segment(value, field_name):
+        text = "" if value is None else str(value)
+        if not text:
+            return ""
+        if "/" in text or "\\" in text or "\x00" in text or text in {".", ".."} or ".." in text:
+            raise ValueError(f"invalid {field_name}")
+        return text
+
     def _get_file_path(self, bk_biz_id, name, uid, shims, with_storage_path=False):
-        path_args = [str(bk_biz_id), uid, name] if not shims else [str(bk_biz_id), shims, uid, name]
+        safe_biz_id = self._validate_single_segment(bk_biz_id, "bk_biz_id")
+        safe_uid = self._validate_single_segment(uid, "uid")
+        safe_name = self._normalize_file_name(name)
+        safe_shims = self._validate_shims(shims)
+
+        path_args = (
+            [safe_biz_id, safe_uid, safe_name] if not safe_shims else [safe_biz_id, safe_shims, safe_uid, safe_name]
+        )
         if with_storage_path:
             path_args = [self.storage.client.project, self.storage.client.bucket] + path_args
-        return os.path.join(*path_args)
+
+        joined = os.path.join(*path_args)
+        normalized = os.path.normpath(joined)
+        if normalized.startswith("/") or normalized == ".." or ".." in normalized.split(os.sep):
+            raise ValueError("invalid file path")
+        return joined
 
     def generate_temporary_url(self, bk_biz_id, name, shims=None):
         # 获取临时上传链接
@@ -58,10 +106,11 @@ class BKRepoManager(Manager):
 
     def save(self, name, content, shims=None, max_length=None, **kwargs):
         # TODO: 后续等制品库支持前端上传，则不需要通过后端进行文件上传
+        safe_name = self._normalize_file_name(name)
         uid = self._uniq_id()
-        file_path = self._get_file_path("", name, uid, shims)
+        file_path = self._get_file_path("", safe_name, uid, shims)
         self.storage.save(file_path, content)
-        return {"type": "bk_repo", "tags": {"uid": uid, "shims": shims, "name": name}}
+        return {"type": "bk_repo", "tags": {"uid": uid, "shims": shims, "name": safe_name}}
 
     def push_files_to_ips(
         self,

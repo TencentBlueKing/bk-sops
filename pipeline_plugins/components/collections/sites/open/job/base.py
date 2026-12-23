@@ -35,11 +35,12 @@ from functools import partial
 
 from django.utils.translation import gettext_lazy as _
 from pipeline.core.flow import StaticIntervalGenerator
-from pipeline.core.flow.io import IntItemSchema, StringItemSchema
+from pipeline.core.flow.io import ArrayItemSchema, IntItemSchema, ObjectItemSchema, StringItemSchema
 
 from env import JOB_LOG_VAR_SEARCH_CUSTOM_PATTERNS
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
+from gcloud.exceptions import APIError
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
@@ -106,6 +107,38 @@ def get_sops_var_dict_from_log_text(log_text, service_logger):
     return sops_var_dict
 
 
+def _validate_node_job_response(response, api):
+    # 业务失败沿用原有的错误信息处理，成功响应必须包含可解析的数据。
+    if not isinstance(response, dict) or not isinstance(response.get("result"), bool):
+        raise APIError(system="job", api=api, message="missing or invalid result")
+    if response["result"] and not isinstance(response.get("data"), dict):
+        raise APIError(system="job", api=api, message="missing or invalid data")
+
+
+def _validate_node_job_host(step, host):
+    if not isinstance(host, dict) or step.get("step_instance_id") is None or host.get("bk_cloud_id") is None:
+        raise APIError(system="job", api="get_job_instance_status", message="invalid step or IP result")
+    # IPv6 模式支持仅按主机 ID 查询。
+    if not host.get("ip") and not (settings.ENABLE_IPV6 and host.get("bk_host_id")):
+        raise APIError(system="job", api="get_job_instance_status", message="missing IP or host ID")
+
+
+def _node_job_log_content(data):
+    content = data.get("log_content")
+    # JOB 只在脚本有输出时设置 log_content。缺少日志类型时仍须有明确的日志字段。
+    log_type = data.get("log_type")
+    if type(log_type) is int and log_type == 1 and content is None and data.get("file_logs") is None:
+        return ""
+    if isinstance(content, str) and (content or data.get("file_logs") is None):
+        return content
+    files = data.get("file_logs")
+    if not isinstance(files, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("log_content"), str) for item in files
+    ):
+        raise APIError(system="job", api="get_job_instance_ip_log", message="invalid log_content or file_logs")
+    return "\n".join(item["log_content"] for item in files if item["log_content"])
+
+
 def get_job_instance_log(
     tenant_id,
     client,
@@ -114,9 +147,12 @@ def get_job_instance_log(
     bk_biz_id,
     target_ip=None,
     job_scope_type=JobBizScopeType.BIZ.value,
+    *,
+    for_node_log=False,
 ):
     """
     获取作业日志：获取某个ip每个步骤的日志
+    :param for_node_log: 节点日志按所有实例汇总目标 IP 的匹配结果，并读取文件分发日志
     :param client:
     :param service_logger: 组件日志对象
     :param job_instance_id: 作业实例id
@@ -164,6 +200,8 @@ def get_job_instance_log(
     get_job_instance_status_return = client.api.get_job_instance_status(
         get_job_instance_status_kwargs, headers={"X-Bk-Tenant-Id": tenant_id}
     )
+    if for_node_log:
+        _validate_node_job_response(get_job_instance_status_return, "get_job_instance_status")
     if not get_job_instance_status_return["result"]:
         message = handle_api_error(
             __group_name__,
@@ -175,16 +213,33 @@ def get_job_instance_log(
         return {"result": False, "message": message}
     # 根据每个步骤的IP（可能有多个），循环查询作业执行日志
     log_list = []
-    for step_instance in get_job_instance_status_return["data"]["step_instance_list"]:
+    matched_target_ip = False
+    status_data = get_job_instance_status_return["data"]
+    if for_node_log and not isinstance(status_data.get("step_instance_list"), list):
+        raise APIError(system="job", api="get_job_instance_status", message="invalid step_instance_list")
+    for step_instance in status_data["step_instance_list"]:
+        if for_node_log and (
+            not isinstance(step_instance, dict) or not isinstance(step_instance.get("step_ip_result_list"), list)
+        ):
+            raise APIError(system="job", api="get_job_instance_status", message="invalid step_ip_result_list")
         if not step_instance.get("step_ip_result_list"):
             continue
         # 为了防止查询时间过长，每个步骤只取一个IP的日志进行记录
         step_ip_result = None
         if target_ip:
             for ip_result in step_instance["step_ip_result_list"]:
+                if for_node_log:
+                    # 仅有主机 ID 的记录无法按 IP 匹配。缺少两种标识时仍视为异常响应。
+                    if not isinstance(ip_result, dict) or not (ip_result.get("ip") or ip_result.get("bk_host_id")):
+                        raise APIError(system="job", api="get_job_instance_status", message="invalid IP result")
+                    if not ip_result.get("ip"):
+                        continue
                 if ip_result["ip"] == target_ip:
                     step_ip_result = ip_result
+                    matched_target_ip = True
             if step_ip_result is None:
+                if for_node_log:
+                    continue
                 message = _(
                     f"执行历史请求失败: IP:[{target_ip}], 不属于IP列表: "
                     f"[{','.join([instance['ip'] for instance in step_instance['step_ip_result_list']])}]"
@@ -194,6 +249,8 @@ def get_job_instance_log(
                 return {"result": False, "message": message}
         else:
             step_ip_result = step_instance["step_ip_result_list"][0]
+        if for_node_log:
+            _validate_node_job_host(step_instance, step_ip_result)
         get_job_instance_ip_log_kwargs = {
             "bk_scope_type": job_scope_type,
             "bk_scope_id": str(bk_biz_id),
@@ -212,6 +269,8 @@ def get_job_instance_log(
         get_job_instance_ip_log_kwargs_return = client.api.get_job_instance_ip_log(
             get_job_instance_ip_log_kwargs, headers={"X-Bk-Tenant-Id": tenant_id}
         )
+        if for_node_log:
+            _validate_node_job_response(get_job_instance_ip_log_kwargs_return, "get_job_instance_ip_log")
         if not get_job_instance_ip_log_kwargs_return["result"]:
             message = handle_api_error(
                 __group_name__,
@@ -221,10 +280,13 @@ def get_job_instance_log(
             )
             service_logger.warning(message)
             return {"result": False, "message": message}
-        log_content = get_job_instance_ip_log_kwargs_return["data"]["log_content"]
+        log_data = get_job_instance_ip_log_kwargs_return["data"]
+        log_content = _node_job_log_content(log_data) if for_node_log else log_data["log_content"]
         if log_content:
             log_list.append(str(log_content))
     log_text = "\n".join(log_list)
+    if for_node_log:
+        return {"result": True, "data": log_text, "matched_target_ip": matched_target_ip}
     return {"result": True, "data": log_text}
 
 
@@ -234,6 +296,59 @@ def get_ip_from_step_ip_result(step_ip_result):
         ip = step_ip_result.get("ipv6", "")
     # 防止极端情况下，ipv6 仍然不可用
     return ip or ""
+
+
+class JobIPGroupSchema(ObjectItemSchema):
+    def __init__(self, description, property_schemas=None):
+        super().__init__(description=description, property_schemas=property_schemas or {})
+
+    def as_dict(self):
+        schema = super().as_dict()
+        schema["additionalProperties"] = StringItemSchema(description=_("该标签下以逗号分隔的 IP")).as_dict()
+        return schema
+
+
+class JobLogOutputSchema(ObjectItemSchema):
+    def __init__(self, description):
+        super().__init__(description=description, property_schemas={})
+
+    def as_dict(self):
+        schema = super().as_dict()
+        schema["additionalProperties"] = StringItemSchema(description=_("日志中该变量名对应的字符串值")).as_dict()
+        return schema
+
+
+def job_tagged_ip_schema(grouped):
+    if not grouped:
+        return JobIPGroupSchema(description=_("按 JOB 步骤执行标签分组，键为标签，值为逗号分隔的 IP"))
+
+    def status_schema(description, desc_key="DESC"):
+        return ObjectItemSchema(
+            description=description,
+            property_schemas={
+                desc_key: StringItemSchema(description=_("执行状态说明")),
+                "TAGS": JobIPGroupSchema(
+                    description=_("按标签分组的 IP，多个 IP 用逗号分隔"),
+                    property_schemas={"ALL": StringItemSchema(description=_("该状态下的全部 IP"))},
+                ),
+            },
+        )
+
+    return ObjectItemSchema(
+        description=_("按执行结果和步骤标签分组的 IP"),
+        property_schemas={
+            "name": StringItemSchema(description=_("分组名称")),
+            "key": StringItemSchema(description=_("输出变量名")),
+            "value": ObjectItemSchema(
+                description=_("按执行结果分组"),
+                property_schemas={
+                    "SUCCESS": status_schema(_("执行成功")),
+                    "SCRIPT_NOT_ZERO_EXIT_CODE": status_schema(_("脚本返回值非零")),
+                    "OTHER_FAILED": status_schema(_("其他异常"), "desc"),
+                },
+            ),
+        },
+    )
 
 
 def get_job_tagged_ip_dict(
@@ -618,6 +733,12 @@ class JobService(BasePluginService):
                 type="string",
                 schema=StringItemSchema(description=_("提交的任务在 JOB 平台的 URL")),
             ),
+            self.OutputItem(
+                name=_("JOB 任务名称"),
+                key="job_inst_name",
+                type="string",
+                schema=StringItemSchema(description=_("提交的任务在 JOB 平台的实例名称")),
+            ),
         ]
 
 
@@ -627,6 +748,59 @@ class JobScheduleService(JobService):
     interval = StaticIntervalGenerator(5)
 
     need_show_failure_inst_url = False
+
+    def outputs_format(self):
+        outputs = [
+            self.OutputItem(
+                name=_("总任务数"),
+                key="task_count",
+                type="int",
+                schema=IntItemSchema(description=_("待提交的文件分发任务总数")),
+            ),
+            self.OutputItem(
+                name=_("请求成功数"),
+                key="request_success_count",
+                type="int",
+                schema=IntItemSchema(description=_("成功提交至 JOB 的任务数")),
+            ),
+            self.OutputItem(
+                name=_("执行成功数"),
+                key="success_count",
+                type="int",
+                schema=IntItemSchema(description=_("在 JOB 执行成功的任务数")),
+            ),
+            self.OutputItem(
+                name=_("任务 ID 列表"),
+                key="job_instance_id_list",
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("提交成功的 JOB 实例 ID 列表"),
+                    item_schema=IntItemSchema(description=_("JOB 实例 ID")),
+                ),
+            ),
+            self.OutputItem(
+                name=_("任务链接列表"),
+                key="job_inst_url",
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("按实例 ID 顺序排列的任务链接"),
+                    item_schema=StringItemSchema(description=_("JOB 任务链接")),
+                ),
+            ),
+        ]
+        if self.need_show_failure_inst_url:
+            outputs.append(
+                self.OutputItem(
+                    name=_("失败任务链接列表"),
+                    key="failure_inst_url",
+                    type="array",
+                    schema=ArrayItemSchema(
+                        description=_("执行失败的 JOB 实例链接列表"),
+                        item_schema=StringItemSchema(description=_("失败任务链接")),
+                    ),
+                )
+            )
+        return outputs
 
     def plugin_schedule(self, data, parent_data, callback_data=None):
         if hasattr(data.outputs, "requests_error") and data.outputs.requests_error:
@@ -877,6 +1051,12 @@ class Jobv3Service(BasePluginService):
                 key="job_inst_url",
                 type="string",
                 schema=StringItemSchema(description=_("提交的任务在 JOB 平台的 URL")),
+            ),
+            self.OutputItem(
+                name=_("JOB 任务名称"),
+                key="job_inst_name",
+                type="string",
+                schema=StringItemSchema(description=_("提交的任务在 JOB 平台的实例名称")),
             ),
         ]
 

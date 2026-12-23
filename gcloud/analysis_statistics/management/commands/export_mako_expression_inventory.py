@@ -27,7 +27,7 @@ from collections import defaultdict
 
 from django.conf import settings
 from django.core.management import BaseCommand, CommandError
-from django.db import close_old_connections, reset_queries
+from django.db import close_old_connections, connection, reset_queries
 from django.db.models import Count, Max
 from django.utils import timezone
 from pipeline.models import Snapshot
@@ -537,9 +537,11 @@ class Command(BaseCommand):
                 pipeline_id = str(row["pipeline_template_id"])
                 parent_key_to_pipeline_id[key] = pipeline_id
                 pipeline_to_parent_keys[pipeline_id].append(key)
-            for row in CommonTemplate.objects.filter(
-                tenant_id=self.tenant_id, pipeline_template_id__in=id_chunk, is_deleted=False
-            ).values("id", "pipeline_template_id"):
+            for row in (
+                CommonTemplate.objects.visible_to(self.tenant_id)
+                .filter(pipeline_template_id__in=id_chunk)
+                .values("id", "pipeline_template_id")
+            ):
                 key = (COMMON, str(row["id"]))
                 pipeline_id = str(row["pipeline_template_id"])
                 parent_key_to_pipeline_id[key] = pipeline_id
@@ -752,7 +754,12 @@ class Command(BaseCommand):
             return ""
 
     def _release_idle_memory(self):
-        close_old_connections()
+        # ``close_old_connections()`` closes connections that have reached
+        # their maximum age. Closing the active connection inside an atomic
+        # block (for example, Django ``TestCase`` or a caller-managed
+        # transaction) marks it for rollback and breaks the next batch query.
+        if not connection.in_atomic_block:
+            close_old_connections()
         if settings.DEBUG:
             reset_queries()
         gc.collect()

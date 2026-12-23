@@ -12,15 +12,16 @@ specific language governing permissions and limitations under the License.
 """
 from django.conf import settings
 from drf_yasg.utils import swagger_auto_schema
-from iam import Action, Subject
-from iam.shortcuts import allow_or_raise_auth_failed
-from rest_framework import permissions, serializers
+from rest_framework import permissions, serializers, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
-from gcloud.taskflow3.domains.node_log import NodeLogDataSourceFactory
+from gcloud.iam_auth.models import Action, Subject
+from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
+from gcloud.taskflow3.domains.node_log import NodeLogDataSourceFactory, validate_node_log_params
+from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.utils.handlers import handle_plain_log
 
 
@@ -59,6 +60,23 @@ class EngineV2NodeLogView(APIView):
     )
     @action(methods=["GET"], detail=True)
     def get(self, request, project_id, task_id, node_id, version):
+        try:
+            validate_node_log_params(node_id, version)
+        except ValueError as e:
+            return Response({"result": False, "message": str(e), "data": None}, status=status.HTTP_400_BAD_REQUEST)
+
+        task = TaskFlowInstance.objects.filter(
+            id=task_id,
+            project_id=project_id,
+            project__tenant_id=request.user.tenant_id,
+            is_deleted=False,
+        ).first()
+        if not task or not task.has_node(node_id):
+            return Response(
+                {"result": False, "message": f"task[{task_id}] does not have node[{node_id}]", "data": None},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
         page = request.query_params.get("page", self.DEFAULT_PAGE)
         page_size = request.query_params.get("page_size", self.DEFAULT_PAGE_SIZE)
         data_source = NodeLogDataSourceFactory(settings.NODE_LOG_DATA_SOURCE).data_source

@@ -14,13 +14,18 @@ specific language governing permissions and limitations under the License.
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from blue_krill.encrypt.handler import EncryptHandler
+from blueapps.contrib.encrypt import CIPHER_PREFIX
+from cryptography.fernet import Fernet
 from django.core.management.base import CommandError
+from django.test import override_settings
 
 from gcloud.apigw import apps as apigw_apps
 from gcloud.apigw.management.commands import sync_saas_apigw
@@ -28,6 +33,7 @@ from gcloud.apigw.management.commands import sync_saas_apigw
 
 class SyncSaasApigwTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(override_settings(SYNC_APIGW_MCP_SERVERS=True))
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
         self.command = sync_saas_apigw.Command(stdout=self.stdout, stderr=self.stderr)
@@ -50,6 +56,7 @@ class SyncSaasApigwTest(unittest.TestCase):
                 "sync_resource_docs_by_archive",
                 "create_version_and_release_apigw",
                 "grant_apigw_permissions",
+                "sync_apigw_stage_mcp_servers",
                 "fetch_apigw_public_key",
             ],
         )
@@ -81,15 +88,25 @@ class SyncSaasApigwTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 0)
         self.assertEqual(self.stderr.getvalue(), "")
 
+    @override_settings(SYNC_APIGW_MCP_SERVERS=False)
+    @patch.object(sync_saas_apigw, "call_command")
+    def test_legacy_gateway_still_releases_and_fetches_public_key(self, call_command):
+        self.command.handle()
+        commands = [call.args[0] for call in call_command.call_args_list]
+        self.assertNotIn("sync_apigw_stage_mcp_servers", commands)
+        self.assertEqual(
+            commands[-3:], ["create_version_and_release_apigw", "grant_apigw_permissions", "fetch_apigw_public_key"]
+        )
+
     def test_required_gateway_key_failure_still_stops_sync(self):
         for error in (SystemExit(1), CommandError("public key missing"), RuntimeError("request failed")):
             with self.subTest(error=type(error).__name__):
-                with patch.object(sync_saas_apigw, "call_command", side_effect=[None] * 6 + [error]) as call_command:
+                with patch.object(sync_saas_apigw, "call_command", side_effect=[None] * 7 + [error]) as call_command:
                     with self.assertRaises(type(error)) as raised:
                         self.command.handle()
                 self.assertIs(raised.exception, error)
                 self.assertEqual(call_command.call_args.args[0], "fetch_apigw_public_key")
-                self.assertEqual(call_command.call_count, 7)
+                self.assertEqual(call_command.call_count, 8)
 
     @patch("gcloud.conf.settings.ESB_GET_CLIENT_BY_USER")
     def test_application_startup_does_not_fetch_esb_public_key(self, esb_client):
@@ -100,51 +117,136 @@ class SyncSaasApigwTest(unittest.TestCase):
         esb_client.assert_not_called()
 
 
+class AppSecretTest(unittest.TestCase):
+    def test_legacy_secret_is_decrypted_before_config_captures_iam_credentials(self):
+        secret = Fernet.generate_key()
+        handler = EncryptHandler(encrypt_cipher_type="FernetCipher", secret_key=secret)
+        for name in ("APP_TOKEN", "BKPAAS_APP_SECRET"):
+            with self.subTest(name=name):
+                # 使用新进程，防止测试进程已缓存的 config 掩盖首次导入时的读取顺序。
+                result = subprocess.run(
+                    [sys.executable, "-c", "import config; assert config.SECRET_KEY == 'test-secret'"],
+                    cwd=Path(__file__).resolve().parents[3],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "BKPAAS_ENCRYPT_SECRET_KEY": secret.decode(),
+                        "BKPAAS_ENCRYPTED_ENV_KEYS": name,
+                        name: CIPHER_PREFIX + handler.encrypt("test-secret"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PreReleaseTest(unittest.TestCase):
+    # 仅用于测试的合法 Fernet 密钥：44 位 URL-safe Base64，解码后 32 字节
+    callback_key = "A" * 43 + "="
     commands = [
         "migrate",
+        "ensure_iam_v4_model",
         "createcachetable",
         "update_component_models",
         "update_variable_models",
         "sync_saas_apigw",
         "register_bksops_notice",
         "sync_webhook_events",
+        "sync_agent",
+        "init_tenant",
     ]
 
-    def run_pre_release(self, fail_command=""):
+    def run_pre_release(self, fail_command="", callback_key=callback_key, kms_key=None, extra_env=None):
         # Replace python so no real migration, gateway or notification can run.
+        # 密钥检查通过 `python -` 执行，交给真实解释器运行，确保测的是脚本里的检查逻辑。
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             python = root / "python"
             python.write_text(
                 "#!/bin/bash\n"
+                'if [ "$1" = "-" ]; then exec "$TEST_REAL_PYTHON" -; fi\n'
                 'printf "%s\\n" "$2" >> "$TEST_COMMAND_LOG"\n'
                 'if [ "$2" = "$TEST_FAIL_COMMAND" ]; then exit 23; fi\n'
             )
             python.chmod(0o755)
             log = root / "commands.log"
+            env = {
+                "PATH": directory + os.pathsep + os.defpath,
+                "TEST_COMMAND_LOG": str(log),
+                "TEST_FAIL_COMMAND": fail_command,
+                "TEST_REAL_PYTHON": sys.executable,
+            }
+            if callback_key is not None:
+                env["BKAPP_CALLBACK_KEY"] = callback_key
+            if extra_env:
+                env.update(extra_env)
+            if kms_key is not None:
+                decrypt_module = root / "blueapps" / "contrib" / "encrypt.py"
+                decrypt_module.parent.mkdir(parents=True)
+                (root / "blueapps" / "__init__.py").touch()
+                (decrypt_module.parent / "__init__.py").touch()
+                decrypt_module.write_text(
+                    "import os\n"
+                    "def decrypt_encrypted_environment():\n"
+                    '    os.environ["BKAPP_CALLBACK_KEY"] = os.environ["TEST_KMS_CALLBACK_KEY"]\n'
+                )
+                env.update(BKPAAS_KMS_ENABLED="true", TEST_KMS_CALLBACK_KEY=kms_key)
             result = subprocess.run(
                 ["/bin/bash", str(Path(__file__).resolve().parents[3] / "bin/pre_release")],
                 cwd=directory,
-                env={
-                    "PATH": directory + os.pathsep + os.defpath,
-                    "TEST_COMMAND_LOG": str(log),
-                    "TEST_FAIL_COMMAND": fail_command,
-                },
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
-            return result.returncode, log.read_text().splitlines()
+            commands = log.read_text().splitlines() if log.exists() else []
+            return result.returncode, commands, result.stderr
 
     def test_success_runs_all_initialization_steps(self):
-        code, commands = self.run_pre_release()
+        code, commands, _stderr = self.run_pre_release()
         self.assertEqual(code, 0)
         self.assertEqual(commands, self.commands)
 
     def test_failure_stops_at_failed_step_and_preserves_exit_code(self):
         for index, command in enumerate(self.commands):
             with self.subTest(command=command):
-                code, commands = self.run_pre_release(command)
+                code, commands, _stderr = self.run_pre_release(command)
                 self.assertEqual(code, 23)
                 self.assertEqual(commands, self.commands[: index + 1])
+
+    def test_legacy_encrypted_callback_key_is_decrypted_before_check(self):
+        secret = Fernet.generate_key()
+        handler = EncryptHandler(encrypt_cipher_type="FernetCipher", secret_key=secret)
+        code, commands, stderr = self.run_pre_release(
+            callback_key=CIPHER_PREFIX + handler.encrypt(self.callback_key),
+            extra_env={
+                "BKPAAS_ENCRYPT_SECRET_KEY": secret.decode(),
+                "BKPAAS_ENCRYPTED_ENV_KEYS": "BKAPP_CALLBACK_KEY",
+            },
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(commands, self.commands)
+
+    def test_kms_callback_key_is_decrypted_before_check(self):
+        code, commands, _stderr = self.run_pre_release(callback_key=None, kms_key=self.callback_key)
+        self.assertEqual(code, 0)
+        self.assertEqual(commands, self.commands)
+
+    def test_invalid_decrypted_callback_key_stops_before_migrate(self):
+        code, commands, stderr = self.run_pre_release(callback_key=None, kms_key="invalid")
+        self.assertEqual(code, 1)
+        self.assertEqual(commands, [])
+        self.assertIn("32", stderr)
+
+    def test_missing_callback_key_stops_before_migrate(self):
+        code, commands, stderr = self.run_pre_release(callback_key=None)
+        self.assertEqual(code, 1)
+        self.assertEqual(commands, [])
+        self.assertIn("BKAPP_CALLBACK_KEY", stderr)
+        self.assertIn("Fernet.generate_key()", stderr)
+
+    def test_invalid_callback_key_stops_before_migrate(self):
+        code, commands, stderr = self.run_pre_release(callback_key="not-a-fernet-key")
+        self.assertEqual(code, 1)
+        self.assertEqual(commands, [])
+        self.assertIn("32", stderr)

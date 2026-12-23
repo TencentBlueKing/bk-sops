@@ -455,6 +455,7 @@
 <script>
     import i18n from '@/config/i18n/index.js'
     import tools from '@/utils/tools.js'
+    import { subflowPreviewScope } from '../subflowPreviewScope.js'
     import MemberSelect from '@/components/common/Individualization/MemberSelect.vue'
     import { mapState, mapActions, mapMutations, mapGetters } from 'vuex'
     import { NAME_REG, STRING_LENGTH, INVALID_NAME_CHAR } from '@/constants/index.js'
@@ -648,15 +649,10 @@
                 this.subflowLoading = true
                 try {
                     const data = {
-                        project_id: this.projectId,
+                        ...subflowPreviewScope(this.$route, this.common || this.nodeConfig.template_source === 'common'),
                         template_id: this.basicInfo.tpl,
                         scheme_id_list: this.basicInfo.schemeIdList,
                         version: ''
-                    }
-                    if (this.common || this.nodeConfig.template_source === 'common') {
-                        data.template_source = 'common'
-                    } else {
-                        data.project_id = this.projectId
                     }
                     const resp = await this.loadSubflowConfig(data)
                     this.version = resp.data.version

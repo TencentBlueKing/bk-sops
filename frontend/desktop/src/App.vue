@@ -125,6 +125,11 @@
         watch: {
             '$route': {
                 handler (val, oldVal) {
+                    if (!oldVal) {
+                        // 首次进入时由 mounted 的 initData 加载项目详情，避免重复请求
+                        this.handleRouteChange(this.project_id)
+                        return
+                    }
                     const prevRouterProjectId = oldVal.params.project_id
                     const id = prevRouterProjectId || prevRouterProjectId === 0 ? Number(prevRouterProjectId) : undefined
                     this.handleRouteChange(id)
@@ -286,7 +291,13 @@
             async getProjectDetail () {
                 try {
                     this.projectDetailLoading = true
-                    const projectDetail = await this.loadProjectDetail(this.project_id)
+                    const reexecuteTaskId = this.$route.name === 'taskCreate' && this.$route.query.common
+                        ? this.$route.query.task_id
+                        : undefined
+                    const projectDetail = await this.loadProjectDetail({
+                        id: this.project_id,
+                        reexecuteTaskId
+                    })
                     const projectConfig = await this.getUserProjectConfigs(this.project_id)
                     const { name, id, bk_biz_id, auth_actions, is_disable } = projectDetail
                     this.isProjectDisabled = is_disable

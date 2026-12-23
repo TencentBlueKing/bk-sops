@@ -19,7 +19,12 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.validators import FastCreateTaskValidator
 from gcloud.apigw.views.utils import logger
 from gcloud.common_template.models import CommonTemplate
@@ -32,6 +37,7 @@ from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import FastCreateTaskInterceptor
 from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_name
@@ -41,7 +47,7 @@ from gcloud.utils.strings import standardize_name
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -60,13 +66,14 @@ def fast_create_task(request, project_id):
 
     try:
         pipeline_tree = params["pipeline_tree"]
+        validate_executor_proxy(pipeline_tree, request.user.username)
         pipeline_instance_kwargs = {
             "name": standardize_name(params["name"], TASK_NAME_MAX_LENGTH),
             "creator": request.user.username,
             "pipeline_tree": pipeline_tree,
             "description": params.get("description", ""),
         }
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, PipelineException) as e:
         return {"result": False, "message": "invalid params: %s" % str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
     has_common_subprocess = params.get("has_common_subprocess", False)
@@ -77,7 +84,7 @@ def fast_create_task(request, project_id):
             else TaskTemplate(pipeline_template=None)
         )
         pipeline_instance = TaskFlowInstance.objects.create_pipeline_instance(
-            template=template, **pipeline_instance_kwargs
+            template=template, execution_project=project, **pipeline_instance_kwargs
         )
     except PipelineException as e:
         message = "[API] fast_create_task create pipeline error: %s" % str(e)
@@ -85,7 +92,7 @@ def fast_create_task(request, project_id):
         return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )

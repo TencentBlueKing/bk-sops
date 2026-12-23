@@ -2,6 +2,8 @@
 
 Create a task with a flow template
 
+The common template must be visible to the current tenant and available to the target project. Fixed business IDs in shared templates use the target project's business ID. Visible business variables keep explicitly supplied values. Shared templates and their subprocesses cannot specify node execution proxies.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -10,7 +12,7 @@ Create a task with a flow template
 |---------------|------------|--------|------------------|
 |   bk_biz_id    |   string     |   YES   |  the business ID |
 |   template_id  |   string     |   YES   |  the flow template ID |
-|   template_source | string   | NO    | source of flow，default value is business. business: from business, common: from common flow |
+|   template_source | string   | NO    | Defaults to business. Both business and project select a project template. Use common for a common template. Other values are rejected. |
 |   name         |   string     |   YES   |  task name |
 |   flow_type    |   string     |   NO    |  flow type，common: common flow，common_func：functional flow. Default is common |
 |   constants    |   dict       |   NO    |  global variables，details are described below |
@@ -279,8 +281,8 @@ KEY, the format is like ${key}
 |  source_tag   | string   |      source tag and plugin info, which is not empty when source_type is  component_inputs or component_outputs  |
 |  source_info | dict    |        source info about task node ID  |
 
-### MCP Request Notice
+### Compact responses
 
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
 
-- `data.pipeline_tree` - Pipeline tree information
+The response keeps `data.task_id` and `data.task_url` and omits `data.pipeline_tree`. The header does not change the task creation source.

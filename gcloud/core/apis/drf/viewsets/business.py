@@ -10,6 +10,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import permissions
 
@@ -33,10 +34,13 @@ class BusinessFilter(AllLookupSupportFilterSet):
 
 
 class BusinessSetViewSet(GcloudReadOnlyViewSet):
-    model_multi_tenant_filter = True
     queryset = Business.objects.exclude(status="disabled").exclude(
         life_cycle__in=[Business.LIFE_CYCLE_CLOSE_DOWN, _("停运")]
     )
     serializer_class = BusinessSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_class = BusinessFilter
+
+    @property
+    def model_multi_tenant_filter(self):
+        return settings.ENABLE_MULTI_TENANT_MODE

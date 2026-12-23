@@ -11,14 +11,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from mock import patch, MagicMock, call
-
 from django.test import TestCase
+from mock import MagicMock, call, patch
 
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 
-def mock_get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list):
+def mock_get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list, *, template_id):
     return ["t1_tree_node_1", "t1_tree_node_3"]
 
 

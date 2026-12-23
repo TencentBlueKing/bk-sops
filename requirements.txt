@@ -8,6 +8,7 @@ MarkupSafe==2.1.5
 pytz==2024.2
 
 # Extra
+cachetools==5.5.2
 jsonschema==4.23.0
 django-tastypie==0.15.0
 rsa==4.9
@@ -42,8 +43,11 @@ bk-monitor-report==1.2.2
 # version log
 django-versionlog==1.8.1
 
-# iam sdk
-bk-iam==2.0.3
+# IAM V3: keep the 7.2 direct/ESB clients as well as the gateway transport
+bk-iam==1.3.6
+
+# API gateway client used by IAM V4
+bk-resource==0.4.11
 
 # celery 5
 celery==5.2.7
@@ -56,8 +60,8 @@ importlib-metadata==6.11.0
 # otel
 protobuf==5.29.6
 
-# blueapps
-blueapps[opentelemetry,bkcrypto]==4.16.rc3
+# blueapps - 多租户版，包含KMS支持
+blueapps[opentelemetry,bkcrypto,kms]==4.16rc9
 whitenoise==6.8.2
 raven==6.10.0
 python-json-logger==2.0.7
@@ -72,7 +76,7 @@ fakeredis==2.26.1
 django-test-toolkit==1.1.0
 
 # apigw
-apigw-manager[cryptography]==4.1.0
+apigw-manager[cryptography]==4.2.4
 tldextract==3.1.2
 
 # rsa
@@ -101,3 +105,5 @@ croniter==1.4.1
 
 # bkflow webhook
 bkflow-django-webhook==2.0.2
+
+bkai-init==0.1.7

@@ -239,6 +239,7 @@
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import formSchema from '@/utils/formSchema.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import RenderForm from '@/components/common/RenderForm/RenderForm.vue'
 
     export default {
@@ -549,8 +550,7 @@
                         // 输入参数
                         $.atoms[plugin_code] = {}
                         const renderFrom = resp.data.forms.renderform
-                        /* eslint-disable-next-line */
-                        eval(renderFrom)
+                        executePluginForm(renderFrom, plugin_code, this)
                         const config = $.atoms[plugin_code]
                         const { source_tag } = this.theEditingData
                         const tag = source_tag.split('.')[1]

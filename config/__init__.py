@@ -13,13 +13,18 @@ specific language governing permissions and limitations under the License.
 
 from __future__ import absolute_import
 
-__all__ = ["celery_app", "RUN_VER", "APP_CODE", "SECRET_KEY", "BASE_DIR"]
-
 import os
+
+from blueapps.contrib.encrypt import decrypt_encrypted_environment
+
+# 在导入 Celery 和读取应用身份之前还原旧版敏感变量或 KMS 信封。
+decrypt_encrypted_environment()
+
+__all__ = ["celery_app", "RUN_VER", "APP_CODE", "SECRET_KEY", "BASE_DIR"]
 
 # This will make sure the app is always imported when
 # Django starts so that shared_task will use this app.
-from blueapps.core.celery import celery_app
+from blueapps.core.celery import celery_app  # noqa: E402
 
 
 def get_env_or_raise(key):
