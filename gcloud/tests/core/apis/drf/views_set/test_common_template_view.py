@@ -24,6 +24,7 @@ from pipeline.models import PipelineTemplate, Snapshot
 from gcloud.common_template.models import CommonTemplate
 from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet
 from gcloud.iam_auth import IAMMeta
+from gcloud.tests.utils.login import mock_session_tenant
 
 
 class TestCommonTemplateView(
@@ -40,6 +41,7 @@ class TestCommonTemplateView(
         # 这里显式把测试用户与测试数据统一到 default 租户
         self.superuser.tenant_id = "default"
         self.superuser.save(update_fields=["tenant_id"])
+        mock_session_tenant(self, self.superuser)
         self.iam_instances_patcher = patch(
             "gcloud.core.apis.drf.viewsets.utils.IAMMixin.iam_get_instances_auth_actions", return_value=None
         )

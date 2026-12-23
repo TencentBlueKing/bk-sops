@@ -38,6 +38,8 @@ class ComponentModelTestCase(
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
+        cls.superuser.tenant_id = "tenant-a"
+        cls.superuser.save(update_fields=["tenant_id"])
         cls.components = [
             ComponentModel.objects.create(code="bk_http_request", version="v1.0", name="蓝鲸服务(BK)-HTTP 请求"),
             ComponentModel.objects.create(code="sleep_timer", version="legacy", name="蓝鲸服务(BK)-定时"),
