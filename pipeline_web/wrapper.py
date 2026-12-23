@@ -371,6 +371,12 @@ class PipelineTemplateWebWrapper(object):
         template = template_data_copy["template"]
         refs = template_data_copy["refs"]
 
+        # 编辑器用 0 表示不选择方案。保存前移除占位值，避免创建指向方案 0 的关联。
+        for definition in template.values():
+            for node in definition["tree"][PWE.activities].values():
+                if node[PWE.type] == PWE.SubProcess and node.get("scheme_id_list"):
+                    node["scheme_id_list"] = [int(pk) for pk in node["scheme_id_list"] if pk not in (0, "0")]
+
         temp_id_old_to_new = {}
 
         if not override:
@@ -445,8 +451,7 @@ class PipelineTemplateWebWrapper(object):
                     # 已复用的公共流程使用目标环境方案，不参与包内 ID 替换。
                     if act[PWE.type] == PWE.SubProcess and act.get("scheme_id_list") and act["template_id"] in template:
                         act["scheme_id_list"] = [
-                            scheme_id_old_to_new[int(old_scheme_id)] if int(old_scheme_id) else 0
-                            for old_scheme_id in act["scheme_id_list"]
+                            scheme_id_old_to_new[old_scheme_id] for old_scheme_id in act["scheme_id_list"]
                         ]
 
                 # 替换引用子流程版本，仅涉及引用/被引关系的流程需要处理

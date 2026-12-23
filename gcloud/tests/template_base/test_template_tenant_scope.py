@@ -721,6 +721,16 @@ class CommonSharingTest(TestCase):
         self.assertFalse(result["result"])
         self.assertEqual(TaskTemplate.objects.filter(project=dst).count(), 4)
 
+        # 占位值不是方案主键，不能将它写入方案关联表。
+        tree = data["pipeline_template_data"]["template"][parent.pipeline_template_id]["tree"]
+        next(iter(tree["activities"].values()))["scheme_id_list"] = ["0"]
+        result = TaskTemplate.objects.import_templates(data, False, project_id=dst.pk, operator="bob")
+        self.assertTrue(result["result"], result)
+        for flow in TaskTemplate.objects.filter(pk__in=result["data"]["flows"]):
+            for node in flow.pipeline_template.data["activities"].values():
+                if node["type"] == "SubProcess":
+                    self.assertEqual(node["scheme_id_list"], [])
+
     def test_yaml_override_reuses_common_child_even_with_same_template_id(self):
         self.project_flow(self.project, pk=self.local.pk)
         parent = self.project_flow(self.project)
