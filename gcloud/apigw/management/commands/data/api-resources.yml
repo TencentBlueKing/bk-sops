@@ -41,7 +41,7 @@ paths:
   /create_periodic_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_periodic_task
-      description: 创建周期任务
+      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。模板来源去除首尾空格后只接受 project、business 和 common。前两者统一保存为 project。隐藏业务变量的引用保持不变。
       tags:
         - 限制接口
         - periodic_task
@@ -88,8 +88,8 @@ paths:
                   description: 需要排除（不执行）的节点 ID 列表
                 template_source:
                   type: string
-                  default: business
-                  description: 模板来源，business：业务模板，common：公共流程
+                  default: project
+                  description: 模板来源，project（兼容 business）为项目流程，common 为公共流程
                 scope:
                   type: string
                   default: cmdb_biz
@@ -516,7 +516,7 @@ paths:
   /get_periodic_task_info/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_periodic_task_info
-      description: 查询某个周期任务的详情
+      description: 查询某个周期任务的详情。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
         - periodic_task
@@ -570,7 +570,7 @@ paths:
   /get_periodic_task_list/{bk_biz_id}/:
     get:
       operationId: get_periodic_task_list
-      description: 查询某个业务下所有的周期任务
+      description: 查询某个业务下所有的周期任务。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
         - periodic_task
@@ -1900,7 +1900,7 @@ paths:
   /modify_constants_for_periodic_task/{task_id}/{bk_biz_id}/:
     post:
       operationId: modify_constants_for_periodic_task
-      description: 修改周期任务的全局参数
+      description: 修改周期任务的全局参数。全租户公共流程的隐藏固定业务 ID 始终使用当前项目绑定的业务 ID。隐藏的变量引用保持不变，可见参数仍可修改。
       tags:
         - 通用接口
         - periodic_task
@@ -2578,7 +2578,7 @@ paths:
   /system/create_periodic_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: system_create_periodic_task
-      description: 创建周期任务
+      description: 创建周期任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。模板来源去除首尾空格后只接受 project、business 和 common。前两者统一保存为 project。隐藏业务变量的引用保持不变。
       tags:
         - 限制接口
       responses:
@@ -2722,7 +2722,7 @@ paths:
   /system/get_periodic_task_info/{task_id}/{bk_biz_id}/:
     get:
       operationId: system_get_periodic_task_info
-      description: 查询某个周期任务的详情
+      description: 查询某个周期任务的详情。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
       responses:
@@ -2746,7 +2746,7 @@ paths:
   /system/get_periodic_task_list/{bk_biz_id}/:
     get:
       operationId: system_get_periodic_task_list
-      description: 查询某个业务下所有的周期任务
+      description: 查询某个业务下所有的周期任务。include_edit_info=true 时，若未记录版本、流程已删除或当前租户不可见，is_latest 返回 null，周期任务仍正常返回。
       tags:
         - 通用接口
       responses:
@@ -3156,7 +3156,7 @@ paths:
   /system/modify_constants_for_periodic_task/{task_id}/{bk_biz_id}/:
     post:
       operationId: system_modify_constants_for_periodic_task
-      description: 修改周期任务的全局参数
+      description: 修改周期任务的全局参数。全租户公共流程的隐藏固定业务 ID 始终使用当前项目绑定的业务 ID。隐藏的变量引用保持不变，可见参数仍可修改。
       tags:
         - 通用接口
       responses:
