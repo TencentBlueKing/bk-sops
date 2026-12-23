@@ -169,7 +169,20 @@ def cmdb_business_sync_shutdown_periodic_task():
 
 
 @current_app.task
-def send_periodic_task_notify(executor, tenant_id, notify_type, receivers, title, content):
+def send_periodic_task_notify(executor, *args, **kwargs):
+    # 7.2 生产者发送五个位置参数，7.3 在 executor 后插入了 tenant_id。
+    if len(args) == 4 and not kwargs:
+        args = (None, *args)
+    elif not args and "tenant_id" not in kwargs:
+        kwargs["tenant_id"] = None
+    return _send_periodic_task_notify(executor, *args, **kwargs)
+
+
+def _send_periodic_task_notify(executor, tenant_id, notify_type, receivers, title, content):
+    if tenant_id is None and not settings.ENABLE_MULTI_TENANT_MODE:
+        tenant_id = "default"
+    if not tenant_id:
+        raise ValueError("send_periodic_task_notify requires a tenant")
     try:
         CmsiSender().send(executor, tenant_id, notify_type, receivers, title, content)
     except Exception as e:
