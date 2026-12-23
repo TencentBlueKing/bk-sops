@@ -171,12 +171,15 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
         project_tasks = [t for t in tasks if t.template_source in NON_COMMON_TEMPLATE_TYPES]
         common_tasks = [t for t in tasks if t.template_source == COMMON]
 
-        # 批量获取模板 id->version 映射
+        # 项目流程与公共流程的数字 ID 可以相同，按来源分别匹配版本。
         version_map = {}
         if project_tasks:
             template_ids = list({int(t.template_id) for t in project_tasks})
-            for tmpl in TaskTemplate.objects.filter(id__in=template_ids):
-                version_map[tmpl.id] = tmpl.version
+            templates = TaskTemplate.objects.filter(
+                id__in=template_ids, project__tenant_id=self.request.user.tenant_id, pipeline_template__isnull=False
+            )
+            for tmpl in templates.select_related("pipeline_template"):
+                version_map[(PROJECT, tmpl.id)] = tmpl.version
         if common_tasks:
             template_ids = list({int(t.template_id) for t in common_tasks})
             tenant_id = self.request.user.tenant_id
@@ -185,11 +188,12 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
                 id__in=template_ids, pipeline_template__isnull=False
             )
             for tmpl in templates.select_related("pipeline_template"):
-                version_map[tmpl.id] = tmpl.version
+                version_map[(COMMON, tmpl.id)] = tmpl.version
 
         matching_ids = []
         for task in tasks:
-            current_version = version_map.get(int(task.template_id))
+            source = PROJECT if task.template_source in NON_COMMON_TEMPLATE_TYPES else task.template_source
+            current_version = version_map.get((source, int(task.template_id)))
             if current_version is None or task.template_version is None:
                 continue
             is_expired = task.template_version != current_version

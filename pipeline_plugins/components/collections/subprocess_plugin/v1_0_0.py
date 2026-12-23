@@ -146,7 +146,10 @@ class SubprocessPluginService(BasePluginService):
             template = template_cls(pipeline_template=pipeline_template)
             primitive_template = template_cls.objects.filter(pipeline_template=pipeline_template).first()
             pipeline_instance = TaskFlowInstance.objects.create_pipeline_instance(
-                template=template, independent_subprocess=True, **pipeline_instance_kwargs
+                template=template,
+                independent_subprocess=True,
+                execution_project=parent_task.project,
+                **pipeline_instance_kwargs,
             )
             taskflow_kwargs = {
                 "project_id": parent_data.get_one_of_inputs("project_id"),

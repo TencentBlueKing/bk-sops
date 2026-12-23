@@ -558,7 +558,7 @@ def export_yaml_templates(request: Request):
         template_ids = list(requested_ids)
 
     converter_handler = YamlSchemaConverterHandler("v1")
-    export_kwargs = {"project_id": project_id}
+    export_kwargs = {"project_id": project_id, "for_yaml": True}
     if template_type == "common":
         export_kwargs["tenant_id"] = tenant_id
     try:

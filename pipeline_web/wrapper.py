@@ -122,11 +122,16 @@ class PipelineTemplateWebWrapper(object):
                             child = common_model.objects.usable_by(project, pipeline_id=act["template_id"])
                         except common_model.DoesNotExist as exc:
                             raise PipelineException("Common subprocess is unavailable for this project") from exc
-                        subproc_data = child.get_pipeline_tree_by_version(version)
+                        template = child
                     else:
-                        subproc_data = subprocess_template_model.objects.get(
-                            pipeline_template__template_id=act["template_id"]
-                        ).get_pipeline_tree_by_version(version)
+                        filters = {"pipeline_template__template_id": act["template_id"]}
+                        if project is not None:
+                            filters.update(project=project, is_deleted=False)
+                        try:
+                            template = subprocess_template_model.objects.get(**filters)
+                        except subprocess_template_model.DoesNotExist as exc:
+                            raise PipelineException("Subprocess is unavailable for this project") from exc
+                    subproc_data = template.get_pipeline_tree_by_version(version)
 
                     supplied = set()
                     if "constants" in subproc_data:
@@ -175,7 +180,7 @@ class PipelineTemplateWebWrapper(object):
                     # 根据执行方案创建子流程实例
                     scheme_id_list = act.get("scheme_id_list", [])
                     exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-                        subproc_data, scheme_id_list
+                        subproc_data, scheme_id_list, template_id=template.pipeline_template.id
                     )
                     PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(
                         subproc_data, exclude_task_nodes_id, False
@@ -191,7 +196,7 @@ class PipelineTemplateWebWrapper(object):
         except Exception as e:
             logger.error(
                 f"[unfold_subprocess] pipeline with start_event "
-                f'{pipeline_data.get("start_event", {"id", None})["id"]} error: {e}'
+                f'{pipeline_data.get("start_event", {}).get("id")} error: {e}'
             )
             raise
 

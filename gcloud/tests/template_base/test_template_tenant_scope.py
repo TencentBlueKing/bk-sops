@@ -18,7 +18,9 @@ from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import yaml
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -37,6 +39,7 @@ from gcloud.apigw.views.get_template_list import get_template_list
 from gcloud.apigw.views.modify_template_notify import TemplateNotifyUpdateSerializer, modify_template_notify
 from gcloud.apigw.views.utils import format_template_data, format_template_list_data
 from gcloud.clocked_task.models import ClockedTask
+from gcloud.clocked_task.tasks import parse_exclude_task_nodes_id_from_params
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
@@ -64,6 +67,7 @@ from gcloud.shortcuts.message import send_periodic_task_message
 from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
 from gcloud.taskflow3.models import TaskFlowInstance, TaskFlowInstanceManager
 from gcloud.tasktmpl3.apis.drf.permissions import BatchTemplateFormWithSchemesPermissions
+from gcloud.tasktmpl3.apis.drf.viewsets.batch_form_with_schemes import BatchTemplateFormWithSchemesView
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.django import api as template_base_api
 from gcloud.template_base.apis.drf.permission import SchemeEditPermission
@@ -73,6 +77,7 @@ from gcloud.template_base.domains.importer import TemplateImporter
 from gcloud.template_base.domains.template_manager import TemplateManager
 from gcloud.template_base.models import DefaultTemplateScheme
 from gcloud.tests.taskflow3.test_execution_scope_validation import _build_two_node_tree
+from pipeline_web.preview import preview_template_tree_with_schemes
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 
@@ -489,6 +494,169 @@ class CommonSharingTest(TestCase):
         request.user.tenant_id = "system"
         SchemeEditPermission.scheme_allow_or_raise_auth_failed(request, action="edit")
         self.assertEqual(authorize.call_count, 2)
+
+    def project_flow(self, project, tree=None, **kwargs):
+        definition = PipelineTemplate.objects.create_model(
+            tree or _dummy_pipeline_tree(), name="project", creator="alice"
+        )
+        return TaskTemplate.objects.create(project=project, pipeline_template=definition, **kwargs)
+
+    @staticmethod
+    def with_child(child, source="project", schemes=None):
+        tree = _dummy_pipeline_tree()
+        tree["flows"]["f1"]["target"] = "sub"
+        tree["flows"]["f2"] = {"id": "f2", "source": "sub", "target": "e1"}
+        tree["end_event"]["incoming"] = "f2"
+        tree["activities"]["sub"] = {
+            "name": "child",
+            "version": child.version,
+            "incoming": "f1",
+            "outgoing": "f2",
+            "type": "SubProcess",
+            "id": "sub",
+            "optional": False,
+            "template_source": source,
+            "template_id": child.pipeline_template_id,
+            "constants": {},
+            "scheme_id_list": schemes or [],
+        }
+        return tree
+
+    def test_project_children_checked_at_save_and_expansion(self):
+        same_tenant = Project.objects.create(name="another", tenant_id="tenant-a", creator="alice", bk_biz_id=103)
+        for project, deleted in [
+            (self.project, False),
+            (same_tenant, False),
+            (self.other, False),
+            (self.project, True),
+        ]:
+            child = self.project_flow(project, is_deleted=deleted)
+            submitted = self.with_child(child)
+            submitted["activities"]["sub"]["template_id"] = str(child.pk)
+            if project == self.project and not deleted:
+                CommonTemplate.objects.validate_subprocess_scope(submitted, "tenant-a", None, project=self.project)
+                tree = self.with_child(child)
+                PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+                self.assertIn("pipeline", tree["activities"]["sub"])
+                continue
+            with self.assertRaises(ValueError):
+                CommonTemplate.objects.validate_subprocess_scope(submitted, "tenant-a", None, project=self.project)
+            with self.assertRaises(PipelineException):
+                PipelineTemplateWebWrapper.unfold_subprocess(self.with_child(child), TaskTemplate, project=self.project)
+
+    def test_nested_project_child_checked_against_execution_project(self):
+        child = self.project_flow(self.project)
+        foreign = self.project_flow(self.other)
+        nested = self.with_child(foreign)
+        nested["activities"]["sub"]["template_id"] = str(foreign.pk)
+        with patch.object(TaskTemplate, "get_pipeline_tree_by_version", return_value=nested):
+            with self.assertRaises(PipelineException):
+                PipelineTemplateWebWrapper.unfold_subprocess(self.with_child(child), TaskTemplate, project=self.project)
+
+    @staticmethod
+    def make_scheme(flow):
+        return TemplateScheme.objects.create(
+            template=flow.pipeline_template, name="scheme", unique_id=flow.pipeline_template_id, data="[]"
+        )
+
+    def test_scheme_ownership_preview_nested_and_clocked(self):
+        flow = self.project_flow(self.project)
+        local = self.make_scheme(flow)
+        unrelated = self.make_scheme(self.private)
+        for ids in ([unrelated.pk], [local.pk, unrelated.pk], [unrelated.pk + 1000]):
+            with self.assertRaises(DjangoValidationError):
+                preview_template_tree_with_schemes(flow, "", ids)
+            with self.assertRaises(DjangoValidationError):
+                PipelineTemplateWebWrapper.unfold_subprocess(
+                    self.with_child(flow, schemes=ids), TaskTemplate, project=self.project
+                )
+            with self.assertRaises(DjangoValidationError):
+                parse_exclude_task_nodes_id_from_params(_dummy_pipeline_tree(), {"template_schemes_id": ids}, flow)
+        for ids in ([], [0], [str(local.pk)], [local.pk]):
+            self.assertIn("pipeline_tree", preview_template_tree_with_schemes(flow, "", ids))
+        self.assertEqual(
+            parse_exclude_task_nodes_id_from_params(_dummy_pipeline_tree(), {"template_schemes_id": [local.pk]}, flow),
+            [],
+        )
+        shared_scheme = self.make_scheme(self.shared)
+        tree = self.with_child(self.shared, "common", [shared_scheme.pk])
+        PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+        self.assertIn("pipeline", tree["activities"]["sub"])
+
+    def test_batch_schemes_keep_source_and_template_separate(self):
+        project_flow = self.project_flow(self.project, pk=self.shared.pk)
+        items = []
+        for flow, source in [(project_flow, "project"), (self.shared, "common"), (self.local, "common")]:
+            items.append(
+                {
+                    "id": flow.pk,
+                    "version": flow.version,
+                    "template_source": source,
+                    "scheme_id_list": [self.make_scheme(flow).pk],
+                }
+            )
+        request = _make_request({"project_id": self.project.pk, "template_list": items})
+        result = BatchTemplateFormWithSchemesView().post(request).data
+        self.assertTrue(result["result"], result)
+        for item in items:
+            forms = result["data"][item["id"]]
+            current = [f for f in forms if f["is_current"] and f["template_source"] == item["template_source"]]
+            self.assertEqual([f["scheme_id_list"] for f in current], [item["scheme_id_list"]])
+        items[0]["scheme_id_list"] = items[1]["scheme_id_list"]
+        self.assertFalse(BatchTemplateFormWithSchemesView().post(request).data["result"])
+
+    def test_repeated_child_keeps_each_scheme_selection(self):
+        flow = self.project_flow(self.project)
+        scheme = self.make_scheme(flow)
+        item = {"id": flow.pk, "version": flow.version, "template_source": "project"}
+        items = [dict(item, scheme_id_list=ids) for ids in ([], [scheme.pk], [scheme.pk])]
+        request = _make_request({"project_id": self.project.pk, "template_list": items})
+        result = BatchTemplateFormWithSchemesView().post(request).data
+        self.assertTrue(result["result"], result)
+        self.assertCountEqual([form["scheme_id_list"] for form in result["data"][flow.pk]], [[], [scheme.pk]])
+
+    def test_same_id_periodic_version_filter_uses_template_source(self):
+        flow = self.project_flow(self.project, pk=self.shared.pk)
+        project_task = self.make_schedule(self.shared)
+        shared_task = self.make_schedule(self.shared)
+        PeriodicTask.objects.filter(pk=project_task.pk).update(template_source="project", template_version=flow.version)
+        tasks = PeriodicTask.objects.filter(pk__in=[project_task.pk, shared_task.pk])
+        with patch.object(CommonTemplate, "version", new_callable=PropertyMock, return_value="new-version"):
+            for expired, expected in [("false", project_task.pk), ("true", shared_task.pk)]:
+                filtered = PeriodicTaskFilter({"template_expired": expired}, queryset=tasks, request=_make_request({}))
+                self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), [expected])
+
+    @patch("gcloud.iam_auth.v3.client_for")
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    def test_yaml_export_preserves_same_id_common_child_and_project_parent(self, v4, v3):
+        flow = self.project_flow(self.project, tree=self.with_child(self.shared, "common"), pk=self.shared.pk)
+        request = _make_request(
+            {"template_type": "project", "project_id": self.project.pk, "template_id_list": [flow.pk], "is_full": False}
+        )
+        raw_view = unwrap(template_base_api.export_yaml_templates.cls.post)
+        exported = TaskTemplate.objects.export_templates([flow.pk], project_id=self.project.pk, for_yaml=True)
+        self.assertEqual(set(exported["template"]), {flow.pipeline_template_id, self.shared.pipeline_template_id})
+        request.user.username = "bob"
+        v4.return_value.list_authorized_resources.return_value = []
+        for allowed in (False, True):
+            decisions = {str(flow.pk): allowed}
+            v3.return_value.batch_is_allowed.return_value = decisions
+            v4.return_value.direct_auth_by_resources.return_value = decisions
+            if not allowed:
+                with self.assertRaises(MultiAuthFailedException):
+                    raw_view(None, request)
+            else:
+                response = raw_view(None, request)
+        docs = {doc["meta"]["name"]: doc for doc in yaml.safe_load_all(response.content)}
+        self.assertEqual(set(docs), {"project", "shared"})
+        sub = next(node for node in docs["project"]["spec"]["nodes"] if node["type"] == "SubProcess")
+        self.assertEqual(sub["template_id"], docs["shared"]["meta"]["id"])
+
+    def test_project_export_rejects_foreign_children(self):
+        for child, source in [(self.project_flow(self.other), "project"), (self.private, "common")]:
+            flow = self.project_flow(self.project, tree=self.with_child(child, source))
+            with self.assertRaises(FlowExportError):
+                TaskTemplate.objects.export_templates([flow.pk], project_id=self.project.pk, for_yaml=True)
 
     def test_unfold_checks_actual_project_and_binds_global_child(self):
         def parent(child):

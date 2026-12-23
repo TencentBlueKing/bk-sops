@@ -75,13 +75,15 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         template_source_type = PROJECT if self.model.__name__ == "TaskTemplate" else COMMON
         templates = list(self.filter(id__in=template_id_list).select_related("pipeline_template").values())
         pipeline_template_id_list = []
+        # YAML 的引用使用流程定义 ID；DAT 的导入协议仍使用业务表主键。
+        key = "pipeline_template_id" if kwargs.get("for_yaml") else "id"
         template = {}
         for tmpl in templates:
             if tmpl["pipeline_template_id"] is None:
                 raise FlowExportError(_("流程导出失败: 流程 [{}] 缺少关联的流程定义, 请先修复该流程").format(tmpl["id"]))
             pipeline_template_id_list.append(tmpl["pipeline_template_id"])
             tmpl["pipeline_template_str_id"] = tmpl["pipeline_template_id"]
-            template[tmpl["id"]] = tmpl
+            template[tmpl[key]] = tmpl
 
         try:
             pipeline_temp_data = PipelineTemplateWebWrapper.export_templates(pipeline_template_id_list)
@@ -90,23 +92,28 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
 
         all_template_ids = set(pipeline_temp_data["template"].keys())
         additional_template_id = all_template_ids - set(pipeline_template_id_list)
-        subprocess_temp_list = list(
-            self.filter(pipeline_template_id__in=additional_template_id).select_related("pipeline_template").values()
-        )
+        subprocesses = self.filter(pipeline_template_id__in=additional_template_id)
+        if template_source_type == PROJECT:
+            subprocesses = subprocesses.filter(project_id=kwargs["project_id"], is_deleted=False)
+        subprocess_temp_list = list(subprocesses.values())
 
         # 项目流程下导出才会处理项目流程中引用了公共流程的情况
         if template_source_type == PROJECT and len(subprocess_temp_list) < len(additional_template_id):
             common_template_model = apps.get_model("template", "CommonTemplate")
-            common_subprocess_temp_list = list(
-                common_template_model.objects.filter(pipeline_template_id__in=additional_template_id)
-                .select_related("pipeline_template")
-                .values()
+            project = apps.get_model("core", "Project").objects.get(pk=kwargs["project_id"])
+            common_children = common_template_model.objects.visible_to(project.tenant_id).filter(
+                pipeline_template_id__in=additional_template_id
             )
-            subprocess_temp_list += common_subprocess_temp_list
+            for child in common_children:
+                if not common_template_model.objects.check_template_project_scope(str(project.pk), child)["result"]:
+                    raise FlowExportError(_("公共子流程不在当前项目使用范围内"))
+            subprocess_temp_list.extend(common_children.values())
+            if {row["pipeline_template_id"] for row in subprocess_temp_list} != additional_template_id:
+                raise FlowExportError(_("流程包含不存在或当前项目不可用的子流程"))
 
         for sub_temp in subprocess_temp_list:
             sub_temp["pipeline_template_str_id"] = sub_temp["pipeline_template_id"]
-            template[sub_temp["id"]] = sub_temp
+            template[sub_temp[key]] = sub_temp
 
         result = {
             # 项目流程也可能携带全租户公共子流程。无租户上下文时不导出固定通知配置。

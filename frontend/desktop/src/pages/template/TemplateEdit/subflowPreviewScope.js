@@ -18,3 +18,14 @@ export function subflowPreviewScope (route, isCommon) {
     }
     return scope
 }
+
+// 同一数字 ID 可能同时对应项目流程和公共流程，同一流程也可以使用不同执行方案。
+export function selectSubflowForms (forms, tpl) {
+    const schemes = tpl.scheme_id_list.join(',')
+    const selected = forms.filter(item => {
+        return item.template_source === tpl.template_source && item.scheme_id_list.join(',') === schemes
+    })
+    const latest = selected.find(item => item.is_current)
+    const current = tpl.version ? selected.find(item => item.version === tpl.version) : latest
+    return { latest, current }
+}

@@ -108,7 +108,7 @@ def get_template_info(request, template_id, project_id):
     output_format = serializer.validated_data["format"]
     if output_format == "yaml":
         template_model_cls = TaskTemplate if template_source in NON_COMMON_TEMPLATE_TYPES else CommonTemplate
-        export_kwargs = {}
+        export_kwargs = {"for_yaml": True}
         if template_source in NON_COMMON_TEMPLATE_TYPES:
             export_kwargs["project_id"] = project.id
         else:

@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 import json
 import logging
 
+from django.apps import apps
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -80,15 +81,25 @@ class CommonTemplateManager(BaseTemplateManager):
 
     def validate_subprocess_scope(self, pipeline_tree, tenant_id, tenant_mode, *, project=None):
         """公共父流程的所有子流程均为公共流程，全租户父流程不能引用私有流程。"""
-        ids = {
-            str(act.get("template_id", ""))
-            for act in pipeline_tree.get("activities", {}).values()
-            if act.get("type") == "SubProcess" and (project is None or act.get("template_source") == "common")
-        }
+        ids, project_ids = set(), set()
+        for act in pipeline_tree.get("activities", {}).values():
+            if act.get("type") != "SubProcess":
+                continue
+            template_id = str(act.get("template_id", ""))
+            if not template_id.isdecimal():
+                raise ValueError(_("子流程 ID 无效"))
+            if project is None or act.get("template_source") == "common":
+                ids.add(int(template_id))
+            else:
+                project_ids.add(int(template_id))
+
+        if project_ids:
+            project_model = apps.get_model("tasktmpl3", "TaskTemplate")
+            children = project_model.objects.filter(project=project, pk__in=project_ids, is_deleted=False)
+            if children.count() != len(project_ids):
+                raise ValueError(_("项目子流程不存在或不属于当前项目"))
         if not ids:
             return []
-        if any(not id_.isdecimal() for id_ in ids):
-            raise ValueError(_("子流程 ID 无效"))
         children = self.visible_to(tenant_id).filter(pk__in=ids)
         if tenant_mode == TENANT_MODE_GLOBAL:
             children = children.filter(tenant_mode=TENANT_MODE_GLOBAL)

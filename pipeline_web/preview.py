@@ -48,7 +48,7 @@ def preview_template_tree_with_schemes(template, version, scheme_id_list):
     template_constants = deepcopy(pipeline_tree["constants"])
 
     exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-        pipeline_tree, scheme_id_list
+        pipeline_tree, scheme_id_list, template_id=template.pipeline_template.id
     )
 
     PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pipeline_tree, exclude_task_nodes_id)

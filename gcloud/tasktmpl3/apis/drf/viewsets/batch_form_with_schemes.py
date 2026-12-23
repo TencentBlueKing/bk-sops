@@ -23,7 +23,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import PROJECT
+from gcloud.constants import COMMON, PROJECT
 from gcloud.tasktmpl3.apis.drf.permissions import BatchTemplateFormWithSchemesPermissions
 from gcloud.tasktmpl3.apis.drf.serilaziers.batch_form_with_schemes import (
     BatchTemplateFormResponseSerializer,
@@ -53,26 +53,23 @@ class BatchTemplateFormWithSchemesView(APIView):
         template_list = serializer.data["template_list"]
 
         # 将项目流程和公共流程分组
-        template_data = {}
-        project_template_ids = []
-        common_template_ids = []
-        scheme_id_list = []
-        for template in template_list:
-            template_id = template["id"]
-            template_data[template_id] = template_data.get(template_id, {})
-            template_data[template_id][template["version"]] = template
-            scheme_id_list.extend(template["scheme_id_list"])
-            if template["template_source"] == PROJECT:
-                project_template_ids.append(template_id)
-            else:
-                common_template_ids.append(template_id)
+        # 同一流程可能被引用多次，各节点的版本、执行方案分别计算。
+        selections = {}
+        for item in template_list:
+            key = (item["template_source"], item["id"])
+            selections.setdefault(key, []).append(item)
+        project_template_ids = [pk for source, pk in selections if source == PROJECT]
+        common_template_ids = [pk for source, pk in selections if source == COMMON]
 
         # 获取公共流程和项目流程的queryset
         template_queryset = []
         common_template_queryset = []
         if project_template_ids:
             template_queryset = TaskTemplate.objects.select_related("pipeline_template").filter(
-                id__in=project_template_ids, project_id=project_id, is_deleted=False
+                id__in=project_template_ids,
+                project_id=project_id,
+                project__tenant_id=request.user.tenant_id,
+                is_deleted=False,
             )
         if common_template_ids:
             common_template_queryset = (
@@ -80,17 +77,8 @@ class BatchTemplateFormWithSchemesView(APIView):
                 .select_related("pipeline_template")
                 .filter(id__in=common_template_ids)
             )
-        queryset = itertools.chain(template_queryset, common_template_queryset)
-        template_dict = {}
-        pipeline_template_ids = []
-        for template in queryset:
-            template_dict[template.id] = template
-            template_data[template.id][template.version] = {
-                "id": template.id,
-                "version": template.version,
-                "scheme_id_list": scheme_id_list,
-            }
-            pipeline_template_ids.append(template.pipeline_template.id)
+        templates = list(itertools.chain(template_queryset, common_template_queryset))
+        pipeline_template_ids = [t.pipeline_template.id for t in templates]
 
         # 获取各流程对应的执行方案列表
         scheme_queryset = TemplateScheme.objects.filter(template_id__in=pipeline_template_ids).values(
@@ -105,28 +93,31 @@ class BatchTemplateFormWithSchemesView(APIView):
                 scheme_dict[template_id].append(scheme)
 
         data = {}
-        for template_id, template in template_dict.items():
-            data[template_id] = []
-            # 每个模板要获取当前版本的和最新版本的表单数据
-            # 两次获取数据只有模版版本不同，使用for循环减少重复逻辑,使用is_current标识是否是当前版本的表单数据
-            for version, temp in template_data[template_id].items():
-                is_current = False
-                if version == template.version:
-                    is_current = True
-                scheme_id_list = temp["scheme_id_list"]
+        for template in templates:
+            source = COMMON if isinstance(template, CommonTemplate) else PROJECT
+            forms = data.setdefault(template.id, [])
+            # 每组执行方案只加载该节点的指定版本及最新版本，不能合并其他流程的方案。
+            previews = dict.fromkeys(
+                (version, tuple(item["scheme_id_list"]))
+                for item in selections[(source, template.id)]
+                for version in (item["version"] or template.version, template.version)
+            )
+            for version, schemes in previews:
+                scheme_id_list = list(schemes)
                 try:
                     preview_data = preview_template_tree_with_schemes(template, version, scheme_id_list)
                 except Exception as e:
                     message = _(f"请求参数信息失败: 批量获取带执行方案的流程表单失败, 错误信息: {e}, 请重试. 如持续失败可联系管理员处理 | batch form with schemes")
                     logger.error(message)
                     return Response({"result": False, "message": message, "data": {}})
-                data[template_id].append(
+                forms.append(
                     {
                         "form": {**preview_data["pipeline_tree"]["constants"], **preview_data["custom_constants"]},
                         "outputs": preview_data["outputs"],
                         "constants_not_referred": preview_data["constants_not_referred"],
                         "version": preview_data["version"],
-                        "is_current": is_current,
+                        "is_current": version == template.version,
+                        "template_source": source,
                         "scheme_id_list": scheme_id_list,
                         "template_scheme_list": scheme_dict.get(template.pipeline_template.id, []),
                     }
