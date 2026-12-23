@@ -12,7 +12,7 @@
 | task_id          | string | 是   | 任务ID                |
 | node_id          | string | 是   | 节点 ID               |
 | component_code   | string | 否   | 标准插件编码，请求标准插件执行详情必填 |
-| subprocess_stack | string | 否   | 从外到内的子流程节点 ID 列表，使用 JSON 数组，路径须与节点匹配。 |
+| subprocess_stack | string | 否   | 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。 |
 | loop             | int    | 否   | 节点循环次数，从 1 开始。查询过去的循环时，若该次执行记录不存在，返回 `result=false`。 |
 | max_histories    | int    | 否   | MCP 请求时返回最近 N 条重试记录，默认 3。0 表示返回空列表。非 MCP 请求忽略此参数 |
 

@@ -237,3 +237,27 @@ class GetTaskNodeDetailAPITest(APITest):
                     node_id=TEST_NODE_ID, username=TEST_USERNAME, subprocess_stack=[], loop=loop, include_data=False
                 )
                 self.assertEqual(result["code"], err_code.UNKNOWN_ERROR.code)
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api.get_children_states")
+    def test_nested_node_requires_matching_path(self, states, get_task, get_project):
+        task = get_task.return_value
+        task.engine_ver = 2
+        task.has_node.return_value = True
+        task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
+        task.pipeline_instance.execution_data = {
+            "start_event": {"id": "start"},
+            "end_event": {"id": "end"},
+            "activities": {"sub": {"pipeline": {"activities": {TEST_NODE_ID: {}}}}},
+            "gateways": {},
+        }
+        states.return_value = MagicMock(result=True, data={})
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for params in ({}, {"subprocess_stack": '["missing"]'}, {"subprocess_stack": "[{}]"}):
+            with self.subTest(params=params):
+                response = self.client.get(url, {"node_id": TEST_NODE_ID, **params})
+                self.assertEqual(response.status_code, 200)
+                result = json.loads(response.content)
+                self.assertFalse(result["result"])
+                self.assertEqual(result["code"], err_code.REQUEST_PARAM_INVALID.code)
