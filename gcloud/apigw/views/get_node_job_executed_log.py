@@ -21,7 +21,7 @@ from requests.exceptions import RequestException
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject
+from gcloud.apigw.decorators import compact_apigw_response, mark_request_whether_is_trust, project_inject
 from gcloud.apigw.log_auth import get_execution_data_for_node, get_taskflow_for_log, validate_task_node
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
@@ -138,7 +138,7 @@ def fetch_node_job_executed_log(
 @login_exempt
 @api_view(["GET"])
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @mark_request_whether_is_trust
 @project_inject
 @iam_intercept(ProjectViewInterceptor())

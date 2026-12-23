@@ -12,6 +12,9 @@ specific language governing permissions and limitations under the License.
 """
 from typing import List
 
+from django.db import IntegrityError, transaction
+from django.utils.translation import gettext_lazy as _
+from pipeline.models import TemplateScheme
 from rest_framework import serializers
 
 from gcloud.template_base.models import DefaultTemplateScheme
@@ -26,6 +29,32 @@ class SchemesSerizlializer(serializers.Serializer):
 
 class TemplateSchemeSerializer(SchemesSerizlializer):
     id = serializers.IntegerField(read_only=True, help_text="执行方案ID")
+
+    @staticmethod
+    def scheme_key(pipeline_template_id, name, instance=None):
+        # 项目流程和公共流程的业务 ID 可能相同。使用共享的流程定义主键，并与原数字前缀区分。
+        # 未改名时保留已对外发布的方案 ID，包括旧格式和 DAT 导入生成的 ID。
+        if instance is not None and instance.name == name:
+            return instance.unique_id
+        return f"p{pipeline_template_id}-{name}"
+
+    @staticmethod
+    def check_name(pipeline_template_id, name, exclude_id=None):
+        # 旧方案与新方案的唯一键格式不同，仍须按所属流程检查重名。
+        if TemplateScheme.objects.filter(template_id=pipeline_template_id, name=name).exclude(pk=exclude_id).exists():
+            raise serializers.ValidationError(_("当前流程已有同名执行方案"))
+
+    def create(self, validated_data):
+        template_id = validated_data["template_id"]
+        name = validated_data["name"]
+        self.check_name(template_id, name)
+        try:
+            with transaction.atomic():
+                return TemplateScheme.objects.create(unique_id=self.scheme_key(template_id, name), **validated_data)
+        except IntegrityError:
+            # 并发创建时由唯一键兜底，仅将同一流程的重名冲突转换为校验错误。
+            self.check_name(template_id, name)
+            raise
 
     def update(self, instance, validated_data):
         instance.data = validated_data["data"]

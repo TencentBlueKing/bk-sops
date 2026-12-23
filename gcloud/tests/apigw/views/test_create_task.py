@@ -201,6 +201,22 @@ class CreateTaskAPITest(APITest):
 
                 TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.reset_mock()
                 TaskFlowInstance.objects.create.reset_mock()
+                for mcp, method in [(False, TaskCreateMethod.API), (True, TaskCreateMethod.MCP)]:
+                    with self.subTest(mcp=mcp), mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=mcp):
+                        response = self.client.post(
+                            self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                            data=json.dumps({"name": "name", "constants": {}, "flow_type": "common"}),
+                            content_type="application/json",
+                            HTTP_BK_APP_CODE=TEST_APP_CODE,
+                            HTTP_BK_USERNAME=TEST_USERNAME,
+                            HTTP_X_BK_SOPS_COMPACT="true",
+                        )
+                        self.assertEqual(
+                            response.json()["data"], {"task_id": TEST_TASKFLOW_ID, "task_url": TEST_TASKFLOW_URL}
+                        )
+                        self.assertEqual(TaskFlowInstance.objects.create.call_args[1]["create_method"], method.value)
+                TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.reset_mock()
+                TaskFlowInstance.objects.create.reset_mock()
 
             pt1 = MockPipelineTemplate(id=1, name="pt1")
 

@@ -19,7 +19,7 @@ from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
 
-from .utils import APITest
+from .utils import COMPACT_REQUESTS, APITest
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -62,3 +62,20 @@ class GetCommonTemplateInfoAPITest(APITest):
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(assert_data, data["data"])
+
+    def test_compact_constants_are_opt_in(self):
+        tmpl = MockCommonTemplate(
+            id=TEST_TEMPLATE_ID, pipeline_template=MockPipelineTemplate(id=1, name="pt1"), tenant_id="system"
+        )
+        url = self.url().format(template_id=TEST_TEMPLATE_ID)
+        with mock.patch(COMMONTEMPLATE_TENANT_FILTER, return_value=MockQuerySet(get_result=tmpl)), mock.patch(
+            "gcloud.apigw.views.get_common_template_info.process_pipeline_constants", return_value=["input"]
+        ):
+            for mcp, headers in COMPACT_REQUESTS:
+                with self.subTest(mcp=mcp), mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=mcp):
+                    default = self.client.get(url, **headers).json()["data"]
+                    self.assertNotIn("template_constants", default)
+                    self.assertNotIn("pipeline_tree", default)
+                    data = self.client.get(url, {"include_constants": "true"}, **headers).json()["data"]
+                    self.assertEqual(data["template_constants"], ["input"])
+                    self.assertNotIn("pipeline_tree", data)

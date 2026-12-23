@@ -14,7 +14,7 @@
 | component_code   | string | 否   | 标准插件编码，请求标准插件执行详情必填 |
 | subprocess_stack | string | 否   | 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。 |
 | loop             | int    | 否   | 节点循环次数，从 1 开始。查询过去的循环时，若该次执行记录不存在，返回 `result=false`。 |
-| max_histories    | int    | 否   | MCP 请求时返回最近 N 条重试记录，默认 3。0 表示返回空列表。非 MCP 请求忽略此参数 |
+| max_histories | int | 否 | 精简响应保留的最近重试记录数，默认 3，设为 0 返回空数组。普通响应忽略此参数。 |
 
 ### 请求参数示例
 
@@ -138,8 +138,8 @@
 |  outputs      | dict       | 输出参数，key：value格式       |
 |  ex_data      | string     | 节点执行失败详情，json字符串或者HTML字符串、普通字符串 |
 
-### MCP 请求说明
+### 精简响应
 
-当请求来源于网关MCP时，`histories` 字段仅返回最近 3 条重试记录（可通过 `max_histories` 参数调整）：
+MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact: true` 请求头时启用精简响应。
 
-- `data.histories` - 默认返回最近 3 条，`max_histories=0` 时返回空列表，`max_histories=N` 时返回最近 N 条
+`data.histories` 默认返回最近 3 条重试记录。`max_histories=N` 返回最近 N 条，设为 0 时返回空数组 `[]`。

@@ -163,8 +163,8 @@
 | OfficeApp    | 办公应用  |
 | Other        | 其它     |
 
-### MCP 请求说明
+### 精简响应
 
-当请求来源于网关MCP时，以下字段会在响应中被过滤，不会返回：
+MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact: true` 请求头时启用精简响应。
 
-- `data.[].auth_actions` - 数组中每个模板项的权限操作列表
+精简响应从每个模板中移除 `auth_actions`。

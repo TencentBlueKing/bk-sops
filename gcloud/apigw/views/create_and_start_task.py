@@ -22,7 +22,12 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.schemas import APIGW_CREATE_AND_START_TASK_PARAMS
 from gcloud.apigw.validators.create_task import CreateTaskValidator, task_template_source
 from gcloud.apigw.views.task_node_selector import (
@@ -55,7 +60,7 @@ from gcloud.utils.throttle import check_task_operation_throttle
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -164,7 +169,7 @@ def create_and_start_task(request, template_id, project_id):
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )
