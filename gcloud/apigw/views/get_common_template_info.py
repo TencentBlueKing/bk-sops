@@ -30,7 +30,7 @@ from gcloud.utils.pipeline_tree_trimmer import trim_pipeline_tree
 @require_GET
 @apigw_require
 @mcp_apigw(
-    exclude_responses=["data.template_constants"],
+    mcp_only_exclude_responses=["data.template_constants"],
     trim_responses={"pipeline_tree": trim_pipeline_tree},
 )
 @return_json_response

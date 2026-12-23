@@ -15,13 +15,11 @@ import copy
 
 import ujson as json
 
-
-from gcloud.utils.dates import format_datetime
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
+from gcloud.utils.dates import format_datetime
 
 from .utils import APITest
-
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -64,3 +62,18 @@ class GetCommonTemplateInfoAPITest(APITest):
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(assert_data, data["data"])
+
+    def test_explicit_constants_are_still_filtered_for_mcp(self):
+        tmpl = MockCommonTemplate(id=TEST_TEMPLATE_ID, pipeline_template=MockPipelineTemplate(id=1, name="pt1"))
+        url = self.url().format(template_id=TEST_TEMPLATE_ID)
+        with mock.patch(COMMONTEMPLATE_SELECT_RELATE, return_value=MockQuerySet(get_result=tmpl)), mock.patch(
+            "gcloud.apigw.views.get_common_template_info.process_pipeline_constants", return_value=["input"]
+        ):
+            params = {"include_constants": "true"}
+            data = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT="true").json()["data"]
+            self.assertEqual(data["template_constants"], ["input"])
+            self.assertNotIn("pipeline_tree", data)
+            with mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=True):
+                data = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT="true").json()["data"]
+                self.assertNotIn("template_constants", data)
+                self.assertNotIn("pipeline_tree", data)

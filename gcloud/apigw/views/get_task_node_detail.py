@@ -75,11 +75,11 @@ def get_task_node_detail(request, task_id, project_id):
         loop=loop,
     )
 
-    if getattr(request, "is_mcp_request", False) and result.get("result"):
+    if request.compact_response and result.get("result"):
         max_histories = _get_max_histories(request)
         histories = result.get("data", {}).get("histories")
         if histories is not None and len(histories) > max_histories:
-            result["data"]["histories"] = histories[-max_histories:]
+            result["data"]["histories"] = histories[-max_histories:] if max_histories else []
 
     return result
 

@@ -13,7 +13,7 @@
 | include_subprocess | bool | 否 | 是否包含子流程信息，默认 false |
 | include_constants | bool | 否 | 是否包含全局变量信息，默认 false |
 | include_notify | bool | 否 | 是否包含通知信息，默认 false |
-| include_pipeline_tree | bool | 否 | MCP 请求时是否返回精简后的 pipeline_tree，默认 false。非 MCP 请求忽略此参数 |
+| include_pipeline_tree | bool | 否 | 精简响应中是否返回裁剪后的流程树，默认 false。普通响应忽略此参数。 |
 
 ### 请求参数示例
 
@@ -242,9 +242,10 @@
 |  source_tag   | string   |      source_type=component_inputs或component_outputs 时有效，变量的来源标准插件   |
 |   source_info | dict    |  source_type=component_inputs或component_outputs 时有效，变量的来源节点信息  |
 
-### MCP 请求说明
+### 精简响应
 
-当请求来源于网关MCP时，部分字段会在响应中被过滤或精简：
+MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact: true` 请求头时启用精简响应。
 
-- `data.pipeline_tree` - 默认不返回；传入 `include_pipeline_tree=true` 时返回精简版本（移除前端渲染、画布布局等冗余信息，仅保留语义信息）
-- `data.template_constants` - 不返回
+默认省略 `data.pipeline_tree`。传入 `include_pipeline_tree=true` 可获取去掉画布布局等信息的流程树。
+
+非 MCP 请求可通过 `include_constants=true` 获取 `data.template_constants`。MCP 请求始终省略该字段。

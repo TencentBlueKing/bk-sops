@@ -99,6 +99,12 @@ class GetTemplateInfoAPITest(APITest):
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(assert_data, data["data"])
 
+            compact = self.client.get(
+                self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                HTTP_X_BK_SOPS_COMPACT="true",
+            )
+            self.assertNotIn("pipeline_tree", compact.json()["data"])
+
     @mock.patch(
         TASKTEMPLATE_SELECT_RELATE,
         MagicMock(return_value=MockQuerySet(get_raise=TaskTemplate.DoesNotExist())),
@@ -296,6 +302,12 @@ class GetTemplateInfoAPITest(APITest):
             self.assertIn("schema_version", data["data"]["pipeline_tree"])
             self.assertEqual(data["data"]["id"], tmpl.id)
             self.assertEqual(data["data"]["name"], tmpl.pipeline_template.name)
+            compact = self.client.get(
+                self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                {"format": "yaml"},
+                HTTP_X_BK_SOPS_COMPACT="true",
+            )
+            self.assertEqual(compact.json()["data"]["pipeline_tree"], data["data"]["pipeline_tree"])
 
     @mock.patch(
         PROJECT_GET,

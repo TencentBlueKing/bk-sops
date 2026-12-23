@@ -81,3 +81,31 @@ class GetTaskDetailAPITest(APITest):
                 is_deleted=False,
                 pipeline_instance__is_expired=False,
             )
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_compact_detail_does_not_change_cached_response(self, get_project):
+        tree = {"activities": {}, "location": [1]}
+        task = MockTaskFlowInstance(id=9877, get_task_detail_return={"id": 9877, "pipeline_tree": tree})
+        url = self.url().format(task_id=task.id, project_id=TEST_BIZ_CC_ID)
+        with mock.patch(TASKINSTANCE_GET, return_value=task):
+            compact = self.client.get(url, HTTP_X_BK_SOPS_COMPACT="true").json()
+            full = self.client.get(url).json()
+            task.get_task_detail.assert_called_once()
+            self.assertEqual(compact["data"], {"id": task.id})
+            self.assertEqual(full["data"]["pipeline_tree"], tree)
+            trimmed = self.client.get(url, {"include_pipeline_tree": "true"}, HTTP_X_BK_SOPS_COMPACT="true")
+            self.assertEqual(trimmed.json()["data"]["pipeline_tree"], {"activities": {}})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_explicit_webhook_history_is_still_filtered_for_mcp(self, get_project):
+        task = MockTaskFlowInstance(id=9878, get_task_detail_return={"id": 9878, "pipeline_tree": {}})
+        url = self.url().format(task_id=task.id, project_id=TEST_BIZ_CC_ID)
+        params = {"include_webhook_history": "true"}
+        with mock.patch(TASKINSTANCE_GET, return_value=task), mock.patch(
+            "gcloud.apigw.views.get_task_detail.get_webhook_delivery_history_by_delivery_id", return_value=["event"]
+        ):
+            response = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT="true")
+            self.assertEqual(response.json()["data"], {"id": task.id, "task_webhook_history": ["event"]})
+            with mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=True):
+                response = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT="true")
+                self.assertEqual(response.json()["data"], {"id": task.id})

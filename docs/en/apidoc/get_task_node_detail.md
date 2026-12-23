@@ -14,6 +14,7 @@ Project constants come from the project that owns the task. A business ID is res
 | component_code   | string | NO       | the code of Standard Plugin, this field is required when query a Standard Plugin node |
 | subprocess_stack | string | NO       | stack of SubProcess, format is json                                                   |
 | loop             | int    | NO       | the loop count of node                                                                |
+| max_histories | int | NO | Number of recent retries in compact responses. Defaults to 3. Use 0 for an empty array. Ignored for regular responses. |
 
 ### Request Parameters Example
 
@@ -137,8 +138,8 @@ Project constants come from the project that owns the task. A business ID is res
 |  ex_data      | string     | failure detail of this node，format is json or HTML、string |
 |  histories    | list       | retry records, details are described below   |
 
-### MCP Request Notice
+### Compact responses
 
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
 
-- `data.histories` - Node retry history records
+By default, `data.histories` contains the three most recent retries. Set `max_histories=N` for the last N retries or `max_histories=0` for an empty array (`[]`).

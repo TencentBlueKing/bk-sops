@@ -31,7 +31,7 @@ from gcloud.utils.webhook import get_webhook_delivery_history_by_delivery_id
 @require_GET
 @apigw_require
 @mcp_apigw(
-    exclude_responses=["data.task_webhook_history"],
+    mcp_only_exclude_responses=["data.task_webhook_history"],
     trim_responses={"pipeline_tree": trim_pipeline_tree},
 )
 @return_json_response
