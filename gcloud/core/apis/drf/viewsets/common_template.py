@@ -47,7 +47,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.models import Action
-from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user_and_project
+from gcloud.iam_auth.utils import filter_common_flow_actions, get_common_flow_allowed_actions_for_user_and_project
 from gcloud.taskflow3.models import TaskConfig
 from gcloud.template_base.domains.template_manager import TemplateManager
 
@@ -117,14 +117,27 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     filterset_class = CommonTemplateFilter
     permission_classes = [permissions.IsAuthenticated, CommonTemplatePermission]
     ordering = ["-id"]
-    model_multi_tenant_filter = True
+    model_multi_tenant_filter = True  # 启用多租户过滤，使用自定义逻辑
+
+    def apply_model_tenant_filter(self, queryset, tenant_id):
+        """
+        公共流程的多租户过滤逻辑：
+        - tenant_mode='global': 所有租户可见（读共享）
+        - tenant_mode='single': 只有对应租户可见（租户隔离）
+        - only_self_tenant=true: 管理列表场景，只返回本租户流程（排除 global）
+        """
+        if self.action in ("update", "partial_update", "update_specific_fields", "destroy"):
+            return CommonTemplate.objects.writable_by(tenant_id, queryset=queryset)
+        return CommonTemplate.objects.visible_to(
+            tenant_id, queryset=queryset, include_global=self.request.query_params.get("only_self_tenant") != "true"
+        )
 
     @staticmethod
     def iam_resource_helper(tenant_id):
         iam_client = get_iam_client(tenant_id=tenant_id)
         return ViewSetResourceHelper(
             iam=iam_client,
-            resource_func=res_factory.resources_for_common_flow_obj,
+            resource_func=lambda obj: res_factory.resources_for_common_flow_obj(obj, tenant_id),
             actions=[
                 IAMMeta.COMMON_FLOW_VIEW_ACTION,
                 IAMMeta.COMMON_FLOW_EDIT_ACTION,
@@ -132,6 +145,16 @@ class CommonTemplateViewSet(GcloudModelViewSet):
                 IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION,
             ],
         )
+
+    def iam_get_instances_auth_actions(self, request, instances):
+        actions = super().iam_get_instances_auth_actions(request, instances)
+        if not actions:
+            return actions
+        return {obj.id: filter_common_flow_actions(obj, request.user.tenant_id, actions[obj.id]) for obj in instances}
+
+    def iam_get_instance_auth_actions(self, request, instance):
+        actions = super().iam_get_instance_auth_actions(request, instance)
+        return filter_common_flow_actions(instance, request.user.tenant_id, actions)
 
     def get_serializer_class(self):
         if self.action in ["list", "list_with_top_collection", "list_for_periodic_task"]:
@@ -271,6 +294,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         template = self.get_object()
+
         serializer = CreateCommonTemplateSerializer(
             template, data=request.data, partial=partial, context={"request": request}
         )
@@ -320,6 +344,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     @action(detail=True, methods=["POST"])
     def update_specific_fields(self, request, *args, **kwargs):
         template = self.get_object()
+
         editor = request.user.username
         serializer = PatchCommonTemplateSerializer(template, data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -347,6 +372,7 @@ class CommonTemplateViewSet(GcloudModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         template = self.get_object()
+
         can_delete, message = manager.can_delete(template)
         if not can_delete:
             return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)

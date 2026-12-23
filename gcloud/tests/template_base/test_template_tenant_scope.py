@@ -13,25 +13,39 @@ specific language governing permissions and limitations under the License.
 
 import inspect
 import json
+from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
-from django.test import TestCase
-from pipeline.models import PipelineTemplate
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from iam.api.client import Client
+from pipeline.models import PipelineTemplate, TemplateRelationship
+from rest_framework.exceptions import PermissionDenied
 
 from gcloud import err_code
+from gcloud.apigw.views.get_common_template_list import get_common_template_list
+from gcloud.apigw.views.get_template_list import get_template_list
+from gcloud.apigw.views.modify_template_notify import modify_template_notify
+from gcloud.clocked_task.models import ClockedTask
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
+from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
+from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
 from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
+from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
 from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
+from gcloud.periodictask.models import PeriodicTask
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.django import api as template_base_api
+from gcloud.template_base.apis.drf.viewsets.template import CommonTemplateViewSet, ProjectTemplateViewSet
 from gcloud.template_base.domains.importer import TemplateImporter
+from gcloud.template_base.domains.template_manager import TemplateManager
 
 
 def _dummy_pipeline_tree():
@@ -296,6 +310,58 @@ class CommonSharingTest(TestCase):
         qs, fields = policy_queryset("common_flow", "tenant-a")
         self.assertEqual(list(qs.filter(**{fields["common_flow.iam_resource_owner"]: "alice"})), [self.local])
 
+    def project_flow(self, project, tree=None, **kwargs):
+        definition = PipelineTemplate.objects.create_model(
+            tree or _dummy_pipeline_tree(), name="project", creator="alice"
+        )
+        return TaskTemplate.objects.create(project=project, pipeline_template=definition, **kwargs)
+
+    @staticmethod
+    def with_child(child, source="project", schemes=None):
+        tree = _dummy_pipeline_tree()
+        tree["flows"]["f1"]["target"] = "sub"
+        tree["flows"]["f2"] = {"id": "f2", "source": "sub", "target": "e1"}
+        tree["end_event"]["incoming"] = "f2"
+        tree["activities"]["sub"] = {
+            "name": "child",
+            "version": child.version,
+            "incoming": "f1",
+            "outgoing": "f2",
+            "type": "SubProcess",
+            "id": "sub",
+            "optional": False,
+            "template_source": source,
+            "template_id": child.pipeline_template_id,
+            "constants": {},
+            "scheme_id_list": schemes or [],
+        }
+        return tree
+
+    @patch("gcloud.apigw.views.get_common_template_list.get_common_flow_allowed_actions_for_user", return_value={})
+    def test_broken_global_definition_skipped_in_resource_and_gateway_lists(self, _actions):
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        for tenant, expected in [("tenant-a", {self.local.pk, self.legacy.pk}), ("tenant-b", {self.legacy.pk})]:
+            request = _make_request({}, tenant_id=tenant)
+            request.GET = {}
+            request.tz = timezone.get_current_timezone()
+            response = unwrap(get_common_template_list)(request)
+            self.assertEqual({row["id"] for row in response["data"]}, expected)
+            provider = PROVIDERS["common_flow"]
+            listing = provider.list_instance(tenant, page_size=97)
+            self.assertEqual({int(row["id"]) for row in listing["results"]}, expected)
+            options = SimpleNamespace(parent=None, search={}, resource_type_chain=[])
+            rows = Provider(provider).list_instance(options, None, bk_tenant_id=tenant).results
+            self.assertEqual({int(row["id"]) for row in rows}, expected)
+
+    def test_trusted_gateway_cannot_modify_shared_notifications(self):
+        request = _make_request({})
+        request.is_trust = True
+        request.project = self.project
+        request.body = json.dumps({"common": True, "notify_type": {"success": ["mail"]}})
+        result = unwrap(modify_template_notify)(request, self.shared.pk, self.project.pk)
+        self.assertFalse(result["result"])
+        self.assertEqual(result["code"], err_code.CONTENT_NOT_EXIST.code)
+
     def test_approvers_are_not_matched_by_name_across_tenants(self):
         provider = PROVIDERS["common_flow"]
         self.assertEqual(provider._approvers(self.shared, "tenant-a"), [])
@@ -315,3 +381,201 @@ class CommonSharingTest(TestCase):
                 result = service.is_allowed("alice", tenant, PermissionCheck(IAMMeta.COMMON_FLOW_VIEW_ACTION, resource))
                 self.assertEqual(result, expected or (settings.IAM_VERSION == "v4" and template == local))
         self.assertEqual(res_factory.resources_for_common_flow(self.private.pk, tenant), [])
+
+    def make_schedule(self, template, constants=None):
+        tree = _dummy_pipeline_tree()
+        tree["constants"] = constants or {}
+        return PeriodicTask.objects.create(
+            name="schedule",
+            template=template,
+            template_source="common",
+            project=self.project,
+            cron={},
+            creator="bob",
+            template_version=template.version,
+            pipeline_tree=tree,
+        )
+
+    @patch("gcloud.iam_auth.v4.IAMV4Client")
+    @patch.object(Client, "v2_policy_query_by_actions")
+    def test_gateway_common_flow_actions_match_writable_scope(self, query, client):
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            self.local.tenant_id = self.project.tenant_id = "default"
+            self.local.save()
+            self.project.save()
+        request = _make_request({}, username="bob", tenant_id=self.project.tenant_id)
+        request.project = self.project
+        request.tz = None
+        request.GET = {"template_source": "common"}
+        query.return_value = (
+            True,
+            "",
+            [
+                {"action": {"id": action}, "condition": {"op": "any", "field": "", "value": ""}}
+                for action in COMMON_FLOW_ACTIONS
+            ],
+        )
+        client.return_value.direct_auth_by_resources.return_value = {
+            str(t.pk): True for t in (self.local, self.shared, self.legacy)
+        }
+        client.return_value.direct_auth_by_actions.return_value = {
+            "project_view": True,
+            "project_common_create_task": True,
+            IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION: True,
+        }
+        client.return_value.list_authorized_resources.return_value = []
+        writes = {"common_flow_edit", "common_flow_delete"}
+        for endpoint, args in ((get_common_template_list, ()), (get_template_list, (self.project.pk,))):
+            with self.subTest(endpoint=endpoint.__name__):
+                result = unwrap(endpoint)(request, *args)
+                actions = {row["id"]: set(row["auth_actions"]) for row in result["data"]}
+                self.assertEqual(set(actions), {self.local.pk, self.shared.pk, self.legacy.pk})
+                self.assertTrue(writes <= actions[self.local.pk])
+                self.assertTrue(
+                    {"common_flow_view", "common_flow_create_task", "common_flow_create_periodic_task"}
+                    <= actions[self.local.pk]
+                )
+                if endpoint is get_common_template_list and settings.IAM_VERSION == "v3":
+                    self.assertIn("common_flow_create", actions[self.shared.pk])
+                for template in (self.shared, self.legacy):
+                    self.assertEqual(actions[template.pk], actions[self.local.pk] - writes)
+
+    @patch("gcloud.core.apis.drf.viewsets.common_template.get_iam_client")
+    def test_web_common_flow_actions_intersect_iam_and_tenant_ownership(self, iam):
+        view = CommonFlowViewSet()
+        decisions = {
+            "common_flow_view": True,
+            "common_flow_create_task": True,
+            "common_flow_edit": True,
+            "common_flow_delete": False,
+        }
+        iam.return_value.resource_multi_actions_allowed.return_value = decisions
+        iam.return_value.batch_resource_multi_actions_allowed.return_value = {
+            str(t.pk): decisions for t in (self.local, self.shared, self.legacy)
+        }
+        for tenant, own in (("tenant-a", self.local), ("system", self.shared)):
+            request = _make_request({}, username="bob", tenant_id=tenant)
+            templates = [own, self.legacy] if tenant == "system" else [own, self.shared, self.legacy]
+            data = view.injection_auth_actions(request, [{"id": t.pk} for t in templates], templates)
+            for template, row in zip(templates, data):
+                expected = ["common_flow_view", "common_flow_create_task"]
+                if tenant == "system" or template == self.local:
+                    expected.append("common_flow_edit")
+                self.assertCountEqual(row["auth_actions"], expected)
+                detail = view.injection_auth_actions(request, {"id": template.pk}, template)
+                self.assertCountEqual(detail["auth_actions"], expected)
+
+    def make_parent(self, pk):
+        pt = PipelineTemplate.objects.create_model(_dummy_pipeline_tree(), name="private_parent", creator="bob")
+        parent = TaskTemplate.objects.create(pk=pk, project=self.project, pipeline_template=pt)
+        TemplateRelationship.objects.create(
+            ancestor_template_id=pt.template_id,
+            descendant_template_id=self.shared.pipeline_template_id,
+            subprocess_node_id="node",
+            version=self.shared.version,
+        )
+        return parent
+
+    def test_delete_keeps_other_tenant_references_even_with_identical_ids(self):
+        manager = TemplateManager(CommonTemplate)
+        for offset in (0, 10):
+            parent = self.make_parent(self.shared.pk + offset)
+            allowed, message = manager.can_delete(self.shared)
+            self.assertFalse(allowed)
+            self.assertNotIn(parent.name, message)
+            data = manager.batch_delete([self.shared.pk], "system")["data"]
+            self.assertEqual(data["fail"], [self.shared.pk])
+            for ref in data["references"][self.shared.pk]["template"]:
+                self.assertIsNone(ref["id"])
+                self.assertNotIn("project_name", ref)
+                self.assertNotIn("project_id", ref)
+                self.assertNotIn(parent.name, ref["name"])
+            self.shared.refresh_from_db()
+            self.assertFalse(self.shared.is_deleted)
+
+    @patch("gcloud.template_base.apis.drf.viewsets.template.clear_scope_webhooks")
+    @patch("gcloud.template_base.apis.drf.viewsets.template.audit_deleted_templates")
+    def test_cleanup_only_for_deleted_project_flows(self, audit, clear):
+        parent = self.make_parent(self.shared.pk)
+        request = _make_request({}, tenant_id="system")
+        request._authorized_batch_delete_template_ids = [self.shared.pk, self.private.pk]
+        result = CommonTemplateViewSet().batch_delete(request).data
+        self.assertEqual(result["success"], [self.private.pk])
+        self.assertEqual(result["fail"], [self.shared.pk])
+        clear.assert_not_called()
+        request.user.tenant_id = "tenant-a"
+        request._authorized_batch_delete_template_ids = [parent.pk]
+        clear.return_value = {"result": True}
+        self.assertEqual(ProjectTemplateViewSet().batch_delete(request).data["success"], [parent.pk])
+        clear.assert_called_once_with([parent.pk])
+
+    def test_blocked_parent_keeps_child_and_hides_foreign_schedule(self):
+        TemplateRelationship.objects.create(
+            ancestor_template_id=self.shared.pipeline_template_id,
+            descendant_template_id=self.legacy.pipeline_template_id,
+            subprocess_node_id="child",
+            version=self.legacy.version,
+        )
+        schedule = ClockedTask.objects.create(
+            project_id=self.project.pk,
+            template_source="common",
+            template_id=self.shared.pk,
+            task_name="private_schedule",
+            plan_start_time=timezone.now(),
+        )
+        manager = TemplateManager(CommonTemplate)
+        ids = [self.shared.pk, self.legacy.pk]
+        result = manager.batch_delete(ids, "system")["data"]
+        self.assertCountEqual(result["fail"], ids)
+        self.assertNotIn(schedule.task_name, str(result))
+        ClockedTask.objects.filter(pk=schedule.pk).delete()
+        self.assertCountEqual(manager.batch_delete(ids, "system")["data"]["success"], ids)
+
+    def test_market_uses_active_iam_backend(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        local = self.make("local_creator", tenant, "single")
+        req = _make_request({}, tenant_id=tenant)
+        req.method = "GET"
+        req.user.is_authenticated = True
+        req.authenticators = []
+        req.query_params = {"template_source": "common", "template_id": local.pk, "project_id": -1}
+        client = MagicMock()
+        client.return_value.is_allowed.return_value = False
+        client.direct_auth.return_value = False
+        with override_settings(ENABLE_TEMPLATE_MARKET=True), patch(
+            "gcloud.contrib.template_market.permission.PermissionService", return_value=PermissionService(client)
+        ):
+            view = TemplatePreviewAPIView()
+            if settings.IAM_VERSION == "v4":
+                view.check_permissions(req)
+                self.assertEqual(view.preview_template, local)
+            else:
+                with self.assertRaises(PermissionDenied):
+                    view.check_permissions(req)
+            req.query_params["template_id"] = self.shared.pk
+            with self.assertRaises(PermissionDenied):
+                view.check_permissions(req)
+
+    @patch("gcloud.contrib.template_market.permission.PermissionService.is_allowed")
+    def test_market_checks_switch_visibility_and_iam(self, allowed):
+        req = _make_request({}, username="bob")
+        req.user.is_authenticated = True
+        req.authenticators = []
+        req.method = "GET"
+        req.query_params = {"template_source": "common", "template_id": self.shared.pk, "project_id": self.project.pk}
+        view = TemplatePreviewAPIView()
+        with override_settings(ENABLE_TEMPLATE_MARKET=False), self.assertRaises(PermissionDenied):
+            view.check_permissions(req)
+        with override_settings(ENABLE_TEMPLATE_MARKET=True):
+            req.query_params["template_id"] = self.private.pk
+            with self.assertRaises(PermissionDenied):
+                view.check_permissions(req)
+            allowed.assert_not_called()
+            req.query_params["template_id"] = self.shared.pk
+            allowed.return_value = False
+            with self.assertRaises(PermissionDenied):
+                view.check_permissions(req)
+            self.assertEqual(allowed.call_args.args[2].action_id, IAMMeta.COMMON_FLOW_VIEW_ACTION)
+            allowed.return_value = True
+            view.check_permissions(req)
+            self.assertEqual(view.get(req).data["data"]["name"], self.shared.name)

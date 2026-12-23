@@ -1,10 +1,12 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from django.core.exceptions import FieldDoesNotExist
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from pipeline.models import PipelineTemplate
 from rest_framework.exceptions import PermissionDenied
 
+from gcloud.common_template.models import CommonTemplate
+from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.drf.permission import CommonTemplatePermission, ProjectTemplatePermission
 from gcloud.template_base.apis.drf.serilaziers.template import TemplateIdsSerializer
 from gcloud.template_base.domains.template_manager import TemplateManager
@@ -48,17 +50,6 @@ class TemplateBatchDeletePermissionTestCase(SimpleTestCase):
         permission_service.assert_not_called()
 
     @patch("gcloud.template_base.apis.drf.permission.PermissionService")
-    @patch("gcloud.template_base.apis.drf.permission.CommonTemplate.objects.select_related")
-    def test_common_template_invalid_id_stops_before_iam(self, select_related, permission_service):
-        select_related.return_value.filter.return_value = []
-
-        with self.assertRaises(PermissionDenied):
-            CommonTemplatePermission().has_permission(self.request([99]), self.view())
-
-        select_related.return_value.filter.assert_called_once_with(id__in=[99], is_deleted=False, tenant_id="tenant-a")
-        permission_service.assert_not_called()
-
-    @patch("gcloud.template_base.apis.drf.permission.PermissionService")
     @patch("gcloud.template_base.apis.drf.permission.TaskTemplate.objects.select_related")
     def test_verified_ids_are_bound_to_request_and_authorized(self, select_related, permission_service):
         template = SimpleNamespace(id=1, creator="alice", name="flow", project_id=10)
@@ -76,37 +67,69 @@ class TemplateBatchDeletePermissionTestCase(SimpleTestCase):
 
 class TemplateManagerTenantBoundaryTestCase(SimpleTestCase):
     @patch("gcloud.template_base.domains.template_manager.TemplateRelationship.objects.filter")
-    def test_batch_delete_keeps_tenant_filter_in_domain_layer(self, relationship_filter):
-        objects = MagicMock()
-        filtered = objects.select_related.return_value.filter
-        filtered.return_value = []
-        model = type(
-            "CommonTemplate",
-            (),
-            {"objects": objects, "_meta": SimpleNamespace(get_field=MagicMock())},
+    @patch.object(TaskTemplate.objects, "filter")
+    @patch.object(TaskTemplate.objects, "select_related")
+    def test_project_template_batch_delete_filters_through_project_tenant(self, select_related, update, unused):
+        select_related.return_value.filter.return_value = []
+        TemplateManager(TaskTemplate).batch_delete([1], "tenant-a")
+        select_related.return_value.filter.assert_called_once_with(
+            id__in=[1], is_deleted=False, project__tenant_id="tenant-a"
         )
+        update.assert_called_once_with(id__in=[])
 
-        result = TemplateManager(model).batch_delete([1, 2], "tenant-a")
 
-        self.assertTrue(result["result"])
-        filtered.assert_called_once_with(id__in=[1, 2], is_deleted=False, tenant_id="tenant-a")
-        objects.filter.assert_called_once_with(id__in=[])
-        relationship_filter.assert_called_once_with(ancestor_template_id__in=[])
+class CommonTemplateBatchDeleteTest(TestCase):
+    def setUp(self):
+        self.local = self.create_template("tenant-a")
+        self.foreign = self.create_template("tenant-b")
+        self.shared = self.create_template("", "global")
 
-    @patch("gcloud.template_base.domains.template_manager.TemplateRelationship.objects.filter")
-    def test_project_template_batch_delete_filters_through_project_tenant(self, unused):
-        objects = MagicMock()
-        filtered = objects.select_related.return_value.filter
-        filtered.return_value = []
-        model = type(
-            "TaskTemplate",
-            (),
-            {
-                "objects": objects,
-                "_meta": SimpleNamespace(get_field=MagicMock(side_effect=FieldDoesNotExist)),
-            },
+    def create_template(self, tenant, mode="single"):
+        pipeline = PipelineTemplate.objects.create_model(
+            {"activities": {}, "gateways": {}, "flows": {}, "events": {}, "constants": {}},
+            name="common",
+            creator="alice",
         )
+        return CommonTemplate.objects.create(pipeline_template=pipeline, tenant_id=tenant, tenant_mode=mode)
 
-        TemplateManager(model).batch_delete([1], "tenant-a")
+    def authorize(self, tenant, ids):
+        request = SimpleNamespace(data={"template_ids": ids}, user=SimpleNamespace(username="alice", tenant_id=tenant))
+        view = SimpleNamespace(action="batch_delete", template_ids_serializer=TemplateIdsSerializer)
+        CommonTemplatePermission().has_permission(request, view)
+        return request._authorized_batch_delete_template_ids
 
-        filtered.assert_called_once_with(id__in=[1], is_deleted=False, project__tenant_id="tenant-a")
+    @patch("gcloud.template_base.apis.drf.permission.PermissionService")
+    def test_invalid_mixed_batch_stops_before_iam(self, service):
+        for tenant, ids in [
+            ("tenant-a", [self.local.id, self.shared.id]),
+            ("tenant-a", [self.foreign.id]),
+            ("tenant-a", [self.foreign.id + 100]),
+            ("system", [self.shared.id, self.local.id]),
+        ]:
+            with self.subTest(tenant=tenant, ids=ids), self.assertRaises(PermissionDenied):
+                self.authorize(tenant, ids)
+        service.assert_not_called()
+
+    @patch("gcloud.template_base.apis.drf.permission.PermissionService")
+    def test_system_tenant_still_needs_iam_permission(self, service):
+        service.return_value.require_resources.side_effect = PermissionDenied("IAM denied")
+        with self.assertRaisesMessage(PermissionDenied, "IAM denied"):
+            self.authorize("system", [self.shared.id])
+        self.shared.refresh_from_db()
+        self.assertFalse(self.shared.is_deleted)
+
+    @patch("gcloud.template_base.apis.drf.permission.PermissionService")
+    def test_only_system_can_delete_global_and_iam_is_required(self, service):
+        manager = TemplateManager(CommonTemplate)
+        self.assertTrue(CommonTemplate.objects.visible_to("tenant-a").filter(pk=self.shared.pk).exists())
+        self.assertEqual(manager.batch_delete([self.shared.id, self.foreign.id], "tenant-a")["data"]["success"], [])
+        for tenant, template in [("tenant-a", self.local), ("system", self.shared)]:
+            ids = self.authorize(tenant, [template.id])
+            self.assertEqual(service.return_value.require_resources.call_args.args[1], tenant)
+            self.assertEqual(manager.batch_delete(ids, tenant)["data"]["success"], ids)
+            template.refresh_from_db()
+            self.assertTrue(template.is_deleted)
+            with self.assertRaises(PermissionDenied):
+                self.authorize(tenant, ids)
+        self.foreign.refresh_from_db()
+        self.assertFalse(self.foreign.is_deleted)
