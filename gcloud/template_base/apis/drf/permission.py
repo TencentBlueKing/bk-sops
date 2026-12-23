@@ -19,6 +19,7 @@ from gcloud.iam_auth.creator import is_flow_creator
 from gcloud.iam_auth.models import Action, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.template_base.domains.template_manager import TemplateManager
 from gcloud.template_base.models import DefaultTemplateScheme
 
 
@@ -31,13 +32,11 @@ class TemplatePermissionMixin:
         "project": {
             "delete_action": Action(IAMMeta.FLOW_DELETE_ACTION),
             "model": TaskTemplate,
-            "tenant_filter": "project__tenant_id",
             "resource_func": res_factory.resources_for_flow_obj,
         },
         "common": {
             "delete_action": Action(IAMMeta.COMMON_FLOW_DELETE_ACTION),
             "model": CommonTemplate,
-            "tenant_filter": "tenant_id",
             "resource_func": res_factory.resources_for_common_flow_obj,
         },
     }
@@ -53,15 +52,12 @@ class TemplatePermissionMixin:
         template_ids = serializer.validated_data["template_ids"]
         tenant_id = request.user.tenant_id
         config = self.iam_mapping_config[self.template_type]
-        templates = list(
-            config["model"]
-            .objects.select_related("pipeline_template")
-            .filter(id__in=template_ids, is_deleted=False, **{config["tenant_filter"]: tenant_id})
-        )
+
+        templates = list(TemplateManager(config["model"]).templates_for_batch_delete(template_ids, tenant_id))
         if len(templates) != len(template_ids):
             # Do not expose whether an ID belongs to another tenant or does not exist.
             raise PermissionDenied("template does not exist in current tenant")
-        resources = [config["resource_func"](template)[0] for template in templates]
+        resources = [config["resource_func"](template, tenant_id)[0] for template in templates]
         PermissionService().require_resources(
             request.user.username,
             tenant_id,

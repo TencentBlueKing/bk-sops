@@ -363,7 +363,7 @@ paths:
   /get_common_template_info/{template_id}/:
     get:
       operationId: get_common_template_info
-      description: 查询单个公共流程模板详情
+      description: 查询单个公共流程模板详情。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
       tags:
       - template
       responses:
@@ -438,7 +438,7 @@ paths:
   /get_common_template_list/:
     get:
       operationId: get_common_template_list
-      description: 查询公共模板列表
+      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
       - template
       responses:
@@ -1437,7 +1437,7 @@ paths:
   /get_template_info/{template_id}/{bk_biz_id}/:
     get:
       operationId: get_template_info
-      description: 查询业务下的单个模板详情。查询公共流程详情时，用户需要同时具备公共流程查看权限和当前项目查看权限。
+      description: 查询业务下的单个模板详情。查询公共流程详情时，用户需要同时具备公共流程查看权限和当前项目查看权限。公共流程还须对当前租户可见，并允许目标项目使用。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。导出项目流程的 YAML 时，项目子流程必须属于当前项目，公共子流程必须在当前项目的使用范围内。项目流程和公共流程的数字 ID 相同时，导出文件会保留两者及其引用关系。
       tags:
       - template
       responses:
@@ -1548,7 +1548,7 @@ paths:
   /get_template_list/{bk_biz_id}/:
     get:
       operationId: get_template_list
-      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。
+      description: 查询业务下的模板列表。公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
       - template
       responses:
@@ -2674,7 +2674,7 @@ paths:
   /system/get_common_template_info/{template_id}/:
     get:
       operationId: system_get_common_template_info
-      description: 查询单个公共流程模板详情
+      description: 查询单个公共流程模板详情。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
       tags:
         - 通用接口
       responses:
@@ -2698,7 +2698,7 @@ paths:
   /system/get_common_template_list/:
     get:
       operationId: system_get_common_template_list
-      description: 查询公共模板列表
+      description: 查询公共模板列表。可查询本租户的私有流程和全租户共享流程，仍需对应的查看权限。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
         - 通用接口
       responses:
@@ -2938,7 +2938,7 @@ paths:
   /system/get_template_info/{template_id}/{bk_biz_id}/:
     get:
       operationId: system_get_template_info
-      description: 查询业务下的单个模板详情
+      description: 查询业务下的单个模板详情。公共流程还须对当前租户可见，并允许目标项目使用。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。导出项目流程的 YAML 时，项目子流程必须属于当前项目，公共子流程必须在当前项目的使用范围内。项目流程和公共流程的数字 ID 相同时，导出文件会保留两者及其引用关系。
       tags:
         - 通用接口
       responses:
@@ -2962,7 +2962,7 @@ paths:
   /system/get_template_list/{bk_biz_id}/:
     get:
       operationId: system_get_template_list
-      description: 查询业务下的模板列表
+      description: 查询业务下的模板列表。跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
       tags:
         - 通用接口
       responses:
@@ -4814,7 +4814,7 @@ paths:
   /modify_template_notify/{template_id}/{bk_biz_id}/:
     post:
       operationId: modify_template_notify
-      description: 修改模板通知配置
+      description: 修改模板通知配置。私有公共流程只能由所属租户修改通知，全租户流程只能由 system 租户修改通知。全租户公共流程不能设置固定的 BKChat 通知群。跨租户执行已有流程时，系统忽略原租户配置的固定群，仍可按当前业务的角色通知。
       tags:
       - 通用接口
       responses:

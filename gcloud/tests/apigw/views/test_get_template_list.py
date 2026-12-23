@@ -173,7 +173,7 @@ class GetTemplateListAPITest(APITest):
             "2": {IAMMeta.COMMON_FLOW_VIEW_ACTION: True, IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: False},
         }
         decisions["2"][IAMMeta.PROJECT_VIEW_ACTION] = True
-        with patch(COMMONTEMPLATE_SELECT_RELATE, return_value=queryset), patch(
+        with patch(COMMONTEMPLATE_TENANT_FILTER, return_value=queryset) as tenant_filter, patch(
             MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS, return_value=decisions
         ) as get_actions, patch(MOCK_GET_FLOW_ALLOWED_ACTIONS) as get_project_actions:
             assert_data = [
@@ -203,7 +203,8 @@ class GetTemplateListAPITest(APITest):
             )
 
             self.assertEqual(response.status_code, 200)
-            queryset.filter.assert_called_once_with(is_deleted=False, tenant_id="system")
+            tenant_filter.assert_called_once_with("system")
+            queryset.filter.assert_called_once_with(is_deleted=False)
             get_actions.assert_called_once_with(
                 TEST_USERNAME,
                 [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
@@ -218,9 +219,9 @@ class GetTemplateListAPITest(APITest):
             self.assertEqual(data["data"], assert_data)
 
         with patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(filter_result=[])),
-        ):
+        ), patch(MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS, MagicMock(return_value={})):
             assert_data = []
 
             response = self.client.get(

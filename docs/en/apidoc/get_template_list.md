@@ -4,6 +4,10 @@ Query flow templates list of the business
 
 Only common templates available to this project or all projects are listed. Permissions to create tasks and periodic tasks are evaluated for the common template and the current project together.
 
+When a tenant reads another tenant's shared template, notification recipients include only business roles. Fixed groups and named recipients are omitted.
+
+For templates shared from another tenant, auth_actions excludes common_flow_edit and common_flow_delete.
+
 ### Request Parameters
 
 #### Interface Parameters

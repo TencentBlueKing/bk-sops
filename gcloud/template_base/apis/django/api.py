@@ -28,6 +28,7 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 
 from gcloud import err_code
+from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
 from gcloud.contrib.audit.operations import audit_imported_templates
 from gcloud.core.models import Project
@@ -52,6 +53,13 @@ from gcloud.utils.yaml import NoAliasSafeDumper
 logger = logging.getLogger("root")
 
 
+def _scoped_templates(model, filters):
+    if model is CommonTemplate:
+        filters = filters.copy()
+        return model.objects.visible_to(filters.pop("tenant_id")).filter(**filters)
+    return model.objects.filter(**filters)
+
+
 def base_batch_form(request: Request, template_model_cls: Model, filters: dict):
     """批量获取表单数据统一接口"""
     templates_data = request.data.get("templates")
@@ -62,7 +70,7 @@ def base_batch_form(request: Request, template_model_cls: Model, filters: dict):
 
     filters["id__in"] = template_ids
     filters["is_deleted"] = False
-    templates = template_model_cls.objects.filter(**filters)
+    templates = _scoped_templates(template_model_cls, filters)
 
     data = {
         template.id: [
@@ -96,7 +104,7 @@ def base_form(request: Request, template_model_cls: object, filters: dict):
     filters["pk"] = template_id
     filters["is_deleted"] = False
 
-    template = template_model_cls.objects.get(**filters)
+    template = _scoped_templates(template_model_cls, filters).get()
 
     ctx = {
         "form": template.get_form(version),
@@ -540,7 +548,7 @@ def export_yaml_templates(request: Request):
 
 def base_template_parents(request: Request, template_model_cls: object, filters: dict):
     filters["id"] = request.query_params["template_id"]
-    qs = template_model_cls.objects.filter(**filters).only("pipeline_template_id")
+    qs = _scoped_templates(template_model_cls, filters).only("pipeline_template_id")
 
     if len(qs) != 1:
         message = _(f"流程导入失败: 文件解析异常, 可能内容不合法. 请重试或联系管理员处理, 根据过滤条件: {filters}, 找到{len(qs)}条数据 | base_template_parents")
@@ -557,11 +565,14 @@ def base_template_parents(request: Request, template_model_cls: object, filters:
     pipeline_id = qs[0].pipeline_template_id
 
     rel_list = TemplateRelationship.objects.filter(descendant_template_id=pipeline_id)
+    parents = template_model_cls.objects
+    if template_model_cls is CommonTemplate:
+        parents = parents.visible_to(request.user.tenant_id)
     pipeline_id_map = {
         t.pipeline_template_id: {"id": t.id, "name": t.pipeline_template.name}
-        for t in template_model_cls.objects.filter(
-            pipeline_template_id__in=[rel.ancestor_template_id for rel in rel_list]
-        ).only("id", "pipeline_template__name", "pipeline_template_id")
+        for t in parents.filter(pipeline_template_id__in=[rel.ancestor_template_id for rel in rel_list]).only(
+            "id", "pipeline_template__name", "pipeline_template_id"
+        )
     }
     data = [
         {
@@ -572,6 +583,7 @@ def base_template_parents(request: Request, template_model_cls: object, filters:
             "always_use_latest": rel.always_use_latest,
         }
         for rel in rel_list
+        if rel.ancestor_template_id in pipeline_id_map
     ]
 
     return JsonResponse({"result": True, "message": "success", "code": err_code.SUCCESS.code, "data": data})

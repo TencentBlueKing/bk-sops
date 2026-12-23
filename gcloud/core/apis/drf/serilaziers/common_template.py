@@ -16,9 +16,17 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, DATETIME_FORMAT, TASK_CATEGORY
+from gcloud.constants import (
+    COMMON,
+    DATETIME_FORMAT,
+    TASK_CATEGORY,
+    TENANT_MODE_CHOICES,
+    TENANT_MODE_GLOBAL,
+    TENANT_MODE_SINGLE,
+)
 from gcloud.core.apis.drf.serilaziers.template import BaseTemplateSerializer
 from gcloud.core.models import Project
+from gcloud.template_base.utils import filter_shared_notifications
 
 
 class CommonTemplateListSerializer(BaseTemplateSerializer):
@@ -41,6 +49,10 @@ class CommonTemplateListSerializer(BaseTemplateSerializer):
     class Meta:
         model = CommonTemplate
         exclude = ["extra_info"]
+
+    def to_representation(self, instance):
+        user = getattr(self.context.get("request"), "user", None)
+        return filter_shared_notifications(super().to_representation(instance), getattr(user, "tenant_id", None))
 
     def get_project_scope(self, obj):
         return obj.extra_info.get("project_scope")
@@ -88,6 +100,11 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         help_text="pipeline模板ID", source="pipeline_template.id", read_only=True
     )
     tenant_id = serializers.CharField(help_text="租户ID", required=False)
+    tenant_mode = serializers.ChoiceField(
+        choices=TENANT_MODE_CHOICES,
+        help_text="租户模式：single 单租户（默认）；global 全租户（读共享、写隔离，仅 system 租户可设置）",
+        required=False,
+    )
     project_scope = serializers.ListSerializer(
         child=serializers.CharField(), help_text="流程使用范围", allow_empty=False, source="extra_info.project_scope"
     )
@@ -142,6 +159,8 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
         conflicts_project_templates = set()
         conflicts_common_templates = []
         for item in references:
+            if item["id"] is None:
+                raise serializers.ValidationError(item["name"])
             if item.get("template_type") != COMMON:
                 project_id = str(item["project_id"])
                 if project_id not in scope_value:
@@ -172,48 +191,32 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             err_message = f"当前流程在项目 {', '.join(conflicts_project_templates)} 中被引用，请遵循流程可见范围限制"
             raise serializers.ValidationError(err_message)
 
-    def _validate_child_scope(self, pipeline_tree, project_scope):
+    def _validate_child_scope(self, pipeline_tree, project_scope, tenant_mode, notify_receivers=None):
         tenant_id = self.context["request"].user.tenant_id
-        project_scope_set = set(project_scope)
-        conflict_details = set()
-        subprocess = []
-        for activity in pipeline_tree.get("activities", {}).values():
-            if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":
-                continue
-            try:
-                common_template = CommonTemplate.objects.get(
-                    id=activity["template_id"], tenant_id=tenant_id, is_deleted=False
-                )
-            except CommonTemplate.DoesNotExist as error:
-                raise serializers.ValidationError(_("子流程不存在")) from error
-            common_scope = common_template.extra_info.get("project_scope", [])
-            if common_scope == ["*"]:
-                continue
-            if project_scope == ["*"]:
-                raise serializers.ValidationError(
-                    f"当前流程与子流程 {common_template.pipeline_template.name} 的可见范围存在冲突，"
-                    f"当前流程允许所有项目可见，请遵循父流程的可见范围不能超出子流程的规则"
-                )
-            if not project_scope_set.issubset(set(common_scope)):
-                conflicting_projects = sorted(project_scope_set - set(common_scope))
-                project_names = Project.objects.filter(
-                    id__in=conflicting_projects, tenant_id=tenant_id, is_disable=False
-                ).values_list("name", flat=True)
-                subprocess.append(common_template.pipeline_template.name)
-                conflict_details.update(project_names)
-
-        if subprocess:
-            error_messages = (
-                f"当前流程与子流程 {', '.join(subprocess)} 的可见范围存在冲突，"
-                f"请遵循父流程的可见范围不能超出子流程的规则，需要移除项目 {', '.join(set(conflict_details))}"
+        try:
+            CommonTemplate.objects.validate_common_scope(
+                pipeline_tree, tenant_id, tenant_mode, project_scope, notify_receivers
             )
-            raise serializers.ValidationError(error_messages)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         return pipeline_tree
 
     def validate(self, attrs):
-        # 设置租户ID
+        # 设置租户ID与租户模式
         user = getattr(self.context.get("request"), "user", None)
-        attrs["tenant_id"] = user.tenant_id
+        tenant_mode = attrs.get("tenant_mode")
+        if self.instance is None:
+            tenant_mode = tenant_mode or TENANT_MODE_SINGLE
+            if tenant_mode == TENANT_MODE_GLOBAL:
+                raise serializers.ValidationError(_("暂不支持创建全租户公共流程"))
+            attrs["tenant_id"] = user.tenant_id
+            attrs["tenant_mode"] = tenant_mode
+        else:
+            # 更新：禁止切换租户模式、禁止修改租户归属
+            if tenant_mode is not None and tenant_mode != self.instance.tenant_mode:
+                raise serializers.ValidationError(_("公共流程创建后不可切换租户模式"))
+            attrs.pop("tenant_mode", None)
+            attrs.pop("tenant_id", None)
 
         project_scope = attrs.get("extra_info").get("project_scope")
         request = self.context.get("request")
@@ -227,7 +230,12 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             if valid_project_ids != set(project_scope):
                 raise serializers.ValidationError(_("流程使用范围包含无效项目"))
         # 检测其引用的子流程
-        self._validate_child_scope(json.loads(attrs["pipeline_tree"]), project_scope)
+        self._validate_child_scope(
+            json.loads(attrs["pipeline_tree"]),
+            project_scope,
+            self.instance.tenant_mode if self.instance else tenant_mode,
+            attrs.get("notify_receivers"),
+        )
 
         if request.method in ("PUT", "PATCH"):
             # 检测其被作为子流程引用的父流程
@@ -257,6 +265,7 @@ class CreateCommonTemplateSerializer(BaseTemplateSerializer):
             "version",
             "pipeline_template",
             "tenant_id",
+            "tenant_mode",
             "project_scope",
         ]
 
@@ -269,7 +278,7 @@ class PatchCommonTemplateSerializer(CreateCommonTemplateSerializer):
     def validate(self, attrs):
         project_scope = attrs.get("extra_info", {}).get("project_scope", [])
         self._validate_scope_changes(project_scope)
-        self._validate_child_scope(self.instance.pipeline_tree, project_scope)
+        self._validate_child_scope(self.instance.pipeline_tree, project_scope, self.instance.tenant_mode)
         return attrs
 
     def update(self, instance, validated_data):
