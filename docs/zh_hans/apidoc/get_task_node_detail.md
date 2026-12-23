@@ -12,7 +12,7 @@
 | task_id          | string | 是   | 任务ID                |
 | node_id          | string | 是   | 节点 ID               |
 | component_code   | string | 否   | 标准插件编码，请求标准插件执行详情必填 |
-| subprocess_stack | string | 否   | 子流程堆栈，json 格式的列表    |
+| subprocess_stack | string | 否   | 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。 |
 | loop             | int    | 否   | 节点循环次数              |
 | max_histories | int | 否 | 精简响应保留的最近重试记录数，默认 3，设为 0 返回空数组。普通响应忽略此参数。 |
 

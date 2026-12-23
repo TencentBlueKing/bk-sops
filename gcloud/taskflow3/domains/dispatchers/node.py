@@ -46,6 +46,25 @@ from .base import EngineCommandDispatcher, ensure_return_is_dict
 logger = logging.getLogger("root")
 
 
+class InvalidNodePath(KeyError):
+    """节点或子流程不在指定的流程路径中。"""
+
+
+def get_node_at_path(node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
+    try:
+        for subprocess_id in subprocess_stack or []:
+            pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+        nodes = {
+            pipeline["start_event"]["id"]: pipeline["start_event"],
+            pipeline["end_event"]["id"]: pipeline["end_event"],
+        }
+        nodes.update(pipeline["activities"])
+        nodes.update(pipeline["gateways"])
+        return nodes[node_id]
+    except (KeyError, TypeError) as exc:
+        raise InvalidNodePath(node_id) from exc
+
+
 class NodeCommandDispatcher(EngineCommandDispatcher):
     NODE_COMMANDS = {
         "retry",
@@ -233,22 +252,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         }
 
     def _get_node_info(self, node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
-        subprocess_stack = subprocess_stack or []
-
-        def get_node_info(pipeline: dict, subprocess_stack: list) -> dict:
-            # go deeper
-            if subprocess_stack:
-                return get_node_info(pipeline["activities"][subprocess_stack[0]]["pipeline"], subprocess_stack[1:])
-
-            nodes = {
-                pipeline["start_event"]["id"]: pipeline["start_event"],
-                pipeline["end_event"]["id"]: pipeline["end_event"],
-            }
-            nodes.update(pipeline["activities"])
-            nodes.update(pipeline["gateways"])
-            return nodes[node_id]
-
-        return get_node_info(pipeline, subprocess_stack)
+        return get_node_at_path(node_id, pipeline, subprocess_stack)
 
     def get_node_data(
         self,

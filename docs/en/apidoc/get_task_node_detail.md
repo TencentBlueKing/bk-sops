@@ -12,7 +12,7 @@ Project constants come from the project that owns the task. A business ID is res
 | task_id          | string | YES      | the task ID                                                                           |
 | node_id          | string | YES      | the node ID of task                                                                   |
 | component_code   | string | NO       | the code of Standard Plugin, this field is required when query a Standard Plugin node |
-| subprocess_stack | string | NO       | stack of SubProcess, format is json                                                   |
+| subprocess_stack | string | NO       | JSON array of subprocess node IDs from outermost to innermost. A path that does not match the node returns a parameter error. |
 | loop             | int    | NO       | the loop count of node                                                                |
 | max_histories | int | NO | Number of recent retries in compact responses. Defaults to 3. Use 0 for an empty array. Ignored for regular responses. |
 

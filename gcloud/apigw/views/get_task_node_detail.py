@@ -12,7 +12,6 @@ specific language governing permissions and limitations under the License.
 """
 
 
-import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.http import require_GET
@@ -24,9 +23,11 @@ from gcloud.apigw.decorators import (
     project_inject,
     return_json_response,
 )
+from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.apigw.views.utils import logger
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
+from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -64,21 +65,25 @@ def get_task_node_detail(request, task_id, project_id):
     loop = request.GET.get("loop")
 
     try:
-        subprocess_stack = json.loads(request.GET.get("subprocess_stack", "[]"))
-    except Exception:
+        subprocess_stack = parse_subprocess_stack(request.GET.get("subprocess_stack", "[]"))
+    except ValueError as exc:
+        return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
+
+    try:
+        result = task.get_node_detail(
+            node_id=node_id,
+            username=request.user.username,
+            component_code=component_code,
+            subprocess_stack=subprocess_stack,
+            project_id=project.id,
+            loop=loop,
+        )
+    except InvalidNodePath:
         return {
             "result": False,
-            "message": "subprocess_stack is not a valid array json",
-            "code": err_code.UNKNOWN_ERROR.code,
+            "message": "node not found at the specified subprocess_stack",
+            "code": err_code.REQUEST_PARAM_INVALID.code,
         }
-    result = task.get_node_detail(
-        node_id=node_id,
-        username=request.user.username,
-        component_code=component_code,
-        subprocess_stack=subprocess_stack,
-        project_id=project.id,
-        loop=loop,
-    )
 
     if request.compact_response and result.get("result"):
         max_histories = _get_max_histories(request)
