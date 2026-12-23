@@ -14,10 +14,10 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-
+from gcloud import err_code
+from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
-from gcloud import err_code
 
 from .utils import APITest
 
@@ -52,9 +52,7 @@ class GetTaskNodeDataAPITest(APITest):
     )
     def test_get_task_node_data__subprocess_stack_invalid(self):
         response = self.client.get(
-            path=self.url().format(
-                project_id=TEST_PROJECT_ID, task_id=TEST_TASKFLOW_ID
-            ),
+            path=self.url().format(project_id=TEST_PROJECT_ID, task_id=TEST_TASKFLOW_ID),
             data={
                 "node_id": TEST_NODE_ID,
                 "component_code": TEST_COMPONENT_CODE,
@@ -86,13 +84,12 @@ class GetTaskNodeDataAPITest(APITest):
         task_instance.get_node_data = MagicMock(return_value=GET_NODE_DATA_RETURN)
 
         with patch(
-            TASKINSTANCE_GET, MagicMock(return_value=task_instance),
+            TASKINSTANCE_GET,
+            MagicMock(return_value=task_instance),
         ):
 
             response = self.client.get(
-                path=self.url().format(
-                    project_id=TEST_PROJECT_ID, task_id=TEST_TASKFLOW_ID
-                ),
+                path=self.url().format(project_id=TEST_PROJECT_ID, task_id=TEST_TASKFLOW_ID),
                 data={
                     "node_id": TEST_NODE_ID,
                     "component_code": TEST_COMPONENT_CODE,
@@ -106,6 +103,38 @@ class GetTaskNodeDataAPITest(APITest):
         self.assertEqual(data["code"], err_code.SUCCESS.code)
         self.assertEqual(data["data"], GET_NODE_DATA_RETURN["data"])
 
-        task_instance.get_node_data.assert_called_once_with(
-            TEST_NODE_ID, "", TEST_COMPONENT_CODE, [], TEST_LOOP
+        task_instance.get_node_data.assert_called_once_with(TEST_NODE_ID, "", TEST_COMPONENT_CODE, [], TEST_LOOP)
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api")
+    def test_nested_node_requires_matching_path(self, engine, get_task, get_project):
+        task = get_task.return_value
+        task.engine_ver = 2
+        task.has_node.return_value = True
+        task.get_node_data = TaskFlowInstance.get_node_data.__get__(task)
+        child = {
+            "start_event": {"id": "start"},
+            "end_event": {"id": "end"},
+            "activities": {TEST_NODE_ID: {"type": "ServiceActivity"}},
+            "gateways": {},
+        }
+        task.pipeline_instance.execution_data = dict(child, activities={"sub": {"pipeline": child}})
+        engine.get_children_states.return_value = MagicMock(result=True, data={TEST_NODE_ID: {"loop": 1}})
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for params in ({}, {"subprocess_stack": '["missing"]'}, {"subprocess_stack": "[{}]"}):
+            with self.subTest(params=params):
+                response = self.client.get(url, {"node_id": TEST_NODE_ID, **params})
+                self.assertEqual(response.status_code, 200)
+                result = json.loads(response.content)
+                self.assertFalse(result["result"])
+                self.assertEqual(result["code"], err_code.REQUEST_PARAM_INVALID.code)
+
+        engine.get_execution_data.assert_not_called()
+        engine.get_execution_data.return_value = MagicMock(
+            result=True, data={"inputs": {"key": "value"}, "outputs": {}}
         )
+        response = self.client.get(url, {"node_id": TEST_NODE_ID, "subprocess_stack": '["sub"]'})
+        result = json.loads(response.content)
+        self.assertTrue(result["result"], result)
+        self.assertEqual(result["data"]["inputs"], {"key": "value"})

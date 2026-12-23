@@ -431,7 +431,6 @@ def generate_process_with_agent(request):
             }
         )
 
-    bk_biz_id = request_data.get("bk_biz_id")
     project_id = request_data.get("project_id")
     prompt = request_data.get("prompt")
 
@@ -440,13 +439,35 @@ def generate_process_with_agent(request):
             {"result": False, "message": "prompt is required", "code": err_code.REQUEST_PARAM_INVALID.code}
         )
 
+    if project_id in (None, ""):
+        return JsonResponse(
+            {"result": False, "message": "project_id is required", "code": err_code.REQUEST_PARAM_INVALID.code}
+        )
+
+    try:
+        project_id = int(project_id)
+    except (TypeError, ValueError):
+        return JsonResponse(
+            {"result": False, "message": "project_id is invalid", "code": err_code.REQUEST_PARAM_INVALID.code}
+        )
+
+    project = Project.objects.filter(id=project_id, tenant_id=request.user.tenant_id).only("id", "bk_biz_id").first()
+    if not project:
+        return JsonResponse(
+            {
+                "result": False,
+                "message": "project does not exist",
+                "code": err_code.REQUEST_FORBIDDEN_INVALID.code,
+            },
+            status=403,
+        )
+
     # 功能开关：通过 ProjectConfig 的 custom_display_configs 控制是否开启 AI 生成流程
     agent_enabled = False
-    if project_id:
-        project_config = ProjectConfig.objects.filter(project_id=project_id).first()
-        if project_config:
-            custom_configs = project_config.custom_display_configs or {}
-            agent_enabled = custom_configs.get("enable_agent_generate", False)
+    project_config = ProjectConfig.objects.filter(project_id=project.id).first()
+    if project_config:
+        custom_configs = project_config.custom_display_configs or {}
+        agent_enabled = custom_configs.get("enable_agent_generate", False)
 
     if not agent_enabled:
         return JsonResponse(
@@ -460,7 +481,7 @@ def generate_process_with_agent(request):
     username = request.user.username if request.user.is_authenticated else ""
 
     try:
-        pipeline_tree = generate_pipeline_tree(prompt, bk_biz_id, username)
+        pipeline_tree = generate_pipeline_tree(prompt, project.bk_biz_id, username)
     except (AgentAPIError, AgentResponseParseError) as e:
         return JsonResponse({"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code})
     except FlowConversionError as e:

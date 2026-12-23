@@ -31,11 +31,12 @@ class PluginGatewayContextService:
         return trigger_payload
 
     @classmethod
-    def resolve_run_context(cls, source_config, context):
+    def resolve_run_context(cls, source_config, context, tenant_id=None):
         context = context or {}
         scope_type = context.get("scope_type")
         scope_value = context.get("scope_value")
-        project_id = cls._resolve_project_id(source_config, scope_type, scope_value)
+        effective_tenant_id = tenant_id if tenant_id is not None else context.get("tenant_id")
+        project_id = cls._resolve_project_id(source_config, scope_type, scope_value, tenant_id=effective_tenant_id)
         if project_id is None:
             raise PluginGatewayContextResolveError(
                 "cannot resolve sops project from scope_type={} scope_value={}".format(scope_type, scope_value)
@@ -47,6 +48,11 @@ class PluginGatewayContextService:
             project = Project.objects.get(id=project_id)
         except Project.DoesNotExist:
             raise PluginGatewayContextResolveError("resolved project_id={} not found".format(project_id))
+
+        if effective_tenant_id and project.tenant_id != effective_tenant_id:
+            raise PluginGatewayContextResolveError(
+                "resolved project_id={} does not belong to tenant({})".format(project_id, effective_tenant_id)
+            )
 
         resolved = {
             "project_id": project.id,
@@ -61,10 +67,13 @@ class PluginGatewayContextService:
         return resolved
 
     @classmethod
-    def resolve_form_context(cls, source_config, scope_type, scope_value, plugin_source=None, plugin_code=None):
+    def resolve_form_context(
+        cls, source_config, scope_type, scope_value, plugin_source=None, plugin_code=None, tenant_id=None
+    ):
         resolved = cls.resolve_run_context(
             source_config,
             {"scope_type": scope_type, "scope_value": scope_value},
+            tenant_id=tenant_id,
         )
 
         from gcloud.core.models import Project
@@ -97,7 +106,7 @@ class PluginGatewayContextService:
         return context
 
     @staticmethod
-    def _resolve_project_id(source_config, scope_type, scope_value):
+    def _resolve_project_id(source_config, scope_type, scope_value, tenant_id=None):
         if scope_type in settings.PLUGIN_GATEWAY_BIZ_SCOPE_TYPES and scope_value:
             from gcloud.core.models import Project
 
@@ -106,7 +115,10 @@ class PluginGatewayContextService:
             except (TypeError, ValueError):
                 bk_biz_id = None
             if bk_biz_id is not None:
-                project = Project.objects.filter(bk_biz_id=bk_biz_id, from_cmdb=True).first()
+                project_filters = {"bk_biz_id": bk_biz_id, "from_cmdb": True}
+                if tenant_id:
+                    project_filters["tenant_id"] = tenant_id
+                project = Project.objects.filter(**project_filters).first()
                 if project:
                     return project.id
 

@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.apigw.views.utils import logger
+from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
 from gcloud.contrib.operate_record.decorators import record_operation
@@ -129,6 +130,11 @@ def create_template(request, project_id):
 
     name = name or "new{}".format(datetime.now().strftime("%Y%m%d%H%M%S"))
 
+    try:
+        CommonTemplate.objects.validate_subprocess_scope(pipeline_tree, project.tenant_id, None, project=project)
+    except ValueError as exc:
+        return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
+
     # location 自动排版
     try:
         draw_pipeline(pipeline_tree)
@@ -143,6 +149,20 @@ def create_template(request, project_id):
     default_flow_type = params.get("default_flow_type", "common")
     template_labels = params.get("template_labels", [])
     executor_proxy = params.get("executor_proxy", "")
+    if executor_proxy is None:
+        executor_proxy = ""
+    if not isinstance(executor_proxy, str):
+        return {
+            "result": False,
+            "message": "executor_proxy must be a string",
+            "code": err_code.REQUEST_PARAM_INVALID.code,
+        }
+    if executor_proxy and executor_proxy != creator:
+        return {
+            "result": False,
+            "message": "executor_proxy can only be set to the current user",
+            "code": err_code.REQUEST_PARAM_INVALID.code,
+        }
 
     logger.info(
         "[API] create_template info, project_id: %s, name: %s, creator: %s",

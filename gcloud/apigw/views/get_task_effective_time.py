@@ -18,7 +18,7 @@ from django.views.decorators.http import require_GET
 from gcloud import err_code
 from gcloud.analysis_statistics.service import effective_time_for_task
 from gcloud.apigw.constants import PROJECT_SCOPE_CMDB_BIZ
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, return_json_response
+from gcloud.apigw.decorators import compact_apigw_response, mark_request_whether_is_trust, return_json_response
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
 
@@ -26,7 +26,7 @@ from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @iam_intercept(TaskViewInterceptor())
@@ -38,7 +38,7 @@ def get_task_effective_time(request, task_id, bk_biz_id):
     # 检查是否启用调试模式
     debug_mode = request.GET.get("debug", "0") == "1"
     try:
-        return effective_time_for_task(scope, task_id, bk_biz_id, debug_mode)
+        return effective_time_for_task(scope, task_id, bk_biz_id, request.user.tenant_id, debug_mode)
     except Exception as e:
         return {
             "result": False,

@@ -11,9 +11,11 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from gcloud.core.apis.drf.viewsets import PeriodicTaskViewSet
 from gcloud.contrib.admin.permission import IsAdminPermission
+from gcloud.contrib.admin.viewsets.mixins import TenantScopedAdminQuerysetMixin
+from gcloud.core.apis.drf.viewsets import PeriodicTaskViewSet
 
 
-class AdminPeriodicTaskViewSet(PeriodicTaskViewSet):
+class AdminPeriodicTaskViewSet(TenantScopedAdminQuerysetMixin, PeriodicTaskViewSet):
     permission_classes = [IsAdminPermission]
+    admin_tenant_lookup = "project__tenant_id"

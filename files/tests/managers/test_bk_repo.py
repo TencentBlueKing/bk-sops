@@ -286,3 +286,21 @@ class BKRepoManagerTestCase(TestCase):
                         )
 
                         self.assertEqual(result, {"result": True, "data": {"job_id": job_id}})
+
+    def test_get_file_path_normalizes_name_and_validates_segments(self):
+        self.assertEqual(
+            self.manager._get_file_path("", "../../nested/report.txt", "uid_1", "frontend_upload"),
+            os.path.join("", "frontend_upload", "uid_1", "report.txt"),
+        )
+        self.assertEqual(
+            self.manager._get_file_path("", r"C:\temp\demo.log", "uid_1", "plugins_upload/job_push_local_files/12"),
+            os.path.join("", "plugins_upload/job_push_local_files/12", "uid_1", "demo.log"),
+        )
+
+        for bad_name in ("", "   ", ".", "..", "/", "\\", "a\x00b.txt"):
+            with self.subTest(bad_name=bad_name), self.assertRaises(ValueError):
+                self.manager._get_file_path("", bad_name, "uid_1", "frontend_upload")
+
+        for bad_shims in ("../other", "a/../b", "/leading", "trailing/", "a//b", "a\\b", "a/./b", "bad space"):
+            with self.subTest(bad_shims=bad_shims), self.assertRaises(ValueError):
+                self.manager._get_file_path("", "demo.txt", "uid_1", bad_shims)

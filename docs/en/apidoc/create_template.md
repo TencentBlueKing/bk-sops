@@ -2,6 +2,12 @@
 
 Create a project flow template
 
+Common subprocesses must be visible to the current tenant and available to the target project.
+
+Project subprocesses must belong to the current project.
+
+To reference an existing common template in YAML, set `template_source: common` on the SubProcess node. The default is a project template. Each source uses its own input parameters even when the numeric IDs match.
+
 ### Request Parameters
 
 #### Interface Parameters

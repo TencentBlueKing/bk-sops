@@ -10,9 +10,6 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import copy
-import re
-
 import jsonschema
 import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
@@ -22,9 +19,14 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.schemas import APIGW_CREATE_TASK_PARAMS
-from gcloud.apigw.validators import CreateTaskValidator
+from gcloud.apigw.validators.create_task import CreateTaskValidator, task_template_source
 from gcloud.apigw.views.task_node_selector import (
     TaskNodeSelectionValidationError,
     normalize_template_scheme_params,
@@ -33,7 +35,7 @@ from gcloud.apigw.views.task_node_selector import (
 from gcloud.apigw.views.utils import logger
 from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT, TaskCreateMethod
+from gcloud.constants import PROJECT, TaskCreateMethod
 from gcloud.contrib.audit.mappings import get_task_create_action
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit, get_audit_event_kwargs
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -45,9 +47,11 @@ from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import CreateTaskInterceptor
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance, TimeoutNodeConfig
+from gcloud.taskflow3.utils import build_pipeline_tree_from_template
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_pipeline_node_name
+from gcloud.utils.validate import OutboundCallbackValidator
 from pipeline_web.parser.validator import validate_web_pipeline_tree
 
 
@@ -55,7 +59,7 @@ from pipeline_web.parser.validator import validate_web_pipeline_tree
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw(exclude_responses=["data.pipeline_tree"])
+@compact_apigw_response(exclude_fields=["data.pipeline_tree"])
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -66,7 +70,7 @@ from pipeline_web.parser.validator import validate_web_pipeline_tree
 def create_task(request, template_id, project_id):
     params = json.loads(request.body)
     project = request.project
-    template_source = params.get("template_source", PROJECT)
+    template_source = task_template_source(params)
 
     logger.info(
         "[API] create_task info, template_id: {template_id}, project_id: {project_id}, params: {params}".format(
@@ -75,18 +79,18 @@ def create_task(request, template_id, project_id):
     )
 
     callback_url = params.pop("callback_url", None)
-    CALLBACK_URL_PATTERN = r"^https?://\w.+$"
-    if callback_url and not (isinstance(callback_url, str) and re.match(CALLBACK_URL_PATTERN, callback_url)):
-        return {
-            "result": False,
-            "code": err_code.REQUEST_PARAM_INVALID.code,
-            "message": f"callback_url format error, must match {CALLBACK_URL_PATTERN}",
-        }
+    if callback_url:
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate(callback_url)
+        if not valid_url:
+            return {
+                "result": False,
+                "code": err_code.REQUEST_PARAM_INVALID.code,
+                "message": "callback_url host is not allowed",
+            }
     callback_version = params.get("callback_version", None)
 
     # 兼容老版本的接口调用
-    if template_source in NON_COMMON_TEMPLATE_TYPES:
-        template_source = PROJECT
+    if template_source == PROJECT:
         try:
             tmpl = TaskTemplate.objects.select_related("pipeline_template").get(
                 id=template_id, project_id=project.id, is_deleted=False
@@ -102,9 +106,7 @@ def create_task(request, template_id, project_id):
 
     else:
         try:
-            tmpl = CommonTemplate.objects.select_related("pipeline_template").get(
-                id=template_id, is_deleted=False, tenant_id=request.user.tenant_id
-            )
+            tmpl = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -143,6 +145,7 @@ def create_task(request, template_id, project_id):
         }
 
     pipeline_instance_kwargs = {
+        "execution_project": project,
         "name": params["name"],
         "creator": request.user.username,
         "description": params.get("description", ""),
@@ -150,42 +153,22 @@ def create_task(request, template_id, project_id):
 
     if create_with_tree:
         try:
-            pipeline_tree = params["pipeline_tree"]
-            params_constants = params["constants"]
-            for key, constant in pipeline_tree["constants"].items():
-                if not constant.get("is_meta", False):
-                    if key in params_constants:
-                        constant["value"] = params_constants[key]
-                    continue
-                # 补全 meta
-                if "meta" not in constant:
-                    constant["meta"] = copy.deepcopy(constant)
-                # 调用方传了参：以传入值为准
-                if key in params_constants:
-                    constant["value"] = params_constants[key]
-                else:
-                    # 未传参：回退到默认值；constant["value"] 可能是下拉框元数据 dict，也可能是字符串/列表等已合法值
-                    if isinstance(constant.get("value"), dict):
-                        if set(constant["value"].keys()) == {
-                            "value",
-                            "text",
-                            "text_not_selected",
-                            "value_not_selected",
-                        }:
-                            constant["value"] = constant["value"]["value"]
-                            continue
-                        default_val = constant["value"].get("default")
-                        if default_val is None:
-                            default_val = constant["value"].get("default_text", "")
+            pipeline_tree = build_pipeline_tree_from_template(
+                tmpl,
+                params["pipeline_tree"],
+                request.user.username,
+                extra_constants=params["constants"],
+                validate_web_tree=False,
+            )
+        except PipelineException as e:
+            message = "[API] create_task get invalid pipeline_tree: %s" % str(e)
+            logger.warning(message)
+            return {"result": False, "message": str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
-                        if (
-                            constant.get("custom_type") == "text_value_select"
-                            and constant["value"].get("type") == "1"
-                            and isinstance(default_val, str)
-                        ):
-                            default_val = [item.strip() for item in default_val.split(",") if item.strip()]
-
-                        constant["value"] = default_val
+        try:
+            if template_source != PROJECT:
+                supplied = params["pipeline_tree"].get("constants", {}).keys() | params["constants"].keys()
+                tmpl.bind_business(pipeline_tree, project, supplied=supplied)
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
         except Exception as e:
@@ -232,7 +215,7 @@ def create_task(request, template_id, project_id):
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )

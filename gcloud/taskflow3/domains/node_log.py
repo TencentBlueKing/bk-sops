@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import json
 import logging
+import re
 from abc import ABCMeta, abstractmethod
 from urllib.parse import urlencode
 
@@ -20,6 +21,15 @@ from django.conf import settings
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 logger = logging.getLogger("root")
+
+NODE_LOG_PARAM_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def validate_node_log_params(node_id, version_id):
+    if not isinstance(node_id, str) or not NODE_LOG_PARAM_PATTERN.fullmatch(node_id):
+        raise ValueError("invalid node_id format")
+    if not isinstance(version_id, str) or not NODE_LOG_PARAM_PATTERN.fullmatch(version_id):
+        raise ValueError("invalid version_id format")
 
 
 class BaseNodeLogDataSource(metaclass=ABCMeta):
@@ -43,6 +53,10 @@ class PaaS3NodeLogDataSource(BaseNodeLogDataSource):
             self.headers["Authorization"] = f"Bearer {settings.PAASV3_APIGW_API_TOKEN}"
 
     def fetch_node_logs(self, node_id, version_id, *args, **kwargs):
+        try:
+            validate_node_log_params(node_id, version_id)
+        except ValueError as e:
+            return {"result": False, "data": None, "message": str(e)}
         page, page_size = kwargs.get("page", 1), kwargs.get("page_size", 30)
         url_params = {
             "page": page,

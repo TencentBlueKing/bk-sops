@@ -83,10 +83,12 @@ def dispatch_plugin_gateway_run(open_plugin_run_id):
         )
         return
 
+    trigger_payload = run.trigger_payload or {}
     try:
         run_context = PluginGatewayContextService.resolve_run_context(
             source_config=source_config,
-            context=(run.trigger_payload or {}).get("context"),
+            context=trigger_payload.get("context"),
+            tenant_id=trigger_payload.get("tenant_id") or None,
         )
     except PluginGatewayContextResolveError as e:
         PluginGatewayCallbackService.callback_run(
@@ -183,10 +185,12 @@ def poll_plugin_gateway_run(open_plugin_run_id):
         )
         return
 
+    trigger_payload = run.trigger_payload or {}
     try:
         run_context = PluginGatewayContextService.resolve_run_context(
             source_config=source_config,
-            context=(run.trigger_payload or {}).get("context"),
+            context=trigger_payload.get("context"),
+            tenant_id=trigger_payload.get("tenant_id") or None,
         )
     except PluginGatewayContextResolveError as e:
         PluginGatewayCallbackService.callback_run(
@@ -285,10 +289,12 @@ def callback_plugin_gateway_run(open_plugin_run_id, callback_data=None, ready_re
         )
         return
 
+    trigger_payload = run.trigger_payload or {}
     try:
         run_context = PluginGatewayContextService.resolve_run_context(
             source_config=source_config,
-            context=(run.trigger_payload or {}).get("context"),
+            context=trigger_payload.get("context"),
+            tenant_id=trigger_payload.get("tenant_id") or None,
         )
     except PluginGatewayContextResolveError as e:
         PluginGatewayCallbackService.callback_run(

@@ -13,6 +13,7 @@ from gcloud.utils import crypto
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_plugins.components.collections.sites.open.job import Jobv3Service
+from pipeline_plugins.components.collections.sites.open.job.base import JobLogOutputSchema
 from pipeline_plugins.components.collections.sites.open.job.ipv6_base import GetJobTargetServerMixin
 from pipeline_plugins.components.query.sites.open.job import JOBV3_VAR_CATEGORY_IP, JOBV3_VAR_CATEGORY_PASSWORD
 from pipeline_plugins.components.utils import (
@@ -33,6 +34,7 @@ plat_reg = re.compile(r"(\d+:)")
 
 
 class BaseAllBizJobExecuteJobPlanService(Jobv3Service, GetJobTargetServerMixin):
+    allow_cross_biz = True
     need_get_sops_var = True
 
     biz_scope_type = JobBizScopeType.BIZ_SET.value
@@ -78,17 +80,19 @@ class BaseAllBizJobExecuteJobPlanService(Jobv3Service, GetJobTargetServerMixin):
     def outputs_format(self):
         return super(BaseAllBizJobExecuteJobPlanService, self).outputs_format() + [
             self.OutputItem(
+                name=_("业务 ID"),
+                key="biz_cc_id",
+                type="string",
+                schema=StringItemSchema(description=_("执行方案所属的 CMDB 业务 ID")),
+            ),
+            self.OutputItem(
                 name=_("JOB全局变量"),
                 key="log_outputs",
                 type="object",
-                schema=ObjectItemSchema(
+                schema=JobLogOutputSchema(
                     description=_("输出日志中提取的全局变量"),
-                    property_schemas={
-                        "name": StringItemSchema(description=_("全局变量名称")),
-                        "value": StringItemSchema(description=_("全局变量值")),
-                    },
                 ),
-            )
+            ),
         ]
 
     def get_ip_list(self, val):

@@ -27,7 +27,6 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 from webhook.api import verify_webhook_endpoint
-from webhook.models import Webhook
 
 from gcloud import err_code
 from gcloud.contrib.audit.utils import bk_audit_add_event
@@ -51,6 +50,7 @@ from gcloud.core.apis.drf.serilaziers.task_template import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudCommonMixin, GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.label.models import Label, TemplateLabelRelation
 from gcloud.taskflow3.models import TaskConfig, TaskTemplate
 from gcloud.tasktmpl3.signals import post_template_save_commit
@@ -99,6 +99,12 @@ class TaskTemplatePermission(IamPermission):
             IAMMeta.FLOW_CREATE_ACTION, res_factory.resources_for_project, id_field="project_id"
         ),
     }
+
+    def has_object_permission(self, request, view, obj):
+        """Keep the V3 creator semantics without calling the removed V3 grant SDK."""
+        if local_creator_matches(request.user.username, obj.pipeline_template.creator):
+            return True
+        return super().has_object_permission(request, view, obj)
 
 
 class TaskTemplateFilter(PropertyFilterSet):
@@ -166,7 +172,9 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         data_list = [serializer_data] if not isinstance(queryset_data, Iterable) else serializer_data
 
         for data, instance in zip(data_list, instances):
-            if hasattr(instance, "pipeline_template") and request.user.username == instance.pipeline_template.creator:
+            if hasattr(instance, "pipeline_template") and local_creator_matches(
+                request.user.username, instance.pipeline_template.creator
+            ):
                 data["auth_actions"] = all_actions
 
         return auth_result
@@ -347,10 +355,12 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
             serializer.validated_data["pipeline_template"] = template.pipeline_template
             template_labels = serializer.validated_data.pop("template_labels")
 
-            if enable_webhook is not None:
-                Webhook.objects.filter(scope_type="template", scope_code=str(serializer.instance.id)).update(
-                    enable_webhook=enable_webhook
-                )
+            if enable_webhook is False:
+                clear_result = clear_scope_webhooks([str(serializer.instance.id)])
+                if not clear_result["result"]:
+                    message = clear_result["message"]
+                    logger.error(message)
+                    raise ValidationException(message)
 
             if enable_webhook is True and webhook_configs:
                 apply_result = apply_webhook_configs(webhook_configs, str(serializer.instance.id))
@@ -476,12 +486,14 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         verify_data = serializer.validated_data.copy()
         verify_data.pop("project_id", None)
         verify_data["url"] = verify_data.pop("endpoint")
-
         try:
             verify_result = verify_webhook_endpoint(verify_data)
-        except Exception as e:
-            message = str(e)
-            return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)
+        except Exception:
+            logger.exception("[verify_webhook_configuration] request failed")
+            return Response(
+                {"detail": ErrorDetail("webhook request failed", err_code.REQUEST_PARAM_INVALID.code)},
+                exception=True,
+            )
 
         if verify_result.exe_data:
             message = "HTTP请求处理失败：请求URL错误"
@@ -490,9 +502,11 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         if verify_result.ok:
             return Response(status=status.HTTP_200_OK)
         else:
-            verify_response = verify_result.json_response()
-            error_content = (
-                verify_response.get("message") if isinstance(verify_response, dict) else str(verify_response)
+            logger.warning(
+                "[verify_webhook_configuration] remote status=%s",
+                getattr(verify_result, "response_status_code", None),
             )
-            message = f"HTTP请求处理失败：status_code={verify_result.response_status_code}, content={error_content}"
-            return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)
+            return Response(
+                {"detail": ErrorDetail("webhook request failed", err_code.REQUEST_PARAM_INVALID.code)},
+                exception=True,
+            )

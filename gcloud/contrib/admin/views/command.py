@@ -19,10 +19,8 @@ from django.conf import settings
 from django.core.cache import cache
 from django.http import JsonResponse
 from drf_yasg.utils import swagger_auto_schema
-from iam.api.client import Client
 from rest_framework.decorators import api_view
 
-import env
 from gcloud import err_code
 from gcloud.contrib.admin.utils import force_tasks
 from gcloud.core.decorators import check_is_superuser
@@ -61,24 +59,6 @@ def migrate_pipeline_parent_data(request):
     """
     migrate_pipeline_parent_data_task.apply_async()
     return JsonResponse({"reuslt": True, "data": None, "message": "migrte start."})
-
-
-@check_is_superuser()
-def upsert_iam_system_provider_config(request):
-    """
-    重新注册iam的第三方系统资源信息
-    """
-    new_resource_host = request.GET.get("new_resource_host")
-    provider_config = {"host": new_resource_host or env.BK_IAM_RESOURCE_API_HOST, "auth": "basic"}
-    data = {"provider_config": provider_config}
-    iam_client = Client(
-        env.BKAPP_SOPS_IAM_APP_CODE,
-        env.BKAPP_SOPS_IAM_APP_SECRET_KEY,
-        settings.BK_IAM_INNER_HOST,
-        settings.BK_PAAS_ESB_HOST,
-    )
-    ok, message = iam_client.update_system(system_id=env.BKAPP_BK_IAM_SYSTEM_ID, data=data)
-    return JsonResponse({"result": ok, "data": None, "message": message})
 
 
 @swagger_auto_schema(method="post", auto_schema=AnnotationAutoSchema)
@@ -172,7 +152,15 @@ def batch_revoke_task(request):
     if not project_id:
         return JsonResponse({"result": False, "data": [], "message": "操作失败，project_id 不能为空"})
 
-    tasks = TaskFlowInstance.objects.filter(id__in=task_ids, project_id=project_id, is_deleted=False)
+    task_filters = {"id__in": task_ids, "project_id": project_id, "is_deleted": False}
+    tenant_id = None
+    if not getattr(request.user, "is_superuser", False):
+        tenant_id = getattr(request.user, "tenant_id", "")
+        if not tenant_id:
+            return JsonResponse({"result": False, "data": [], "message": "操作失败，租户信息不能为空"})
+        task_filters["project__tenant_id"] = tenant_id
+
+    tasks = TaskFlowInstance.objects.filter(**task_filters)
 
     logger.info(
         "start batch revoke task, task_count={}, tasks={}, project_id={}".format(
@@ -187,8 +175,11 @@ def batch_revoke_task(request):
             # 终止主任务
             force_tasks([task], request.user.username)
             # 终止子任务
-            task_ids = TaskFlowRelation.objects.filter(root_task_id=task.id).values_list("task_id", flat=True)
-            sub_tasks = TaskFlowInstance.objects.filter(id__in=task_ids, project_id=project_id, is_deleted=False)
+            sub_task_ids = TaskFlowRelation.objects.filter(root_task_id=task.id).values_list("task_id", flat=True)
+            sub_task_filters = {"id__in": sub_task_ids, "project_id": project_id, "is_deleted": False}
+            if tenant_id is not None:
+                sub_task_filters["project__tenant_id"] = tenant_id
+            sub_tasks = TaskFlowInstance.objects.filter(**sub_task_filters)
             force_tasks(sub_tasks, request.user.username)
         except Exception as e:
             logger.exception("revoked task failed, err={}".format(e))

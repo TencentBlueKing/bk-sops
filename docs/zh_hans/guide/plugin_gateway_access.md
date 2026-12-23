@@ -12,6 +12,7 @@
 4. 消费方持有合法的 `bk_app_code / bk_app_secret`
 5. 消费方回调地址的域名已加入 `callback_domain_allow_list`
 6. 目标插件 ID 未加入来源级 `do_not_open_list`
+7. 调用方实际应用编码已加入该来源的 `allowed_app_codes`，见[存量来源升级](../deploy/plugin_gateway_deploy.md#存量来源升级)
 
 额外约束：
 

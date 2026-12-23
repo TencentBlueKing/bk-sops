@@ -46,6 +46,34 @@ from .base import EngineCommandDispatcher, ensure_return_is_dict
 logger = logging.getLogger("root")
 
 
+class InvalidNodePath(KeyError):
+    """节点或子流程不在指定的流程路径中。"""
+
+
+def get_node_at_path(node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
+    try:
+        for subprocess_id in subprocess_stack or []:
+            pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+        nodes = {
+            pipeline["start_event"]["id"]: pipeline["start_event"],
+            pipeline["end_event"]["id"]: pipeline["end_event"],
+        }
+        nodes.update(pipeline["activities"])
+        nodes.update(pipeline["gateways"])
+        return nodes[node_id]
+    except (KeyError, TypeError) as exc:
+        raise InvalidNodePath(node_id) from exc
+
+
+def _missing_loop_history(loop):
+    return {
+        "result": False,
+        "data": {},
+        "message": _("未找到第 {} 次循环的节点执行记录").format(loop),
+        "code": err_code.CONTENT_NOT_EXIST.code,
+    }
+
+
 class NodeCommandDispatcher(EngineCommandDispatcher):
     NODE_COMMANDS = {
         "retry",
@@ -85,26 +113,48 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
 
     @ensure_return_is_dict
     def retry_v1(self, operator: str, **kwargs) -> dict:
-        return task_service.retry_activity(act_id=self.node_id, inputs=kwargs["inputs"])
+        inputs = dict(kwargs["inputs"]) if isinstance(kwargs.get("inputs"), dict) else kwargs.get("inputs")
+        if isinstance(inputs, dict):
+            inputs.pop("__executor_proxy", None)
+        return task_service.retry_activity(act_id=self.node_id, inputs=inputs)
 
     @ensure_return_is_dict
     def retry_v2(self, operator: str, **kwargs) -> dict:
-        # 重试时确保不会丢失节点配置的执行代理人信息
+        # 重试时校验节点执行代理人与参数变更状态，避免丢失或误用内部保留字段
         runtime = BambooDjangoRuntime()
         api_result = bamboo_engine_api.get_data(runtime=runtime, node_id=self.node_id)
         if not api_result.result:
             return api_result
-        if "__executor_proxy" in api_result.data["inputs"] and kwargs["inputs"]:
-            kwargs["inputs"]["__executor_proxy"] = api_result.data["inputs"]["__executor_proxy"]["value"]
-        if kwargs["inputs"]:
-            render_keys = kwargs["inputs"].get("_escape_render_keys", [])
-            for k, v in api_result.data["inputs"].items():
-                if v.get("need_render") is False and k not in render_keys:
+
+        raw_inputs = kwargs.get("inputs")
+        inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+        inputs.pop("__executor_proxy", None)
+
+        orig_inputs = api_result.data.get("inputs") or {}
+        orig_proxy_entry = orig_inputs.get("__executor_proxy")
+        orig_proxy = orig_proxy_entry.get("value") if isinstance(orig_proxy_entry, dict) else None
+
+        if inputs and orig_proxy:
+            internal_keys = {"__executor_proxy", "_escape_render_keys", "_loop", "_inner_loop"}
+            orig_param_values = {
+                k: v.get("value") if isinstance(v, dict) else v
+                for k, v in orig_inputs.items()
+                if k not in internal_keys
+            }
+            submitted_param_values = {k: v for k, v in inputs.items() if k not in internal_keys}
+            inputs_modified = submitted_param_values != orig_param_values
+            if operator == orig_proxy or not inputs_modified:
+                inputs["__executor_proxy"] = orig_proxy
+
+        if inputs:
+            render_keys = list(inputs.get("_escape_render_keys", []))
+            for k, v in orig_inputs.items():
+                if isinstance(v, dict) and v.get("need_render") is False and k in inputs and k not in render_keys:
                     render_keys.append(k)
             if render_keys:
-                kwargs["inputs"]["_escape_render_keys"] = render_keys
+                inputs["_escape_render_keys"] = render_keys
         # 数据为空的情况传入 None, v2 engine api 不认为 {} 是空数据
-        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=kwargs["inputs"] or None)
+        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=inputs or None)
 
     @ensure_return_is_dict
     def skip_v1(self, operator: str, **kwargs) -> dict:
@@ -233,22 +283,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         }
 
     def _get_node_info(self, node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
-        subprocess_stack = subprocess_stack or []
-
-        def get_node_info(pipeline: dict, subprocess_stack: list) -> dict:
-            # go deeper
-            if subprocess_stack:
-                return get_node_info(pipeline["activities"][subprocess_stack[0]]["pipeline"], subprocess_stack[1:])
-
-            nodes = {
-                pipeline["start_event"]["id"]: pipeline["start_event"],
-                pipeline["end_event"]["id"]: pipeline["end_event"],
-            }
-            nodes.update(pipeline["activities"])
-            nodes.update(pipeline["gateways"])
-            return nodes[node_id]
-
-        return get_node_info(pipeline, subprocess_stack)
+        return get_node_at_path(node_id, pipeline, subprocess_stack)
 
     def get_node_data(
         self,
@@ -410,6 +445,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 历史 loop 记录，需要从 histories 获取，并取最新一次操作数据（如手动重试时重新填参）
             else:
                 his_data = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not his_data:
+                    return _missing_loop_history(loop)
                 inputs = his_data[-1]["inputs"]
                 outputs = {"outputs": his_data[-1]["outputs"], "ex_data": his_data[-1]["ex_data"]}
 
@@ -727,6 +764,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数 detail['loop']，则从历史数据获取结果
             else:
                 histories = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not histories:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=histories)
                 detail["history_id"] = histories[-1]["history_id"]
 
@@ -772,7 +811,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             if loop is None or int(loop) >= detail["loop"]:
                 loop = detail["loop"]
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -787,7 +826,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数，则从历史数据获取结果
             else:
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -795,6 +834,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
                         "message": "{}: {}".format(hist_result.message, hist_result.exc),
                         "code": err_code.UNKNOWN_ERROR.code,
                     }
+                if not hist_result.data:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=hist_result.data)
                 detail["history_id"] = hist_result.data[-1]["id"]
                 detail["version"] = hist_result.data[-1]["version"]

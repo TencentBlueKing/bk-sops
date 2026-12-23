@@ -232,6 +232,7 @@
     import axios from 'axios'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js'
     import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
     import NodeTree from './NodeTree'
@@ -688,8 +689,8 @@
                 const { inputs, state } = record
                 let outputs = record.outputs
                 // 执行记录的outputs可能为Object格式，需要转为Array格式
-                if (!this.adminView && !Array.isArray(outputs)) {
-                    const executeOutputs = this.executeInfo.outputs
+                if (outputs && typeof outputs === 'object' && !Array.isArray(outputs)) {
+                    const executeOutputs = Array.isArray(this.executeInfo.outputs) ? this.executeInfo.outputs : []
                     outputs = Object.keys(outputs).reduce((acc, key) => {
                         const outputInfo = executeOutputs.find(item => item.key === key)
                         if (outputInfo) {
@@ -704,6 +705,9 @@
                         }
                         return acc
                     }, [])
+                }
+                if (!Array.isArray(outputs)) {
+                    outputs = []
                 }
                 let outputsInfo = []
                 const renderData = {}
@@ -882,8 +886,7 @@
                             if (forms.renderform) {
                                 // 输入参数
                                 const renderFrom = forms.renderform
-                                /* eslint-disable-next-line */
-                                eval(renderFrom)
+                                executePluginForm(renderFrom, this.thirdPartyNodeCode, this)
                                 const config = $.atoms[this.thirdPartyNodeCode]
                                 this.renderConfig = config || []
                             } else {
@@ -993,8 +996,7 @@
                             // 输入参数
                             $.atoms[plugin] = {}
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom, plugin, this)
                         } else {
                             $.atoms[plugin] = inputs
                         }

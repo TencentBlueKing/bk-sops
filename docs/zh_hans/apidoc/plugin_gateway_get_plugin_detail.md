@@ -77,9 +77,16 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
         "name": "作业实例 ID",
         "type": "int",
         "desc": "JOB instance id",
-        "description": "JOB instance id"
+        "description": "JOB instance id",
+        "schema": {"type": "int", "description": "JOB instance id"}
       }
     ],
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "job_instance_id": {"type": "int", "description": "JOB instance id"}
+      }
+    },
     "polling": {
       "url": "https://bk-sops.example/apigw/plugin-gateway/runs/status/",
       "task_tag_key": "open_plugin_run_id",
@@ -138,7 +145,9 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
 | `data.form_context.template` | `string` | 模板 API 根地址 |
 | `data.form_context.instance` | `string` | 任务实例 API 根地址 |
 | `data.form_context.bk_plugin_api_host` | `object` | 插件 code 到 data API 根地址的映射；第三方插件包含当前插件，内置插件为空对象 |
-| `data.outputs` | `list` | 插件输出 schema 列表 |
+| `data.outputs` | `list` | 顶层输出列表，保留兼容类型和字段说明 `description`、`desc` |
+| `data.outputs[].schema` | `object` | 原始字段定义，含嵌套属性、数组元素和字段说明 |
+| `data.output_schema` | `object` | 完整输出结构。内置插件由各输出字段的原始定义组成。第三方插件保留原始输出文档，包括 `required`、`definitions`、`$defs` 等。本地 `$ref` 以该文档为根。 |
 | `data.polling.url` | `string` | 轮询状态地址 |
 | `data.polling.task_tag_key` | `string` | 轮询时使用的任务标识字段 |
 | `data.polling.running_tag` | `object` | 运行中状态匹配规则，当前值为 `RUNNING` |

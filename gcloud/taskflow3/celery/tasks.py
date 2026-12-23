@@ -16,7 +16,6 @@ import re
 import socket
 import time
 
-import requests
 from bamboo_engine import states as bamboo_engine_states
 from celery import current_app
 from django.conf import settings
@@ -44,6 +43,7 @@ from gcloud.taskflow3.models import (
     TimeoutNodesRecord,
 )
 from gcloud.utils import crypto
+from gcloud.utils.validate import OutboundCallbackValidator, OutboundRequestValidationError, safe_outbound_request
 
 logger = logging.getLogger("celery")
 
@@ -645,6 +645,10 @@ def get_ai_analysis_notify_group_config(ai_analysis_notify_group: dict, msg_type
 
         chat_id = crypto.decrypt(group_notify_config.get("chat_id"))
         url = group_notify_config.get("web_hook")
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate_ai_notify_webhook(url)
+        if not valid_url:
+            logger.error("[get_ai_analysis_notify_group_config] webhook host is not allowed")
+            return None, None, None
         mentioned_str = " ".join(
             ["<@{}>".format(mentioned) for mentioned in group_notify_config.get("mentioned_member_list", [])]
         )
@@ -663,9 +667,11 @@ def ai_wechat_group_notify_request(
     发送AI分析群聊通知请求
     """
     try:
-
-        resp = requests.post(
+        resp = safe_outbound_request(
+            method="POST",
             url=url,
+            validator=OutboundCallbackValidator.validate_ai_notify_webhook,
+            max_redirects=0,
             json={
                 "chatid": chat_id,
                 "msgtype": sent_wehchat_msg_type,
@@ -674,12 +680,15 @@ def ai_wechat_group_notify_request(
             },
             timeout=5,
         )
-        if not resp.ok:
+        if not (200 <= resp.status_code < 300):
             logger.error(
                 f"[ai_analysis_notify_group_chat] send message failed, task_id: {task_id}, "
                 f"msg_type: {msg_type}, status: {resp.status_code}, response: {resp.content}"
             )
-
+    except OutboundRequestValidationError:
+        logger.error(
+            f"[ai_analysis_notify_group_chat] webhook host is not allowed, task_id: {task_id}, msg_type: {msg_type}"
+        )
     except Exception as e:
         logger.exception(
             f"[ai_analysis_notify_group_chat] send message failed,  "

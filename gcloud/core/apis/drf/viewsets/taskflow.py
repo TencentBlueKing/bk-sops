@@ -27,7 +27,7 @@ from pipeline.exceptions import PipelineException
 from pipeline.models import PipelineInstance, Snapshot
 from rest_framework import generics, permissions, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import ErrorDetail
+from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.response import Response
 
 from gcloud import err_code
@@ -66,8 +66,9 @@ from gcloud.core.apis.drf.serilaziers import (
 from gcloud.core.apis.drf.viewsets import IAMMixin
 from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
 from gcloud.core.models import EngineConfig, ProjectConfig
-from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.iam_auth.utils import (
     get_common_flow_allowed_actions_for_user_and_project,
     get_flow_allowed_actions_for_user,
@@ -291,8 +292,16 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
             if create_method == TaskCreateMethod.APP_MAKER.value:
                 app_maker_id = request.data["create_info"]
                 try:
-                    app_maker = AppMaker.objects.get(id=app_maker_id)
+                    app_maker = AppMaker.objects.get(
+                        id=app_maker_id, project__tenant_id=request.user.tenant_id, is_deleted=False
+                    )
                 except AppMaker.DoesNotExist:
+                    return False
+                if (
+                    request.data.get("template_source", "project") != "project"
+                    or str(request.data.get("project")) != str(app_maker.project_id)
+                    or str(request.data.get("template")) != str(app_maker.task_template_id)
+                ):
                     return False
                 self.iam_auth_check(
                     request=request,
@@ -304,22 +313,44 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
             else:
                 template_source = request.data.get("template_source", "project")
                 template_id = int(request.data.get("template", -1))
-                model_cls = TaskTemplate if template_source == "project" else CommonTemplate
-                try:
-                    template = model_cls.objects.get(id=template_id)
-                except model_cls.DoesNotExist:
-                    return False
                 if template_source == "project":
+                    try:
+                        template = TaskTemplate.objects.get(
+                            id=template_id,
+                            project_id=request.data.get("project"),
+                            project__tenant_id=request.user.tenant_id,
+                            is_deleted=False,
+                        )
+                    except TaskTemplate.DoesNotExist:
+                        return False
+                    if local_creator_matches(request.user.username, template.pipeline_template.creator):
+                        return True
                     iam_action = IAMMeta.FLOW_CREATE_TASK_ACTION
                     resources = res_factory.resources_for_flow_obj(template)
+                    self.iam_auth_check(request=request, action=iam_action, resources=resources)
                 else:
-                    iam_action = IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION
-                    resources = res_factory.resources_for_common_flow_obj(template)
-                    if request.data.get("project"):
-                        resources.extend(
-                            res_factory.resources_for_project(request.data["project"], request.user.tenant_id)
+                    try:
+                        template = CommonTemplate.objects.tenant_get(
+                            request.user.tenant_id, id=template_id, is_deleted=False
                         )
-                self.iam_auth_check(request=request, action=iam_action, resources=resources)
+                    except CommonTemplate.DoesNotExist:
+                        return False
+                    project_resources = res_factory.resources_for_project(
+                        request.data.get("project"), request.user.tenant_id
+                    )
+                    if not project_resources:
+                        return False
+                    PermissionService().require_all(
+                        request.user.username,
+                        request.user.tenant_id,
+                        [
+                            PermissionCheck(
+                                IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION,
+                                res_factory.resources_for_common_flow_obj(template, request.user.tenant_id)[0],
+                            ),
+                            PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION, project_resources[0]),
+                        ],
+                    )
                 return True
         elif view.action in ["list", "list_children_taskflow", "root_task_info", "task_count"]:
             user_type_validator = IamUserTypeBasedValidator()
@@ -456,7 +487,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     def _inject_template_related_info(request, data, project_id=None):
         # 详情接口的项目作用域来自对象本身，列表接口才从 query 参数取；
         # 公共流程鉴权依赖该作用域拼 IAM 资源路径，缺失会导致权限判定全部落空
-        project_id = project_id or request.query_params.get("project_id")
+        project_id = project_id or request.query_params.get("project__id") or request.query_params.get("project_id")
         tenant_id = request.user.tenant_id
         # 注入template_info（name、deleted
         # 项目流程
@@ -488,8 +519,10 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
             project_id,
             request.user.tenant_id,
         )
-        common_template_info = CommonTemplate.objects.filter(id__in=common_template_ids, tenant_id=tenant_id).values(
-            "id", "pipeline_template__name", "is_deleted"
+        common_template_info = (
+            CommonTemplate.objects.for_task_history(tenant_id)
+            .filter(id__in=common_template_ids, pipeline_template__isnull=False)
+            .values("id", "pipeline_template__name", "is_deleted")
         )
         common_template_info_map = {
             str(t["id"]): {"name": t["pipeline_template__name"], "is_deleted": t["is_deleted"]}
@@ -541,6 +574,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         # create pipeline_instance
         creator = serializer.validated_data.pop("creator")
         pipeline_instance_kwargs = {
+            "execution_project": project,
             "name": serializer.validated_data.pop("name"),
             "creator": creator,
             "pipeline_tree": serializer.validated_data.pop("pipeline_tree"),
@@ -696,6 +730,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     @action(methods=["GET"], detail=False)
     def list_children_taskflow(self, request, *args, **kwargs):
         root_task_id = request.query_params.get("root_task_id")
+        self._ensure_taskflow_project_access(request, root_task_id)
         # 鉴权(IamUserTypeBasedValidator)接受 project__id / project_id，但 TaskFlowFilterSet 仅识别
         # project__id，导致仅传 project_id 时子任务未按项目收敛，可跨项目读取他人任务的子任务数据(IDOR)。
         # 这里显式按已鉴权项目过滤子任务及关系，确保数据作用域与鉴权作用域一致。
@@ -707,7 +742,11 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         )
         children_task_ids = [info["task_id"] for info in children_task_info]
         queryset = TaskFlowInstance.objects.filter(
-            id__in=children_task_ids, project_id=project_id, pipeline_instance__isnull=False, is_deleted=Value(0)
+            id__in=children_task_ids,
+            project_id=project_id,
+            project__tenant_id=request.user.tenant_id,
+            pipeline_instance__isnull=False,
+            is_deleted=Value(0),
         )
         queryset = self.filter_queryset(queryset)
         serializer = self.get_serializer(queryset, many=True)
@@ -732,17 +771,56 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         task_ids = request.query_params.get("task_ids") or []
         if task_ids:
             task_ids = [int(task_id) for task_id in task_ids.split(",")]
+        self._ensure_taskflow_project_access(request, *task_ids)
         # 仅统计属于已鉴权项目的任务，避免跨项目探测他人任务的子流程结构(IDOR)；
         # 不属于该项目的 task_id 一律返回 False。空串归一化为 None 避免 filter(project_id="") 触发 500。
         project_id = request.query_params.get("project__id") or request.query_params.get("project_id") or None
         valid_task_ids = set(
-            TaskFlowInstance.objects.filter(id__in=task_ids, project_id=project_id).values_list("id", flat=True)
+            TaskFlowInstance.objects.filter(
+                id__in=task_ids, project_id=project_id, project__tenant_id=request.user.tenant_id
+            ).values_list("id", flat=True)
         )
         root_task_ids = set(
             TaskFlowRelation.objects.filter(root_task_id__in=valid_task_ids).values_list("root_task_id", flat=True)
         )
         root_task_info = {task_id: task_id in root_task_ids for task_id in task_ids}
         return Response({"has_children_taskflow": root_task_info})
+
+    @staticmethod
+    def _ensure_taskflow_project_access(request, *task_ids):
+        """user_type=user 只证明请求者是自己，不能代替项目权限和任务归属。
+
+        未传 user_type 时由 IamUserTypeBasedValidator 校验项目查看权限，auditor 由审计角色校验，
+        这里只补上 user_type=user 时的任务归属校验。
+        """
+        if request.query_params.get("user_type") != "user":
+            return
+        project_id = request.query_params.get("project__id") or request.query_params.get("project_id")
+        normalized_ids = []
+        for task_id in task_ids:
+            if task_id in (None, ""):
+                continue
+            try:
+                normalized_ids.append(int(task_id))
+            except (TypeError, ValueError):
+                raise PermissionDenied(detail=ErrorDetail("invalid task id", code="INVALID_TASK_ID"))
+        # 没有项目或任务时，后续查询按 project_id=None / 空列表返回空结果，沿用原有行为
+        if not project_id or not normalized_ids:
+            return
+        owned_count = (
+            TaskFlowInstance.objects.filter(
+                id__in=normalized_ids,
+                project_id=project_id,
+                project__tenant_id=request.user.tenant_id,
+            )
+            .filter(
+                Q(pipeline_instance__executor=request.user.username)
+                | Q(pipeline_instance__creator=request.user.username)
+            )
+            .count()
+        )
+        if owned_count != len(set(normalized_ids)):
+            raise PermissionDenied(detail=ErrorDetail("task owner mismatch", code="TASK_OWNER_MISMATCH"))
 
     @swagger_auto_schema(
         methods=["GET"],

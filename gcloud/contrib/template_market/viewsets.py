@@ -12,28 +12,24 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
-from rest_framework import viewsets
-from rest_framework.views import APIView
-from rest_framework.response import Response
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
-from rest_framework import permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from gcloud import err_code
-from gcloud.constants import PROJECT
 from gcloud.conf import settings
-from drf_yasg.utils import swagger_auto_schema
-from gcloud.contrib.template_market.serializers import (
-    TemplateSharedRecordSerializer,
-    TemplatePreviewSerializer,
-    TemplateProjectBaseSerializer,
-    SceneLabelSerializer,
-    FileUploadAddrSerializer,
-)
-from gcloud.common_template.models import CommonTemplate
-from gcloud.contrib.template_market.models import TemplateSharedRecord
-from gcloud.taskflow3.models import TaskTemplate
 from gcloud.contrib.template_market.clients import MarketAPIClient
-from gcloud.contrib.template_market.permission import TemplatePreviewPermission, SharedTemplateRecordPermission
+from gcloud.contrib.template_market.models import TemplateSharedRecord
+from gcloud.contrib.template_market.permission import SharedTemplateRecordPermission, TemplatePreviewPermission
+from gcloud.contrib.template_market.serializers import (
+    FileUploadAddrSerializer,
+    SceneLabelSerializer,
+    TemplatePreviewSerializer,
+    TemplateSharedRecordSerializer,
+)
+from gcloud.taskflow3.models import TaskTemplate
 
 logger = logging.getLogger("root")
 
@@ -44,19 +40,7 @@ class TemplatePreviewAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, TemplatePreviewPermission]
 
     def get(self, request, *args, **kwargs):
-        request_serializer = TemplateProjectBaseSerializer(data=request.query_params)
-        request_serializer.is_valid(raise_exception=True)
-
-        template_id = request_serializer.validated_data["template_id"]
-        project_id = request_serializer.validated_data["project_id"]
-        template_source = request_serializer.validated_data["template_source"]
-
-        if template_source == PROJECT:
-            instance = self.queryset.get(id=template_id, project_id=project_id)
-        else:
-            instance = CommonTemplate.objects.filter(pk=template_id, is_deleted=False).first()
-
-        serializer = self.serializer_class(instance)
+        serializer = self.serializer_class(self.preview_template)
         return Response({"result": True, "data": serializer.data, "code": err_code.SUCCESS.code})
 
 

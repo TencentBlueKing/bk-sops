@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
 
@@ -20,10 +21,14 @@ logger = logging.getLogger("root")
 
 class Command(BaseCommand):
     def add_arguments(self, parser):
-        parser.add_argument("-t", "--tenant_id", help="租户ID", type=str, default="default")
+        parser.add_argument("-t", "--tenant_id", help="租户ID", type=str)
 
     def handle(self, *args, **options):
         tenant_id = options.get("tenant_id")
+
+        if not tenant_id:
+            tenant_id = "system" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+
         # 注册itsm workflow
         call_command("migrate_itsm_workflow", "--tenant_id", tenant_id)
 

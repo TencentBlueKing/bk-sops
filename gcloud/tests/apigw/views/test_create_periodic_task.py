@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import jsonschema
 
+from gcloud.common_template.models import CommonTemplate
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
@@ -124,11 +125,11 @@ class CreatePeriodicTaskAPITest(APITest):
             bk_biz_id=TEST_BIZ_CC_ID,
             from_cmdb=True,
         )
-        template = MockCommonTemplate()
+        template = MockCommonTemplate(tenant_id="system")
         template.version = "version"
         replace_template_id_mock = MagicMock()
 
-        with mock.patch(COMMONTEMPLATE_GET, MagicMock(return_value=template)):
+        with mock.patch(COMMONTEMPLATE_TENANT_GET, MagicMock(return_value=template)):
             with mock.patch(PROJECT_GET, MagicMock(return_value=proj)):
                 with mock.patch(PERIODIC_TASK_CREATE, MagicMock(return_value=task)):
                     with mock.patch(
@@ -166,7 +167,8 @@ class CreatePeriodicTaskAPITest(APITest):
 
                         data = json.loads(response.content)
 
-                        replace_template_id_mock.assert_called_once_with(TaskTemplate, template.pipeline_tree)
+                        template.bind_business.assert_called_once_with(template.pipeline_tree, proj, supplied={})
+                        replace_template_id_mock.assert_called_once_with(CommonTemplate, template.pipeline_tree)
 
                         self.assertTrue(data["result"], msg=data)
                         self.assertEqual(data["data"], assert_data)

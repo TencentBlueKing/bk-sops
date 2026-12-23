@@ -10,7 +10,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
-pipeline_tree MCP 响应裁剪模块
+精简响应中的 pipeline_tree 裁剪模块
 
 对 pipeline_tree 执行结构化裁剪：移除前端渲染、画布布局、冗余元数据等字段，
 保留 Skill 所需的全部语义信息。
