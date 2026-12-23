@@ -21,6 +21,7 @@ from gcloud.apigw.views.create_clocked_task import create_clocked_task
 from gcloud.apigw.views.create_periodic_task import create_periodic_task
 from gcloud.apigw.views.create_task import create_task
 from gcloud.apigw.views.create_template import create_template
+from gcloud.apigw.views.create_template_scheme import create_template_scheme
 from gcloud.apigw.views.fast_create_task import fast_create_task
 from gcloud.apigw.views.get_clocked_task_list import get_clocked_task_list
 from gcloud.apigw.views.get_common_template_info import get_common_template_info
@@ -130,6 +131,7 @@ urlpatterns = [
     re_path(r"^create_task/(?P<template_id>\d+)/(?P<project_id>\d+)/$", create_task),
     re_path(r"^modify_template_notify/(?P<template_id>\d+)/(?P<project_id>\d+)/$", modify_template_notify),
     re_path(r"^create_template/(?P<project_id>\d+)/$", create_template),
+    re_path(r"^create_template_scheme/(?P<project_id>\d+)/(?P<template_id>\d+)/$", create_template_scheme),
     re_path(r"^fast_create_task/(?P<project_id>\d+)/$", fast_create_task),
     re_path(r"^start_task/(?P<task_id>\d+)/(?P<project_id>\d+)/$", start_task),
     re_path(r"^operate_task/(?P<task_id>\d+)/(?P<project_id>\d+)/$", operate_task),

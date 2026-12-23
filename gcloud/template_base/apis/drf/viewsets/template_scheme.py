@@ -79,20 +79,6 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
     serializer_class = TemplateSchemeSerializer
 
     @staticmethod
-    def _scheme_key(pipeline_template_id, name, instance=None):
-        # 项目流程和公共流程的业务 ID 可能相同。使用共享的流程定义主键，并与原数字前缀区分。
-        # 未改名时保留已对外发布的方案 ID，包括旧格式和 DAT 导入生成的 ID。
-        if instance is not None and instance.name == name:
-            return instance.unique_id
-        return f"p{pipeline_template_id}-{name}"
-
-    @staticmethod
-    def _check_name(pipeline_template_id, name, exclude_id=None):
-        # 旧方案与新方案的唯一键格式不同，仍须按所属流程检查重名。
-        if TemplateScheme.objects.filter(template_id=pipeline_template_id, name=name).exclude(pk=exclude_id).exists():
-            raise ValidationError(_("当前流程已有同名执行方案"))
-
-    @staticmethod
     def get_scheme_quote_count_dict(template_id):
         """
         获取该模版作为子流程时，各执行方案的引用数
@@ -182,11 +168,6 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
 
         return None
 
-    def get_serializer_data(self, request):
-        serializer = self.serializer_class(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        return serializer.validated_data
-
     @swagger_auto_schema(
         method="post",
         operation_summary="执行方案批量更新",
@@ -222,14 +203,16 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
                     raise ValidationError(_("执行方案不属于当前流程"))
                 update_scheme_ids.append(scheme_id)
                 scheme_obj = scheme_mappings[scheme_id]
-                scheme_obj.unique_id = self._scheme_key(pipeline_template_id, scheme["name"], scheme_obj)
+                scheme_obj.unique_id = self.serializer_class.scheme_key(
+                    pipeline_template_id, scheme["name"], scheme_obj
+                )
                 scheme_obj.name = scheme["name"]
                 scheme_obj.data = scheme["data"]
                 update_schemes.append(scheme_obj)
             else:
                 scheme.update(
                     {
-                        "unique_id": self._scheme_key(pipeline_template_id, scheme["name"]),
+                        "unique_id": self.serializer_class.scheme_key(pipeline_template_id, scheme["name"]),
                         "template_id": pipeline_template_id,
                     }
                 )
@@ -276,18 +259,9 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
         return Response(serializer.data)
 
     def create(self, request, *args, **kwargs):
-        validated_data = self.get_serializer_data(request)
-        pipeline_template_id = request.scheme_template.pipeline_template.id
-        self._check_name(pipeline_template_id, validated_data["name"])
-        validated_data.update(
-            {
-                "unique_id": self._scheme_key(pipeline_template_id, validated_data["name"]),
-                "template_id": pipeline_template_id,
-            }
-        )
-        scheme_obj = TemplateScheme.objects.create(**validated_data)
-        serializer = self.serializer_class(instance=scheme_obj)
-
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(template_id=request.scheme_template.pipeline_template.id)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
@@ -297,8 +271,8 @@ class TemplateSchemeViewSet(ApiMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         name = serializer.validated_data.get("name", instance.name)
         if name != instance.name:
-            self._check_name(instance.template_id, name, instance.pk)
-            instance.unique_id = self._scheme_key(instance.template_id, name)
+            self.serializer_class.check_name(instance.template_id, name, instance.pk)
+            instance.unique_id = self.serializer_class.scheme_key(instance.template_id, name)
         self.perform_update(serializer)
         return Response(serializer.data)
 

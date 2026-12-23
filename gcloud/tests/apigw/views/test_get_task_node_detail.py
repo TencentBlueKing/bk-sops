@@ -138,15 +138,19 @@ class GetTaskNodeDetailAPITest(APITest):
     @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
     @mock.patch(TASKINSTANCE_GET)
     @mock.patch("gcloud.apigw.decorators.is_mcp_request")
-    def test_history_limit_only_applies_to_mcp(self, mcp, get_task, get_project):
+    def test_history_limit_only_applies_to_compact_responses(self, mcp, get_task, get_project):
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
-        for is_mcp, limit, expected in [
-            (True, "0", []),
-            (True, "1", [4]),
-            (True, None, [2, 3, 4]),
-            (False, "0", [1, 2, 3, 4]),
+        for is_mcp, compact, limit, expected in [
+            (True, False, "0", []),
+            (True, False, "1", [4]),
+            (True, False, None, [2, 3, 4]),
+            (False, False, "0", [1, 2, 3, 4]),
+            (False, True, None, [2, 3, 4]),
+            (False, True, "1", [4]),
+            (False, True, "0", []),
+            (True, True, "invalid", [2, 3, 4]),
         ]:
-            with self.subTest(is_mcp=is_mcp, limit=limit):
+            with self.subTest(is_mcp=is_mcp, compact=compact, limit=limit):
                 mcp.return_value = is_mcp
                 get_task.return_value.get_node_detail.return_value = {
                     "result": True,
@@ -155,7 +159,7 @@ class GetTaskNodeDetailAPITest(APITest):
                 params = {"node_id": TEST_NODE_ID, "loop": "1"}
                 if limit is not None:
                     params["max_histories"] = limit
-                result = json.loads(self.client.get(url, params).content)
+                result = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT=str(compact)).json()
                 self.assertEqual(result["data"]["histories"], expected)
 
     @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
