@@ -144,6 +144,8 @@ class Provider(ResourceProvider):
             # and the creator/editor list on the other resource types.
             if kind == "task":
                 row["_bk_iam_approver_"] = obj.creator
+            elif kind == "common_flow" and not obj.owned_by_tenant(options["bk_tenant_id"]):
+                row["_bk_iam_approver_"] = []
             elif kind != "project":
                 users = (self.provider._value(obj, lookup) for lookup in self.spec.approver_lookups)
                 row["_bk_iam_approver_"] = list(dict.fromkeys(user for user in users if user))

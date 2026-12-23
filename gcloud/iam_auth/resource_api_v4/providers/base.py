@@ -76,6 +76,8 @@ class ResourceProvider:
         return str(self._value(obj, self.spec.name_lookup))
 
     def _approvers(self, obj, tenant_id):
+        if self.spec.resource_type == "common_flow" and not obj.owned_by_tenant(tenant_id):
+            return []
         candidates = deduplicate(self._value(obj, lookup) for lookup in self.spec.approver_lookups)
         if not candidates:
             return []

@@ -368,6 +368,7 @@ def import_yaml_templates(request: Request):
         template_kwargs.update({"project_id": int(project_id)})
         bk_biz_id = project.bk_biz_id
     elif template_type == "common":
+        template_kwargs.pop("tenant_mode", None)
         template_kwargs.update({"tenant_id": tenant_id})
     convertor_handler = YamlSchemaConverterHandler("v1")
     load_yaml_result = convertor_handler.load_yaml_docs(f)

@@ -4,13 +4,14 @@ import json
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import CharField, Value
+from django.db.models import Case, CharField, F, Value, When
 from django.db.models.functions import Cast, Concat
 from iam import IAM, Action, MultiActionRequest, Request, Resource, Subject
 from iam.api.client import Client
 from iam.eval.expression import make_expression
 from iam.eval.object import ObjectSet
 
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
 from gcloud.iam_auth.backends import PermissionBackend
 from gcloud.iam_auth.conf import COMMON_FLOW_PROJECT_ACTION_PAIRS, IAMMeta
 from gcloud.iam_auth.exceptions import IAMApplyRejected, IAMV4ProtocolError, IAMV4Unavailable
@@ -94,6 +95,15 @@ def policy_queryset(resource_type, tenant_id):
     keys = {"id": "id", "name": spec.name_lookup}
     if spec.approver_lookups and resource_type != "project":
         keys["iam_resource_owner"] = keys["owner"] = spec.approver_lookups[0]
+    if resource_type == "common_flow" and tenant_id != SYSTEM_TENANT_ID:
+        qs = qs.annotate(
+            iam_owner=Case(
+                When(tenant_mode=TENANT_MODE_GLOBAL, then=Value("")),
+                default=F("pipeline_template__creator"),
+                output_field=CharField(),
+            )
+        )
+        keys["iam_resource_owner"] = keys["owner"] = "iam_owner"
     if spec.parent_field:
         qs = qs.annotate(iam_path=Concat(Value("/project,"), Cast("project_id", CharField()), Value("/")))
         keys["_bk_iam_path_"] = "iam_path"

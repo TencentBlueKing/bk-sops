@@ -16,6 +16,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.test import TestCase
 from pipeline.models import PipelineTemplate
 
@@ -23,6 +24,11 @@ from gcloud import err_code
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.core.models import Project
+from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
+from gcloud.iam_auth.repository import list_creator_local_ids
+from gcloud.iam_auth.resource_api_v3 import Provider
+from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
+from gcloud.iam_auth.v3 import policy_queryset
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.apis.django import api as template_base_api
 from gcloud.template_base.domains.importer import TemplateImporter
@@ -252,3 +258,60 @@ class TemplateTenantScopeTestCase(TestCase):
         raw_view = inspect.unwrap(common_api.batch_form.cls.post)
         raw_view(None, req)
         mock_base_batch_form.assert_called_once_with(req, CommonTemplate, {"tenant_id": "tenant-a"})
+
+
+class CommonSharingTest(TestCase):
+    def setUp(self):
+        self.project = Project.objects.create(
+            name="a", creator="alice", tenant_id="tenant-a", bk_biz_id=101, from_cmdb=True
+        )
+        self.other = Project.objects.create(
+            name="b", creator="alice", tenant_id="tenant-b", bk_biz_id=202, from_cmdb=True
+        )
+        self.shared = self.make("shared", "system", "global")
+        self.legacy = self.make("legacy", "", "global")
+        self.private = self.make("private", "system", "single")
+        self.local = self.make("local", "tenant-a", "single")
+
+    @staticmethod
+    def make(name, tenant_id, mode):
+        pt = PipelineTemplate.objects.create_model(_dummy_pipeline_tree(), name=name, creator="alice")
+        return CommonTemplate.objects.create(pipeline_template=pt, tenant_id=tenant_id, tenant_mode=mode)
+
+    def test_same_name_is_not_a_shared_owner(self):
+        for template in (self.legacy, self.shared):
+            resource = res_factory.resources_for_common_flow(template.pk, "tenant-a")[0]
+            self.assertFalse(resource.attribute["iam_resource_owner"])
+            self.assertEqual(
+                res_factory.resources_for_common_flow(template.pk, "system")[0].attribute["iam_resource_owner"], "alice"
+            )
+            client = MagicMock()
+            client.direct_auth.return_value = False
+            with self.settings(IAM_VERSION="v4"):
+                allowed = PermissionService(client).is_allowed(
+                    "alice", "tenant-a", PermissionCheck(IAMMeta.COMMON_FLOW_EDIT_ACTION, resource)
+                )
+                self.assertFalse(allowed)
+        self.assertEqual(list_creator_local_ids("common_flow", "alice", "tenant-a"), {str(self.local.pk)})
+        qs, fields = policy_queryset("common_flow", "tenant-a")
+        self.assertEqual(list(qs.filter(**{fields["common_flow.iam_resource_owner"]: "alice"})), [self.local])
+
+    def test_approvers_are_not_matched_by_name_across_tenants(self):
+        provider = PROVIDERS["common_flow"]
+        self.assertEqual(provider._approvers(self.shared, "tenant-a"), [])
+        rows = Provider(provider).fetch_instance_info(SimpleNamespace(ids=[self.shared.pk]), bk_tenant_id="tenant-a")
+        self.assertEqual(rows.results[0]["_bk_iam_approver_"], [])
+
+    def test_active_backend_with_local_and_shared_templates(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        local = self.make("other", tenant, "single")
+        client = MagicMock()
+        service = PermissionService(client)
+        for expected in [False, True]:
+            client.return_value.is_allowed.return_value = expected
+            client.direct_auth.return_value = expected
+            for template in [local, self.shared]:
+                resource = res_factory.resources_for_common_flow(template.pk, tenant)[0]
+                result = service.is_allowed("alice", tenant, PermissionCheck(IAMMeta.COMMON_FLOW_VIEW_ACTION, resource))
+                self.assertEqual(result, expected or (settings.IAM_VERSION == "v4" and template == local))
+        self.assertEqual(res_factory.resources_for_common_flow(self.private.pk, tenant), [])
