@@ -50,6 +50,8 @@ class BatchTemplateFormWithSchemesPermissions(IAMMixin, permissions.BasePermissi
         else:
             action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
             resources_list = res_factory.resources_list_for_common_flows(flows, tenant_id)
+            if {str(pk) for pk in flows} != {str(resource.id) for resource, in resources_list}:
+                raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
 
         if not resources_list:
             return True
@@ -65,10 +67,7 @@ class BatchTemplateFormWithSchemesPermissions(IAMMixin, permissions.BasePermissi
         if not result:
             raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, resources_list)
 
-        not_allowed_list = []
-        for tid, allow in result.items():
-            if not allow:
-                not_allowed_list.append(resources_map[tid])
+        not_allowed_list = [resources for tid, resources in resources_map.items() if not result.get(tid)]
 
         if not_allowed_list:
             raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, action, not_allowed_list)

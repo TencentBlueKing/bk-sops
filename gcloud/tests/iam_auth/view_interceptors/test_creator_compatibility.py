@@ -50,10 +50,14 @@ class CreatorCompatibilityInterceptorTestCase(SimpleTestCase):
 
     @patch("gcloud.template_base.apis.drf.permission.get_iam_client")
     @patch("gcloud.template_base.apis.drf.permission.is_flow_creator", return_value=True)
-    def test_scheme_read_skips_remote_iam_for_creator(self, is_creator, get_iam_client):
+    @patch("gcloud.template_base.apis.drf.permission.TaskTemplate.objects.filter")
+    def test_scheme_read_skips_remote_iam_for_creator(self, templates, is_creator, get_iam_client):
+        templates.return_value.select_related.return_value.filter.return_value.first.return_value = SimpleNamespace(
+            pk=1, project_id=10
+        )
         self.assertTrue(SchemeEditPermission.scheme_allow_or_raise_auth_failed(_user_request(), action="view"))
 
-        is_creator.assert_called_once_with("creator", "system", "1", project_id="10")
+        is_creator.assert_called_once_with("creator", "system", 1, project_id=10)
         get_iam_client.assert_not_called()
 
     @patch("gcloud.iam_auth.view_interceptors.taskflow.get_iam_client")

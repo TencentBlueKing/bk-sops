@@ -5,10 +5,7 @@ from unittest import TestCase
 from mock import MagicMock, patch
 from pipeline.core.constants import PE
 
-from gcloud.apigw.views.task_node_selector import (
-    TaskNodeSelectionValidationError,
-    resolve_exclude_task_nodes_id,
-)
+from gcloud.apigw.views.task_node_selector import TaskNodeSelectionValidationError, resolve_exclude_task_nodes_id
 
 
 class TaskNodeSelectorTestCase(TestCase):
@@ -29,7 +26,7 @@ class TaskNodeSelectorTestCase(TestCase):
 
         template_scheme.objects.filter.assert_called_once_with(template_id=47, unique_id__in=["47-1", "47-2"])
         previewer.get_template_exclude_task_nodes_with_schemes.assert_called_once_with(
-            pipeline_tree, [101, 102], check_schemes_exist=True
+            pipeline_tree, [101, 102], template_id=47
         )
         self.assertEqual(result, ["node3"])
 
@@ -47,7 +44,7 @@ class TaskNodeSelectorTestCase(TestCase):
 
         template_scheme.objects.filter.assert_called_once_with(template_id=47, unique_id__in=["47-1"])
         previewer.get_template_exclude_task_nodes_with_schemes.assert_called_once_with(
-            pipeline_tree, [101], check_schemes_exist=True
+            pipeline_tree, [101], template_id=47
         )
         self.assertEqual(params["template_schemes_id"], ["47-1"])
         self.assertEqual(result, ["node3"])
@@ -66,7 +63,7 @@ class TaskNodeSelectorTestCase(TestCase):
 
         template_scheme.objects.filter.assert_called_once_with(template_id=47, id__in=[243])
         previewer.get_template_exclude_task_nodes_with_schemes.assert_called_once_with(
-            pipeline_tree, [243], check_schemes_exist=True
+            pipeline_tree, [243], template_id=47
         )
         self.assertEqual(params["template_schemes_id"], [243])
         self.assertEqual(result, ["node3"])
@@ -85,7 +82,7 @@ class TaskNodeSelectorTestCase(TestCase):
 
         template_scheme.objects.filter.assert_called_once_with(template_id=47, id__in=[243])
         previewer.get_template_exclude_task_nodes_with_schemes.assert_called_once_with(
-            pipeline_tree, [243], check_schemes_exist=True
+            pipeline_tree, [243], template_id=47
         )
         self.assertEqual(params["template_schemes_id"], [243])
         self.assertEqual(result, ["node3"])
@@ -106,7 +103,7 @@ class TaskNodeSelectorTestCase(TestCase):
 
                 template_scheme.objects.filter.assert_called_once_with(template_id=47, id__in=[243])
                 previewer.get_template_exclude_task_nodes_with_schemes.assert_called_once_with(
-                    pipeline_tree, [243], check_schemes_exist=True
+                    pipeline_tree, [243], template_id=47
                 )
                 self.assertEqual(params["template_schemes_id"], [243])
                 self.assertEqual(result, ["node3"])
