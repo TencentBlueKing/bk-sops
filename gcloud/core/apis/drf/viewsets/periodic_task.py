@@ -181,7 +181,10 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
             template_ids = list({int(t.template_id) for t in common_tasks})
             tenant_id = self.request.user.tenant_id
 
-            for tmpl in CommonTemplate.objects.visible_to(tenant_id).filter(id__in=template_ids):
+            templates = CommonTemplate.objects.visible_to(tenant_id).filter(
+                id__in=template_ids, pipeline_template__isnull=False
+            )
+            for tmpl in templates.select_related("pipeline_template"):
                 version_map[tmpl.id] = tmpl.version
 
         matching_ids = []

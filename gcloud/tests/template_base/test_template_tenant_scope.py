@@ -47,7 +47,7 @@ from gcloud.core.apis.drf.serilaziers.common_template import (
 )
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
 from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
-from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskPermission
+from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskFilter, PeriodicTaskPermission
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
 from gcloud.exceptions import FlowExportError
@@ -935,6 +935,15 @@ class CommonSharingTest(TestCase):
             if settings.IAM_VERSION == "v3":
                 expected.append(IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION)
             self.assertEqual([c.kwargs["action"] for c in check.call_args_list], expected)
+
+    def test_periodic_version_filter_skips_missing_common_definition(self):
+        current = self.make_schedule(self.shared)
+        broken = self.make_schedule(self.local)
+        CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
+        tasks = PeriodicTask.objects.filter(pk__in=[current.pk, broken.pk])
+        for expired, expected in [("false", [current.pk]), ("true", [])]:
+            filtered = PeriodicTaskFilter({"template_expired": expired}, queryset=tasks, request=_make_request({}))
+            self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), expected)
 
     def test_missing_definition_skips_only_broken_common_flow_in_history_and_iam(self):
         CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
