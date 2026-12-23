@@ -73,7 +73,7 @@ class TemplateImporter:
                     replace_biz_id_value(pipeline_tree, bk_biz_id)
 
                 # 如果引用了公共子流程，则先进行公共子流程的替换再替换子流程节点 ID
-                if not override_template_id and not refer_template_config:
+                if not refer_template_config:
                     self._inject_common_child_templates_info(pipeline_tree, common_child_templates)
 
                 replace_result = self._replace_subprocess_template_info(

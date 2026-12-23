@@ -137,7 +137,6 @@ class PipelineTemplateWebWrapper(object):
                     if "constants" in subproc_data:
                         # 处理子流程中为下拉框并且隐藏的变量:
                         for key, constant in subproc_data.get("constants", {}).items():
-
                             # 如果是下拉框并且设置了隐藏, 则自动获取默认值
                             if constant.get("is_meta") and constant.get("show_type") == "hide":
                                 constant["value"] = constant.get("value", {}).get("default")
@@ -443,9 +442,10 @@ class PipelineTemplateWebWrapper(object):
 
                 # 替换执行方案 ID
                 for act_id, act in list(template_dict["tree"][PWE.activities].items()):
-                    if act[PWE.type] == PWE.SubProcess and act.get("scheme_id_list"):
+                    # 已复用的公共流程使用目标环境方案，不参与包内 ID 替换。
+                    if act[PWE.type] == PWE.SubProcess and act.get("scheme_id_list") and act["template_id"] in template:
                         act["scheme_id_list"] = [
-                            scheme_id_old_to_new.get(old_scheme_id, old_scheme_id)
+                            scheme_id_old_to_new[int(old_scheme_id)] if int(old_scheme_id) else 0
                             for old_scheme_id in act["scheme_id_list"]
                         ]
 
@@ -479,7 +479,7 @@ class PipelineTemplateWebWrapper(object):
                         logger.exception("scheme node id replace error for template(%s)" % pipeline_template.name)
 
                     unique_id = uniqid()
-                    unique_id__old_scheme_id_map[unique_id] = scheme_data["id"]
+                    unique_id__old_scheme_id_map[unique_id] = int(scheme_data["id"])
                     scheme_objs_to_be_created.append(
                         TemplateScheme(
                             template_id=pipeline_template.id,
@@ -498,7 +498,6 @@ class PipelineTemplateWebWrapper(object):
                         old_scheme_id = unique_id__old_scheme_id_map[scheme_data["unique_id"]]
                         scheme_id_old_to_new[old_scheme_id] = scheme_data["id"]
         else:
-
             # 1. replace subprocess template id
             tid_to_reuse = tid_to_reuse or {}
             scheme_id_old_to_new = {}

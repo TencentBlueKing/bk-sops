@@ -690,6 +690,114 @@ class CommonSharingTest(TestCase):
             sub = next(iter(parent.pipeline_template.data["activities"].values()))
             self.assertEqual(sub["template_id"], child.pipeline_template_id)
 
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_copy_remaps_selected_child_scheme_and_optional_nodes(self, _batch):
+        child = self.project_flow(self.project, tree=_build_two_node_tree())
+        selected = self.make_scheme(child)
+        selected.data = json.dumps(["act_1", "act_2"])
+        selected.save()
+        TemplateScheme.objects.create(template=child.pipeline_template, name="unused", unique_id="unused", data="[]")
+        parent = self.project_flow(self.project, tree=self.with_child(child, schemes=[str(selected.pk)]))
+        dst = Project.objects.create(name="copy", tenant_id=self.project.tenant_id, creator="alice", bk_biz_id=103)
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        # 跨项目复制与 DAT 文件导入分别使用原始字典与序列化后的字典。
+        for package in (deepcopy(data), json.loads(json.dumps(data, cls=DjangoJSONEncoder))):
+            result = TaskTemplate.objects.import_templates(package, False, project_id=dst.pk, operator="bob")
+            self.assertTrue(result["result"], result)
+            copies = TaskTemplate.objects.filter(project=dst, pk__in=result["data"]["flows"])
+            scheme = TemplateScheme.objects.get(template__in=[f.pipeline_template for f in copies])
+            copied_parent = copies.exclude(pipeline_template=scheme.template).get()
+            tree = copied_parent.pipeline_template.data
+            sub = next(iter(tree["activities"].values()))
+            self.assertEqual(sub["scheme_id_list"], [scheme.pk])
+            self.assertNotEqual(scheme.pk, selected.pk)
+            PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=dst)
+            self.assertCountEqual(json.loads(scheme.data), sub["pipeline"]["activities"])
+            self.assertEqual(len(sub["pipeline"]["activities"]), 2)
+
+        # 老包缺方案时不能用原 ID，也不能默认全选。
+        data["pipeline_template_data"]["template"][child.pipeline_template_id].pop("schemes")
+        result = TaskTemplate.objects.import_templates(data, False, project_id=dst.pk, operator="bob")
+        self.assertFalse(result["result"])
+        self.assertEqual(TaskTemplate.objects.filter(project=dst).count(), 4)
+
+    def test_yaml_override_reuses_common_child_even_with_same_template_id(self):
+        self.project_flow(self.project, pk=self.local.pk)
+        parent = self.project_flow(self.project)
+
+        def doc(name, *nodes):
+            start = {"id": "start", "type": "EmptyStartEvent"}
+            end = {"id": "end", "type": "EmptyEndEvent"}
+            return {"schema_version": "v1", "meta": {"id": name, "name": name}, "spec": {"nodes": [start, *nodes, end]}}
+
+        sub = {"type": "SubProcess", "id": "sub", "name": "subproc", "template_id": "child"}
+        converted = YamlSchemaConverterHandler("v1").reconvert([doc("child"), doc("parent", sub)])["data"]
+        data = [
+            {
+                "id": key,
+                "name": key,
+                "pipeline_tree": converted["templates"][key]["tree"],
+                "override_template_id": parent.pk if key == "parent" else None,
+                "refer_template_config": (
+                    {"template_type": "common", "template_id": self.local.pk} if key == "child" else None
+                ),
+                "description": "",
+            }
+            for key in converted["template_order"]
+        ]
+        result = TemplateImporter(TaskTemplate).import_template(
+            "alice", data, self.project.pk, self.project.bk_biz_id, tenant_id=self.project.tenant_id
+        )
+        self.assertTrue(result["data"][-1]["result"], result)
+        parent.refresh_from_db()
+        sub = next(iter(parent.pipeline_template.data["activities"].values()))
+        self.assertEqual(sub["template_id"], self.local.pipeline_template_id)
+        self.assertEqual(sub["template_source"], "common")
+
+    @patch("gcloud.template_base.apis.drf.permission.allow_or_raise_auth_failed")
+    def test_scheme_names_are_scoped_to_pipeline_and_legacy_ids_are_stable(self, _authorize):
+        project_flow = self.project_flow(self.project, pk=self.local.pk)
+        view = TemplateSchemeViewSet()
+        view.format_kwarg = None
+        for owner in (self.local, project_flow):
+            scope = {"template_type": "common"} if owner == self.local else {"project_id": self.project.pk}
+            req = _make_request({"template_id": owner.pk, "name": "same", "data": "[]", **scope}, username="bob")
+            req.query_params = {}
+            SchemeEditPermission.scheme_allow_or_raise_auth_failed(req, action="edit")
+            self.assertEqual(req.scheme_template, owner)
+            view.request = req
+            self.assertEqual(view.create(req).status_code, 201)
+            existing = TemplateScheme.objects.get(template=owner.pipeline_template)
+            req.scheme_params = {
+                "schemes": [{"id": existing.pk, "name": "renamed", "data": "[]"}, {"name": "batch", "data": "[]"}]
+            }
+            self.assertEqual(view.batch_operate(req).status_code, 200)
+            self.assertCountEqual(
+                TemplateScheme.objects.filter(template=owner.pipeline_template).values_list("name", flat=True),
+                ["renamed", "batch"],
+            )
+
+        legacy_id = f"{project_flow.pk}-legacy"
+        legacy = TemplateScheme.objects.create(
+            template=project_flow.pipeline_template, unique_id=legacy_id, name="legacy", data="[]"
+        )
+        req.data = {"name": "legacy", "data": '["node"]'}
+        with self.assertRaises(ValidationError):
+            view.create(req)
+        with patch.object(view, "get_object", return_value=legacy):
+            self.assertEqual(view.update(req).status_code, 200)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.unique_id, legacy_id)
+        self.assertEqual(legacy.data, req.data["data"])
+        req.scheme_params = {
+            "schemes": list(
+                TemplateScheme.objects.filter(template=project_flow.pipeline_template).values("id", "name", "data")
+            )
+        }
+        self.assertEqual(view.batch_operate(req).status_code, 200)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.unique_id, legacy_id)
+
     def test_yaml_external_subprocess_constants_are_scoped_by_source(self):
         self.project_flow(self.project, pk=self.shared.pk)
         sub = {"type": "SubProcess", "template_id": self.shared.pk, "name": "sub"}

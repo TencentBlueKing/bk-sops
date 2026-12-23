@@ -161,14 +161,28 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             result["clocked_task"] = clocked_tasks
 
         if not kwargs.get("export_template_scheme"):
-            # 将不需要导出的执行方案移除
-            for pipeline_template_info in pipeline_temp_data["template"].values():
-                pipeline_template_info.pop("schemes", None)
+            # 子流程选中的方案是执行依赖。默认只保留这些方案，避免复制无关方案。
+            definitions = pipeline_temp_data["template"]
+            required = self._subprocess_scheme_ids(definitions)
+            for tid, definition in definitions.items():
+                schemes = definition.pop("schemes", [])
+                if tid in required:
+                    definition["schemes"] = [s for s in schemes if str(s["id"]) in required[tid]]
 
         return result
 
-    def import_operation_check(self, template_data, extra_filters=None):
+    @staticmethod
+    def _subprocess_scheme_ids(definitions):
+        required = defaultdict(set)
+        for definition in definitions.values():
+            for node in definition["tree"]["activities"].values():
+                if node["type"] == "SubProcess" and node.get("scheme_id_list"):
+                    selected = {str(pk) for pk in node["scheme_id_list"]} - {"0"}
+                    if selected:
+                        required[node["template_id"]].update(selected)
+        return required
 
+    def import_operation_check(self, template_data, extra_filters=None):
         template = template_data["template"]
         pipeline_template = template_data["pipeline_template_data"]["template"]
 
@@ -195,6 +209,20 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
     def _perform_import(self, template_data, check_info, override, defaults_getter, operator):
         template = template_data["template"]
         tid_to_reuse = {}
+
+        if not override:
+            # 旧 DAT 可能只保存了方案 ID。新建流程不能沿用源环境的 ID，也不能静默取消选择。
+            definitions = template_data["pipeline_template_data"].get("template", {})
+            for tid, selected in self._subprocess_scheme_ids(definitions).items():
+                if tid in definitions and not selected.issubset(
+                    str(s["id"]) for s in definitions[tid].get("schemes", [])
+                ):
+                    return {
+                        "result": False,
+                        "message": _("子流程「{}」缺少引用的执行方案，请在源流程确认方案后重新导出").format(definitions[tid]["name"]),
+                        "data": 0,
+                        "code": err_code.INVALID_OPERATION.code,
+                    }
 
         # find old template_id for override using
         # import_id -> reuse_id
