@@ -46,7 +46,7 @@ def _schedule_grants(instances, resource_type, batch):
             continue
         project_id = getattr(obj, "project_id", None)
         if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
-            tenant_id = obj.tenant_id
+            tenant_id = obj.owner_tenant_id
         elif project_id:
             if project_id not in project_tenants:
                 project_tenants[project_id] = obj.project.tenant_id
@@ -64,7 +64,13 @@ def grant_creators(resource_type, projects, batch, tenant_id, expected_creator=N
     if settings.IAM_VERSION != "v3":
         return
     try:
-        resources = local_resource_queryset(resource_type, tenant_id).filter(pk__in=projects)
+        if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
+            from gcloud.common_template.models import CommonTemplate
+
+            resources = CommonTemplate.objects.writable_by(tenant_id)
+        else:
+            resources = local_resource_queryset(resource_type, tenant_id)
+        resources = resources.filter(pk__in=projects)
         if batch:
             resources = resources.select_related("pipeline_template")
         groups = defaultdict(list)

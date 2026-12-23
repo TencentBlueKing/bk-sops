@@ -281,57 +281,30 @@ def resources_for_clocked_task_obj(task_obj, tenant_id=None):
 # common flow
 
 
-def resources_for_common_flow(common_flow_id, tenant_id):
-    template_info = (
-        CommonTemplate.objects.filter(id=common_flow_id, tenant_id=tenant_id, is_deleted=False)
-        .values("pipeline_template__creator", "pipeline_template__name")
-        .first()
-    )
-
+def _common_flow_queryset(tenant_id):
+    # 历史任务可能仍指向已失去流程定义的记录，不能为这些记录构造 IAM 资源。
     return (
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(common_flow_id),
-                {
-                    "iam_resource_owner": template_info["pipeline_template__creator"],
-                    "name": template_info["pipeline_template__name"],
-                },
-            )
-        ]
-        if template_info
-        else []
+        CommonTemplate.objects.visible_to(tenant_id)
+        .filter(pipeline_template__isnull=False)
+        .select_related("pipeline_template")
     )
 
 
-def resources_for_common_flow_obj(common_flow_obj, tenant_id=None):
-    return [
-        Resource(
-            IAMMeta.SYSTEM_ID,
-            IAMMeta.COMMON_FLOW_RESOURCE,
-            str(common_flow_obj.id),
-            {"iam_resource_owner": common_flow_obj.creator, "name": common_flow_obj.name},
-        )
-    ]
+def resources_for_common_flow(common_flow_id, tenant_id):
+    template = _common_flow_queryset(tenant_id).filter(id=common_flow_id).first()
+    return resources_for_common_flow_obj(template, tenant_id) if template else []
+
+
+def resources_for_common_flow_obj(common_flow_obj, tenant_id=None, project_id=None):
+    attributes = {"iam_resource_owner": common_flow_obj.owner_for(tenant_id), "name": common_flow_obj.name}
+    if project_id is not None:
+        attributes["_bk_iam_path_"] = "/project,{}/".format(project_id)
+    return [Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(common_flow_obj.id), attributes)]
 
 
 def resources_list_for_common_flows(common_flow_id_list, tenant_id):
-    qs = CommonTemplate.objects.filter(id__in=common_flow_id_list, tenant_id=tenant_id, is_deleted=False).values(
-        "id", "pipeline_template__creator", "pipeline_template__name"
-    )
-
-    return [
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(value["id"]),
-                {"iam_resource_owner": value["pipeline_template__creator"], "name": value["pipeline_template__name"]},
-            )
-        ]
-        for value in qs
-    ]
+    qs = _common_flow_queryset(tenant_id).filter(id__in=common_flow_id_list)
+    return [resources_for_common_flow_obj(template, tenant_id) for template in qs]
 
 
 # mini app
@@ -395,25 +368,8 @@ def resources_for_function_task_obj(task_obj, tenant_id=None):
 
 
 def resources_list_for_common_flows_project(common_flow_id_list, project_id, tenant_id):
-    qs = CommonTemplate.objects.filter(id__in=common_flow_id_list, tenant_id=tenant_id, is_deleted=False).values(
-        "id", "pipeline_template__creator", "pipeline_template__name"
-    )
-
-    return [
-        [
-            Resource(
-                IAMMeta.SYSTEM_ID,
-                IAMMeta.COMMON_FLOW_RESOURCE,
-                str(value["id"]),
-                {
-                    "iam_resource_owner": value["pipeline_template__creator"],
-                    "_bk_iam_path_": "/project,{}/".format(project_id),
-                    "name": value["pipeline_template__name"],
-                },
-            )
-        ]
-        for value in qs
-    ]
+    qs = _common_flow_queryset(tenant_id).filter(id__in=common_flow_id_list)
+    return [resources_for_common_flow_obj(template, tenant_id, project_id) for template in qs]
 
 
 def resources_for_type(resource_type, resource_id, tenant_id):

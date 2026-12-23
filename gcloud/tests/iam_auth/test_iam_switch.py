@@ -534,6 +534,21 @@ class IAMSwitchTest(TestCase):
             [("default", [first.pk]), ("other", [second.pk]), ("other", [second.pk])],
         )
 
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    @patch("iam.api.client.http_post", autospec=True, return_value=(True, "", {"code": 0, "data": {}}))
+    def test_v3_global_template_grant_only_uses_system_tenant(self, post):
+        from gcloud.iam_auth.resource_creator_action.utils import grant_templates_on_commit
+        from gcloud.iam_auth.tasks import retry_creator_grant
+
+        shared = CommonTemplate.objects.create(
+            pipeline_template=self._template("shared"), tenant_mode="global", tenant_id=""
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            grant_templates_on_commit([shared], "common_flow")
+        retry_creator_grant("common_flow", [(shared.pk, None)], shared.creator, True, "other")
+        post.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "system")
+
     def test_configuration_and_migrations(self):
         validate_settings()
         with override_settings(IAM_VERSION="unknown"), self.assertRaises(ImproperlyConfigured):
