@@ -116,7 +116,7 @@ paths:
   /create_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_task
-      description: 通过业务流程模板创建任务
+      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
       tags:
         - task
       responses:
@@ -210,7 +210,7 @@ paths:
                 template_source:
                   type: string
                   default: business
-                  description: 流程模板来源，business:默认值，业务流程，common：公共流程
+                  description: template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
                 callback_version:
                   type: string
                   description: 回调版本
@@ -271,7 +271,7 @@ paths:
   /fast_create_task/{bk_biz_id}/:
     post:
       operationId: fast_create_task
-      description: 创建一次性任务
+      description: 创建一次性任务。引用的公共子流程必须对当前租户可见，且允许目标项目使用。
       tags:
       - task
       responses:
@@ -2602,7 +2602,7 @@ paths:
   /system/create_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: system_create_task
-      description: 通过业务流程模板创建任务
+      description: 通过业务流程模板创建任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
       tags:
         - 通用接口
       responses:
@@ -2650,7 +2650,7 @@ paths:
   /system/fast_create_task/{bk_biz_id}/:
     post:
       operationId: system_fast_create_task
-      description: 创建一次性任务
+      description: 创建一次性任务。引用的公共子流程必须对当前租户可见，且允许目标项目使用。
       tags:
         - 限制接口
       responses:
@@ -4547,7 +4547,7 @@ paths:
   /create_and_start_task/{template_id}/{bk_biz_id}/:
     post:
       operationId: create_and_start_task
-      description: 通过业务流程模板创建并开始执行任务
+      description: 通过业务流程模板创建并开始执行任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
       tags:
       - 通用接口
       responses:

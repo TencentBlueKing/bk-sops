@@ -267,6 +267,16 @@ class CommonTemplate(BaseTemplate):
     def owner_for(self, tenant_id):
         return self.creator if tenant_id and self.owned_by_tenant(tenant_id) else ""
 
+    def bind_business(self, pipeline_tree, project, *, supplied=()):
+        """仅为全租户流程绑定执行项目，不改变私有流程原有的业务配置。"""
+        if self.tenant_mode == TENANT_MODE_GLOBAL:
+            from gcloud.template_base.utils import bind_shared_business
+
+            # 历史版本、已保存的子流程也要检查，不静默切换执行身份。
+            if _has_executor_proxy(pipeline_tree):
+                raise PipelineException(_("全租户流程不能使用节点执行代理人，请移除代理人后重试"))
+            bind_shared_business(pipeline_tree, project.bk_biz_id, supplied=supplied)
+
     class Meta(BaseTemplate.Meta):
         verbose_name = _("公共流程模板 CommonTemplate")
         verbose_name_plural = _("公共流程模板 CommonTemplate")

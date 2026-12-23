@@ -198,6 +198,7 @@
     import moment from 'moment-timezone'
     import { uuid } from '@/utils/uuid.js'
     import tools from '@/utils/tools.js'
+    import { subflowPreviewScope } from './subflowPreviewScope.js'
     import atomFilter from '@/utils/atomFilter.js'
     import validatePipeline from '@/utils/validatePipeline.js'
     import TemplateHeader from './TemplateHeader.vue'
@@ -741,15 +742,10 @@
             async getSubflowConfig (location) { // get subflow constants and add node
                 try {
                     const params = {
-                        project_id: this.project_id,
+                        ...subflowPreviewScope(this.$route, this.common || location.tplSource === 'common'),
                         template_id: location.atomId,
                         scheme_id_list: [],
                         version: ''
-                    }
-                    if (this.common || location.tplSource === 'common') {
-                        params.template_source = 'common'
-                    } else {
-                        params.project_id = this.project_id
                     }
                     const res = await this.loadSubflowConfig(params)
                     const constants = tools.deepClone(res.data.pipeline_tree.constants)

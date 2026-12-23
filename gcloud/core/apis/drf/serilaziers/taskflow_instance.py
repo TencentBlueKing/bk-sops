@@ -184,10 +184,11 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
                     filters["project_id"] = int(project_id)
                 except (TypeError, ValueError):
                     raise serializers.ValidationError(f"id={project_id}的项目不存在")
-        else:
-            filters["tenant_id"] = tenant_id
         try:
-            template = model_cls.objects.get(**filters)
+            if template_source == "common":
+                template = CommonTemplate.objects.tenant_get(tenant_id, pk=value)
+            else:
+                template = model_cls.objects.get(**filters)
         except model_cls.DoesNotExist:
             raise serializers.ValidationError(f"id={value}的模板不存在")
         if not getattr(template, "pipeline_template_id", None):
@@ -250,7 +251,13 @@ class CreateTaskFlowInstanceSerializer(TaskSerializer):
         username = getattr(getattr(self.context.get("request"), "user", None), "username", "") or attrs.get(
             "creator", ""
         )
-        attrs["pipeline_tree"] = self._build_pipeline_tree_from_template(template, attrs.get("pipeline_tree"), username)
+        submitted = attrs.get("pipeline_tree")
+        attrs["pipeline_tree"] = self._build_pipeline_tree_from_template(template, submitted, username)
+        if template_source == "common":
+            try:
+                template.bind_business(attrs["pipeline_tree"], project, supplied=(submitted or {}).get("constants", {}))
+            except PipelineException as exc:
+                raise serializers.ValidationError(str(exc)) from exc
         return attrs
 
     class Meta:

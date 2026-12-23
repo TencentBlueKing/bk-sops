@@ -24,7 +24,7 @@ import env
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
 from gcloud.apigw.schemas import APIGW_CREATE_AND_START_TASK_PARAMS
-from gcloud.apigw.validators import CreateTaskValidator
+from gcloud.apigw.validators.create_task import CreateTaskValidator, task_template_source
 from gcloud.apigw.views.task_node_selector import (
     TaskNodeSelectionValidationError,
     normalize_template_scheme_params,
@@ -33,7 +33,7 @@ from gcloud.apigw.views.task_node_selector import (
 from gcloud.apigw.views.utils import logger
 from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
-from gcloud.constants import BUSINESS, COMMON, TaskCreateMethod
+from gcloud.constants import BUSINESS, COMMON, PROJECT, TaskCreateMethod
 from gcloud.contrib.audit.mappings import get_task_create_action
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
@@ -65,7 +65,7 @@ from gcloud.utils.throttle import check_task_operation_throttle
 def create_and_start_task(request, template_id, project_id):
     params = json.loads(request.body)
     project = request.project
-    template_source = params.get("template_source", BUSINESS)
+    template_source = BUSINESS if task_template_source(params) == PROJECT else COMMON
 
     if env.TASK_OPERATION_THROTTLE and not check_task_operation_throttle(project.id, "start"):
         return {
@@ -105,7 +105,7 @@ def create_and_start_task(request, template_id, project_id):
             return result
     else:
         try:
-            tmpl = CommonTemplate.objects.select_related("pipeline_template").get(id=template_id, is_deleted=False)
+            tmpl = CommonTemplate.objects.usable_by(project, template_id)
         except CommonTemplate.DoesNotExist:
             result = {
                 "result": False,
@@ -123,7 +123,6 @@ def create_and_start_task(request, template_id, project_id):
     # 请求参数校验
     try:
         params.setdefault("flow_type", COMMON)
-        params.setdefault("template_source", BUSINESS)
         params.setdefault("constants", {})
         params.setdefault("exclude_task_nodes_id", [])
         params.setdefault("template_schemes_id", [])
@@ -138,6 +137,7 @@ def create_and_start_task(request, template_id, project_id):
 
     # 创建pipeline_instance
     pipeline_instance_kwargs = {
+        "execution_project": project,
         "name": params["name"],
         "creator": request.user.username,
         "description": params.get("description", ""),
@@ -154,7 +154,11 @@ def create_and_start_task(request, template_id, project_id):
 
     try:
         data = TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes(
-            tmpl, pipeline_instance_kwargs, params["constants"], exclude_task_nodes_id
+            tmpl,
+            pipeline_instance_kwargs,
+            params["constants"],
+            exclude_task_nodes_id,
+            appointed_pipeline_tree=pipeline_tree,
         )
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
@@ -172,7 +176,7 @@ def create_and_start_task(request, template_id, project_id):
             pipeline_instance=data,
             category=tmpl.category,
             template_id=template_id,
-            template_source=params["template_source"],
+            template_source=template_source,
             create_method=create_method,
             create_info=app_code,
             flow_type=params["flow_type"],
