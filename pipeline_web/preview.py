@@ -15,6 +15,7 @@ from copy import deepcopy
 
 from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import PROJECT
+from gcloud.core.models import Project
 from gcloud.tasktmpl3.models import TaskTemplate
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
@@ -25,8 +26,11 @@ def preview_template_tree(project_id, template_source, template_id, version, exc
     if template_source == PROJECT:
         template = TaskTemplate.objects.get(pk=template_id, is_deleted=False, project_id=project_id)
     else:
-        template = CommonTemplate.objects.get(pk=template_id, is_deleted=False, tenant_id=tenant_id)
+        project = Project.objects.get(pk=project_id, tenant_id=tenant_id, is_disable=False)
+        template = CommonTemplate.objects.usable_by(project, template_id)
     pipeline_tree = template.get_pipeline_tree_by_version(version)
+    if template_source != PROJECT:
+        template.bind_business(pipeline_tree, project)
     template_constants = deepcopy(pipeline_tree["constants"])
     PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pipeline_tree, exclude_task_nodes_id)
 

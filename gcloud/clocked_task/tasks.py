@@ -71,6 +71,7 @@ def clocked_task_start(clocked_task_id, *args, **kwargs):
                 "description": task_params.get("description", ""),
             }
             project = Project.objects.get(id=clocked_task.project_id)
+            pipeline_instance_kwargs["execution_project"] = project
             template = TaskTemplate.objects.select_related("pipeline_template").get(
                 id=clocked_task.template_id, project_id=project.id, is_deleted=False
             )

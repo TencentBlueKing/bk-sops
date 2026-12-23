@@ -79,7 +79,7 @@ def fast_create_task(request, project_id):
             else TaskTemplate(pipeline_template=None)
         )
         pipeline_instance = TaskFlowInstance.objects.create_pipeline_instance(
-            template=template, **pipeline_instance_kwargs
+            template=template, execution_project=project, **pipeline_instance_kwargs
         )
     except PipelineException as e:
         message = "[API] fast_create_task create pipeline error: %s" % str(e)

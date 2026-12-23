@@ -173,7 +173,7 @@ class CreateTaskAPITest(APITest):
                 pipeline_tree = tmpl.pipeline_tree
                 TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                     tmpl,
-                    {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                    {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                     {},
                     ["ne584c1e69f53d109f0d99eacc3bd670"],
                     [],
@@ -204,10 +204,10 @@ class CreateTaskAPITest(APITest):
 
             pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-            tmpl = MockCommonTemplate(id=1, pipeline_template=pt1)
+            tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
 
             with mock.patch(
-                COMMONTEMPLATE_SELECT_RELATE,
+                COMMONTEMPLATE_TENANT_FILTER,
                 MagicMock(return_value=MockQuerySet(get_result=tmpl)),
             ):
                 assert_data = {
@@ -233,7 +233,7 @@ class CreateTaskAPITest(APITest):
                 pipeline_tree = tmpl.pipeline_tree
                 TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                     tmpl,
-                    {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                    {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                     {},
                     ["ne584c1e69f53d109f0d99eacc3bd670"],
                     [],
@@ -306,6 +306,7 @@ class CreateTaskAPITest(APITest):
 
                 TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                     template=tmpl,
+                    execution_project=proj,
                     name="name",
                     creator=TEST_USERNAME,
                     description="",
@@ -389,7 +390,7 @@ class CreateTaskAPITest(APITest):
                     self.assertEqual(resolver_kwargs, {"support_execute_task_nodes": True})
                     TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
                         tmpl,
-                        {"name": "name", "creator": TEST_USERNAME, "description": ""},
+                        {"name": "name", "creator": TEST_USERNAME, "description": "", "execution_project": proj},
                         {},
                         resolved_exclude_nodes,
                         [],
@@ -576,7 +577,7 @@ class CreateTaskAPITest(APITest):
         ),
     )
     @mock.patch(TASKTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet()))
-    @mock.patch(COMMONTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet()))
+    @mock.patch(COMMONTEMPLATE_TENANT_FILTER, MagicMock(return_value=MockQuerySet()))
     @mock.patch(
         APIGW_CREATE_TASK_JSON_SCHEMA_VALIDATE,
         MagicMock(side_effect=jsonschema.ValidationError("")),
@@ -633,7 +634,7 @@ class CreateTaskAPITest(APITest):
         ),
     )
     @mock.patch(TASKTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet()))
-    @mock.patch(COMMONTEMPLATE_SELECT_RELATE, MagicMock(return_value=MockQuerySet()))
+    @mock.patch(COMMONTEMPLATE_TENANT_FILTER, MagicMock(return_value=MockQuerySet()))
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE, MagicMock(return_value=""))
     @mock.patch(APIGW_CREATE_TASK_JSON_SCHEMA_VALIDATE, MagicMock())
     def test_create_task__without_app_code(self):
@@ -719,10 +720,10 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             response = self.client.post(
@@ -782,10 +783,10 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             response = self.client.post(
@@ -858,10 +859,12 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             response = self.client.post(
@@ -937,6 +940,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -946,10 +950,12 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             response = self.client.post(
@@ -975,6 +981,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -1031,6 +1038,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",
@@ -1040,10 +1048,12 @@ class CreateTaskAPITest(APITest):
 
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE))
+        tmpl = MockCommonTemplate(
+            id=1, pipeline_template=pt1, tenant_id="system", pipeline_tree=copy.deepcopy(TEST_PIPELINE_TREE)
+        )
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             response = self.client.post(
@@ -1070,6 +1080,7 @@ class CreateTaskAPITest(APITest):
 
             TaskFlowInstance.objects.create_pipeline_instance.assert_called_once_with(
                 template=tmpl,
+                execution_project=mock.ANY,
                 name="name",
                 creator=TEST_USERNAME,
                 description="",

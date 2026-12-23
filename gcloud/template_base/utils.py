@@ -186,6 +186,44 @@ def task_notify_receivers(template, tenant_id):
     return json.loads(raw) if isinstance(raw, str) else raw
 
 
+def is_business_constant(constant):
+    return (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id"))
+
+
+def is_variable_reference(constant):
+    value = constant.get("value")
+    return constant.get("hook") or (isinstance(value, str) and value.startswith("${"))
+
+
+def can_set_template_input(template, constant):
+    """共享流程的隐藏业务字段只能由服务端绑定，不能先被外部传值覆盖。"""
+    return (
+        getattr(template, "tenant_mode", None) != TENANT_MODE_GLOBAL
+        or constant.get("show_type") == "show"
+        or not is_business_constant(constant)
+    )
+
+
+def bind_shared_business(pipeline_tree: dict, bk_biz_id: int, *, supplied=()):
+    """执行时只绑定固定业务 ID，保留模板定义的引用和显式填写的可见参数。"""
+    for act in pipeline_tree.get("activities", {}).values():
+        if act.get("type") == "SubProcess" and isinstance(act.get("pipeline"), dict):
+            bind_shared_business(act["pipeline"], bk_biz_id)
+        if act.get("type") != "ServiceActivity":
+            continue
+        data = act["component"]["data"]
+        for key in ("biz_cc_id", "bk_biz_id"):
+            field = data.get(key)
+            if isinstance(field, dict) and not is_variable_reference(field):
+                field["value"] = bk_biz_id
+    for key, constant in pipeline_tree.get("constants", {}).items():
+        if not is_business_constant(constant) or is_variable_reference(constant):
+            continue
+        if constant.get("show_type") == "show" and key in supplied:
+            continue
+        constant["value"] = bk_biz_id
+
+
 def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int):
     service_acts = [act for act in pipeline_tree["activities"].values() if act["type"] == "ServiceActivity"]
     for act in service_acts:

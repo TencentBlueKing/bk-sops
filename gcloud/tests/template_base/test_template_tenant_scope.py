@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import inspect
 import json
+from copy import deepcopy
 from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -22,19 +23,26 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from iam.api.client import Client
+from pipeline.exceptions import PipelineException
 from pipeline.models import PipelineTemplate, TemplateRelationship, TemplateScheme
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from gcloud import err_code
+from gcloud.apigw.validators.create_task import CreateTaskValidator
+from gcloud.apigw.views.create_and_start_task import create_and_start_task
 from gcloud.apigw.views.get_common_template_list import get_common_template_list
 from gcloud.apigw.views.get_template_list import get_template_list
 from gcloud.apigw.views.modify_template_notify import modify_template_notify
+from gcloud.apigw.views.task_node_selector import TaskNodeSelectionValidationError
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.clocked_task.tasks import parse_exclude_task_nodes_id_from_params
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
+from gcloud.core.apis.drf.serilaziers.common_template import CreateCommonTemplateSerializer
+from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
 from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
+from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
@@ -43,7 +51,11 @@ from gcloud.iam_auth.repository import list_creator_local_ids
 from gcloud.iam_auth.resource_api_v3 import Provider
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
+from gcloud.iam_auth.view_interceptors.apigw.create_task import CreateTaskInterceptor
 from gcloud.periodictask.models import PeriodicTask
+from gcloud.shortcuts.message import send_periodic_task_message
+from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
+from gcloud.taskflow3.models import TaskFlowInstance, TaskFlowInstanceManager
 from gcloud.tasktmpl3.apis.drf.permissions import BatchTemplateFormWithSchemesPermissions
 from gcloud.tasktmpl3.apis.drf.viewsets.batch_form_with_schemes import BatchTemplateFormWithSchemesView
 from gcloud.tasktmpl3.models import TaskTemplate
@@ -54,6 +66,7 @@ from gcloud.template_base.apis.drf.viewsets.template_scheme import DefaultTempla
 from gcloud.template_base.domains.importer import TemplateImporter
 from gcloud.template_base.domains.template_manager import TemplateManager
 from gcloud.template_base.models import DefaultTemplateScheme
+from gcloud.tests.taskflow3.test_execution_scope_validation import _build_two_node_tree
 from pipeline_web.preview import preview_template_tree_with_schemes
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
@@ -302,6 +315,34 @@ class CommonSharingTest(TestCase):
         pt = PipelineTemplate.objects.create_model(_dummy_pipeline_tree(), name=name, creator="alice")
         return CommonTemplate.objects.create(pipeline_template=pt, tenant_id=tenant_id, tenant_mode=mode)
 
+    def test_read_write_and_task_scopes(self):
+        manager = CommonTemplate.objects
+        request = _make_request(
+            {
+                "templates": [
+                    {"id": item.pk, "version": item.version}
+                    for item in (self.shared, self.legacy, self.private, self.local)
+                ]
+            }
+        )
+        data = json.loads(
+            template_base_api.base_batch_form(request, CommonTemplate, {"tenant_id": "tenant-a"}).content
+        )["data"]
+        self.assertEqual(set(data), {str(item.pk) for item in (self.shared, self.legacy, self.local)})
+        self.assertEqual(set(manager.writable_by("tenant-a")), {self.local})
+        self.assertEqual(set(manager.writable_by("system")), {self.shared, self.legacy, self.private})
+        self.assertFalse(manager.visible_to(None).exists())
+        serializer = CreateTaskFlowInstanceSerializer(data={"template_source": "common"}, context={"request": request})
+        for template in (self.shared, self.legacy, self.local):
+            self.assertEqual(serializer.validate_template(template.pk), template)
+            self.assertEqual(manager.usable_by(self.project, template.pk), template)
+        with self.assertRaises(ValidationError):
+            serializer.validate_template(self.private.pk)
+        self.local.extra_info = {"project_scope": [str(self.other.pk)]}
+        self.local.save()
+        with self.assertRaises(CommonTemplate.DoesNotExist):
+            manager.usable_by(self.project, self.local.pk)
+
     def test_same_name_is_not_a_shared_owner(self):
         for template in (self.legacy, self.shared):
             resource = res_factory.resources_for_common_flow(template.pk, "tenant-a")[0]
@@ -319,6 +360,62 @@ class CommonSharingTest(TestCase):
         self.assertEqual(list_creator_local_ids("common_flow", "alice", "tenant-a"), {str(self.local.pk)})
         qs, fields = policy_queryset("common_flow", "tenant-a")
         self.assertEqual(list(qs.filter(**{fields["common_flow.iam_resource_owner"]: "alice"})), [self.local])
+
+    @patch("gcloud.taskflow3.apis.drf.viewsets.preview_task_tree.TaskFlowInstance.objects.filter")
+    def test_foreign_project_rejected_before_preview_or_history(self, history):
+        request = _make_request(
+            {
+                "project_id": self.other.pk,
+                "template_id": str(self.shared.pk),
+                "version": "v1",
+                "scheme_id_list": [],
+                "template_source": "common",
+            }
+        )
+        view = PreviewTaskTreeWithSchemesView()
+        view.request, view.format_kwarg = request, None
+        self.assertFalse(view.post(request).data["result"])
+        history.assert_not_called()
+
+    @patch("gcloud.taskflow3.apis.drf.viewsets.preview_task_tree.allow_or_raise_auth_failed")
+    def test_common_editor_preview_keeps_iam_and_checks_scope_only_for_project_use(self, authorize):
+        target = Project.objects.create(name="target", tenant_id="tenant-a", creator="alice", bk_biz_id=103)
+        self.local.extra_info = {"project_scope": [str(target.pk)]}
+        self.local.save()
+        for project, expected in [(None, True), (self.project, False), (target, True)]:
+            data = {"template_id": str(self.local.pk), "template_source": "common", "version": "", "scheme_id_list": []}
+            if project:
+                data["project_id"] = project.pk
+            request = _make_request(data)
+            view = PreviewTaskTreeWithSchemesView()
+            view.request, view.format_kwarg = request, None
+            self.assertEqual(view.post(request).data["result"], expected)
+            self.assertEqual(authorize.call_args.args[3].id, IAMMeta.COMMON_FLOW_VIEW_ACTION)
+            self.assertEqual(authorize.call_args.args[4][0].id, str(self.local.pk))
+        self.assertEqual(authorize.call_count, 3)
+
+    def test_execution_binds_after_server_rebuild(self):
+        request = _make_request({})
+        serializer = CreateTaskFlowInstanceSerializer(context={"request": request})
+        for template, expected in [(self.shared, 101), (self.legacy, 101), (self.local, 11)]:
+            fixed = {"value": 11, "hook": False}
+            linked = {"value": "${biz}", "hook": True}
+            nested = {
+                "activities": {
+                    "x": {"type": "ServiceActivity", "component": {"data": {"bk_biz_id": fixed, "biz_cc_id": linked}}}
+                }
+            }
+            tree = {
+                "activities": {"a": {"type": "SubProcess", "pipeline": nested}},
+                "constants": {"biz": {"source_tag": "job.bk_biz_id", "value": 11}},
+            }
+            with patch.object(serializer, "_build_pipeline_tree_from_template", return_value=tree):
+                attrs = serializer.validate(
+                    {"template": template, "project": self.project, "template_source": "common"}
+                )
+            self.assertEqual(fixed["value"], expected)
+            self.assertEqual(linked["value"], "${biz}")
+            self.assertEqual(attrs["pipeline_tree"]["constants"]["biz"]["value"], expected)
 
     @patch("gcloud.template_base.apis.drf.permission.allow_or_raise_auth_failed")
     def test_shared_scheme_is_read_only_outside_system_even_with_iam(self, authorize):
@@ -359,6 +456,37 @@ class CommonSharingTest(TestCase):
         }
         return tree
 
+    def test_project_children_checked_at_save_and_expansion(self):
+        same_tenant = Project.objects.create(name="another", tenant_id="tenant-a", creator="alice", bk_biz_id=103)
+        for project, deleted in [
+            (self.project, False),
+            (same_tenant, False),
+            (self.other, False),
+            (self.project, True),
+        ]:
+            child = self.project_flow(project, is_deleted=deleted)
+            submitted = self.with_child(child)
+            submitted["activities"]["sub"]["template_id"] = str(child.pk)
+            if project == self.project and not deleted:
+                CommonTemplate.objects.validate_subprocess_scope(submitted, "tenant-a", None, project=self.project)
+                tree = self.with_child(child)
+                PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+                self.assertIn("pipeline", tree["activities"]["sub"])
+                continue
+            with self.assertRaises(ValueError):
+                CommonTemplate.objects.validate_subprocess_scope(submitted, "tenant-a", None, project=self.project)
+            with self.assertRaises(PipelineException):
+                PipelineTemplateWebWrapper.unfold_subprocess(self.with_child(child), TaskTemplate, project=self.project)
+
+    def test_nested_project_child_checked_against_execution_project(self):
+        child = self.project_flow(self.project)
+        foreign = self.project_flow(self.other)
+        nested = self.with_child(foreign)
+        nested["activities"]["sub"]["template_id"] = str(foreign.pk)
+        with patch.object(TaskTemplate, "get_pipeline_tree_by_version", return_value=nested):
+            with self.assertRaises(PipelineException):
+                PipelineTemplateWebWrapper.unfold_subprocess(self.with_child(child), TaskTemplate, project=self.project)
+
     @staticmethod
     def make_scheme(flow):
         return TemplateScheme.objects.create(
@@ -373,7 +501,9 @@ class CommonSharingTest(TestCase):
             with self.assertRaises(DjangoValidationError):
                 preview_template_tree_with_schemes(flow, "", ids)
             with self.assertRaises(DjangoValidationError):
-                PipelineTemplateWebWrapper.unfold_subprocess(self.with_child(flow, schemes=ids), TaskTemplate)
+                PipelineTemplateWebWrapper.unfold_subprocess(
+                    self.with_child(flow, schemes=ids), TaskTemplate, project=self.project
+                )
             with self.assertRaises(DjangoValidationError):
                 parse_exclude_task_nodes_id_from_params(_dummy_pipeline_tree(), {"template_schemes_id": ids}, flow)
         for ids in ([], [0], [str(local.pk)], [local.pk]):
@@ -384,7 +514,7 @@ class CommonSharingTest(TestCase):
         )
         shared_scheme = self.make_scheme(self.shared)
         tree = self.with_child(self.shared, "common", [shared_scheme.pk])
-        PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate)
+        PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
         self.assertIn("pipeline", tree["activities"]["sub"])
 
     def test_batch_schemes_keep_source_and_template_separate(self):
@@ -479,6 +609,42 @@ class CommonSharingTest(TestCase):
         legacy.refresh_from_db()
         self.assertEqual(legacy.unique_id, legacy_id)
 
+    def test_gateway_create_and_start_uses_authorized_template_source(self):
+        tenant = "tenant-a" if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        self.project.tenant_id = tenant
+        self.project.save()
+        flow = self.project_flow(self.project, pk=self.shared.pk)
+        request = _make_request({}, username="bob", tenant_id=tenant)
+        request.project = self.project
+        request.is_trust = False
+        request.app = SimpleNamespace(**{settings.APIGW_MANAGER_APP_CODE_KEY: "test"})
+        for source in ("business", "project", " common ", None):
+            params = {"name": "task"}
+            if source is not None:
+                params["template_source"] = source
+            request.body = json.dumps(params)
+            self.assertTrue(CreateTaskValidator().validate(request)[0])
+            with patch("gcloud.iam_auth.view_interceptors.apigw.create_task.PermissionService") as service:
+                CreateTaskInterceptor().process(request, template_id=flow.pk)
+                if source == " common ":
+                    checks = service.return_value.require_all.call_args.args[2]
+                    self.assertEqual(
+                        [c.action_id for c in checks],
+                        [IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION],
+                    )
+                else:
+                    check = service.return_value.require.call_args.args[2]
+                    self.assertEqual(check.action_id, IAMMeta.FLOW_CREATE_TASK_ACTION)
+            with patch(
+                "gcloud.apigw.views.create_and_start_task.resolve_exclude_task_nodes_id",
+                side_effect=TaskNodeSelectionValidationError("stop before execution"),
+            ) as select:
+                unwrap(create_and_start_task)(request, flow.pk, self.project.pk)
+                self.assertEqual(select.call_args.args[0], self.shared if source == " common " else flow)
+        for invalid in ("", "unknown", None, [], 1):
+            request.body = json.dumps({"template_source": invalid})
+            self.assertFalse(CreateTaskValidator().validate(request)[0])
+
     def test_default_scheme_create_and_update_require_all_schemes_to_belong_to_flow(self):
         flow = self.project_flow(self.project, pk=self.shared.pk)
         own = self.make_scheme(flow)
@@ -505,6 +671,26 @@ class CommonSharingTest(TestCase):
         default.refresh_from_db()
         self.assertEqual(default.default_scheme_ids, str(own.pk))
         self.assertEqual(save([], default).default_scheme_ids, "")
+
+    def test_unfold_checks_actual_project_and_binds_global_child(self):
+        def parent(child):
+            tree = _dummy_pipeline_tree()
+            tree["activities"]["a"] = {
+                "type": "SubProcess",
+                "template_source": "common",
+                "template_id": child.pipeline_template_id,
+                "constants": {},
+            }
+            return tree
+
+        template = parent(self.shared)
+        with patch.object(CommonTemplate, "bind_business", autospec=True) as bind:
+            PipelineTemplateWebWrapper.unfold_subprocess(template, TaskTemplate, project=self.project)
+        self.assertEqual(bind.call_args.args[0], self.shared)
+        self.assertEqual(bind.call_args.args[2], self.project)
+        self.assertIn("pipeline", template["activities"]["a"])
+        with self.assertRaisesRegex(PipelineException, "Common subprocess is unavailable"):
+            PipelineTemplateWebWrapper.unfold_subprocess(parent(self.private), TaskTemplate, project=self.project)
 
     def test_trusted_gateway_cannot_modify_shared_notifications(self):
         request = _make_request({})
@@ -541,6 +727,76 @@ class CommonSharingTest(TestCase):
         self.assertEqual([r.id for r, in resources], [str(self.shared.pk)])
         with self.assertRaises(MultiAuthFailedException):
             BatchTemplateFormWithSchemesPermissions().is_allowed_batch_view_flow(_make_request({}), "common", ids)
+
+    def test_shared_proxy_forbidden_on_save_and_execution_including_subprocess(self):
+        tree = _build_two_node_tree(act1_proxy="alice")
+        serializer = CreateCommonTemplateSerializer(context={"request": _make_request({}, tenant_id="system")})
+        value = serializer.validate_pipeline_tree(json.dumps(tree))
+        attrs = {"pipeline_tree": value, "extra_info": {"project_scope": ["*"]}}
+        self.assertEqual(serializer.validate(dict(attrs))["tenant_mode"], "single")
+        with self.assertRaises(ValidationError):
+            serializer.validate(dict(attrs, tenant_mode="global"))
+        nested = {"activities": {"child": {"type": "SubProcess", "pipeline": tree}}}
+        for saved in (tree, nested):
+            with self.assertRaises(PipelineException):
+                self.legacy.bind_business(saved, self.project)
+        self.local.bind_business(tree, self.project)
+        self.assertEqual(tree["activities"]["act_1"]["executor_proxy"], "alice")
+
+    def test_shared_business_binding_matches_web_and_api(self):
+        key = "${visible_var}"
+        tree = _build_two_node_tree()
+        tree["constants"][key].update(source_tag="job.bk_biz_id", value=11)
+        hidden = "${hidden_var}"
+        tree["constants"][hidden] = dict(tree["constants"][key], key=hidden, show_type="hide")
+        ref = "${biz_ref}"
+        tree["constants"][ref] = dict(tree["constants"][hidden], key=ref, value=key)
+        tree["activities"]["act_1"]["component"]["data"]["biz_ref"] = {"hook": True, "value": ref}
+        submitted = deepcopy(tree)
+        submitted["constants"][ref]["value"] = 333
+        submitted["constants"][key]["value"] = 222
+        serializer = CreateTaskFlowInstanceSerializer(context={"request": _make_request({}, username="bob")})
+        with patch.object(CommonTemplate, "get_pipeline_tree_by_version", return_value=tree):
+            web = serializer.validate(
+                {
+                    "template_source": "common",
+                    "template": self.shared,
+                    "project": self.project,
+                    "pipeline_tree": submitted,
+                }
+            )["pipeline_tree"]
+        with patch.object(TaskFlowInstanceManager, "create_pipeline_instance") as create:
+            TaskFlowInstanceManager.create_pipeline_instance_exclude_task_nodes(
+                self.shared,
+                {"execution_project": self.project},
+                constants={key: 222, hidden: "${other}", ref: 333},
+                exclude_task_nodes_id=[],
+                appointed_pipeline_tree=deepcopy(tree),
+            )
+        for resolved in (web, create.call_args.kwargs["pipeline_tree"]):
+            self.assertEqual(resolved["constants"][key]["value"], 222)
+            self.assertEqual(resolved["constants"][hidden]["value"], 101)
+            self.assertEqual(resolved["constants"][ref]["value"], key)
+        tree["constants"][hidden]["value"] = key
+        self.shared.bind_business(tree, self.project)
+        self.assertEqual(tree["constants"][key]["value"], 101)
+        self.assertEqual(tree["constants"][hidden]["value"], key)
+
+    def test_legacy_fixed_group_not_inherited_by_another_tenant(self):
+        receivers = {"receiver_group": ["Maintainers"], "extra_info": {"bkchat": {"success": "group"}}}
+        for template in (self.legacy, self.local):
+            template.notify_receivers = json.dumps(receivers)
+            template.ai_notify_group = {"fail": {"chat_id": "group"}}
+            template.save()
+            task = TaskFlowInstance(project=self.project, template_source="common", template_id=str(template.pk))
+            actual = task.get_notify_receivers()
+            self.assertEqual(actual["receiver_group"], ["Maintainers"])
+            if template == self.legacy:
+                self.assertNotIn("bkchat", actual["extra_info"])
+                self.assertIsNone(task.get_ai_notify_group())
+            else:
+                self.assertEqual(actual, receivers)
+                self.assertEqual(task.get_ai_notify_group(), template.ai_notify_group)
 
     def make_schedule(self, template, constants=None):
         tree = _dummy_pipeline_tree()
@@ -624,6 +880,69 @@ class CommonSharingTest(TestCase):
                 self.assertCountEqual(row["auth_actions"], expected)
                 detail = view.injection_auth_actions(request, {"id": template.pk}, template)
                 self.assertCountEqual(detail["auth_actions"], expected)
+
+    def test_missing_definition_skips_only_broken_common_flow_in_history_and_iam(self):
+        CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
+        ids = [self.shared.pk, self.local.pk]
+        self.assertEqual(res_factory.resources_for_common_flow(self.local.pk, "tenant-a"), [])
+        for resources in (
+            res_factory.resources_list_for_common_flows(ids, "tenant-a"),
+            res_factory.resources_list_for_common_flows_project(ids, self.project.pk, "tenant-a"),
+        ):
+            self.assertEqual([r.id for r, in resources], [str(self.shared.pk)])
+
+        rows = [{"template_id": str(pk), "template_source": "common", "auth_actions": []} for pk in ids]
+        with patch("gcloud.iam_auth.utils.backend_class") as backend:
+            backend.return_value.common_flow_decisions.return_value = {
+                str(self.shared.pk): {IAMMeta.COMMON_FLOW_VIEW_ACTION: True}
+            }
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows, project_id=str(self.project.pk)
+            )
+            sent = backend.return_value.common_flow_decisions.call_args.args[3]
+            self.assertEqual([r.id for r, in sent], [str(self.shared.pk)])
+            backend.return_value.common_flow_decisions.reset_mock()
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows[1:], project_id=str(self.project.pk)
+            )
+            backend.return_value.common_flow_decisions.assert_not_called()
+        self.assertEqual(rows[0]["template_name"], "shared")
+        self.assertEqual(rows[0]["auth_actions"], [IAMMeta.COMMON_FLOW_VIEW_ACTION])
+        self.assertTrue(rows[1]["template_deleted"])
+        self.assertIsNone(rows[1]["template_name"])
+        self.assertEqual(rows[1]["auth_actions"], [])
+
+    def test_deleted_common_history_preserves_metadata_without_granting_use(self):
+        schedule = self.make_schedule(self.shared)
+        rows = []
+        for template in (self.local, self.shared, self.private):
+            template.notify_type = json.dumps({"success": ["mail"]})
+            template.save()
+            template.delete()
+            rows.append({"template_id": str(template.pk), "template_source": "common", "auth_actions": []})
+            task = TaskFlowInstance(project=self.project, template_id=str(template.pk), template_source="common")
+            with self.assertRaises(CommonTemplate.DoesNotExist):
+                CommonTemplate.objects.usable_by(self.project, template.pk)
+            if template == self.private:
+                with self.assertRaises(CommonTemplate.DoesNotExist):
+                    task.get_notify_type()
+            else:
+                self.assertEqual(task.get_notify_type()["success"], ["mail"])
+        self.assertEqual(schedule.get_notify_type()["success"], ["mail"])
+        with patch("gcloud.shortcuts.message.CmsiSender.send") as send, patch(
+            "gcloud.periodictask.models.get_business_group_members", return_value=[]
+        ):
+            send_periodic_task_message(schedule.task, SimpleNamespace(start_at=timezone.now(), ex_data="failed"))
+            send.assert_called_once()
+        with patch("gcloud.core.apis.drf.viewsets.taskflow.get_flow_allowed_actions_for_user", return_value={}), patch(
+            "gcloud.core.apis.drf.viewsets.taskflow.get_common_flow_allowed_actions_for_user_and_project",
+            return_value={},
+        ):
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows, project_id=str(self.project.pk)
+            )
+        self.assertEqual([row["template_name"] for row in rows], ["local", "shared", None])
+        self.assertTrue(all(row["template_deleted"] for row in rows))
 
     def make_parent(self, pk):
         pt = PipelineTemplate.objects.create_model(_dummy_pipeline_tree(), name="private_parent", creator="bob")
@@ -752,6 +1071,36 @@ class CommonSharingTest(TestCase):
             req.query_params["template_id"] = self.shared.pk
             with self.assertRaises(PermissionDenied):
                 view.check_permissions(req)
+
+    def test_child_uses_target_business_after_parent_inputs(self):
+        tree = _dummy_pipeline_tree()
+        tree["activities"]["child"] = {
+            "type": "SubProcess",
+            "template_source": "common",
+            "template_id": self.shared.pipeline_template_id,
+            "constants": {
+                "biz": {"source_type": "custom", "source_tag": "input.input", "value": 99, "show_type": "show"},
+                "text": {"value": "parent", "show_type": "hide"},
+                "expired": {"value": 123},
+                "output": {"value": 123},
+            },
+        }
+        child_tree = _dummy_pipeline_tree()
+        child_tree["constants"] = {
+            "biz": {"source_type": "custom", "source_tag": "job.bk_biz_id", "value": 11, "show_type": "hide"},
+            "text": {"source_type": "custom", "show_type": "show", "value": "child"},
+            "output": {"source_type": "component_outputs", "show_type": "show", "value": 0, "index": 2},
+        }
+        child_tree["outputs"] = ["biz", "text", "output"]
+        with patch.object(CommonTemplate, "get_pipeline_tree_by_version", return_value=child_tree):
+            PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+        child = tree["activities"]["child"]["pipeline"]
+        self.assertEqual(child["constants"]["biz"]["value"], self.project.bk_biz_id)
+        self.assertEqual(child["constants"]["biz"]["source_tag"], "job.bk_biz_id")
+        self.assertEqual(child["constants"]["text"]["value"], "parent")
+        self.assertEqual(child["constants"]["text"]["show_type"], "show")
+        self.assertEqual(child["constants"]["output"]["value"], 0)
+        self.assertNotIn("expired", child["constants"])
 
     @patch("gcloud.contrib.template_market.permission.PermissionService.is_allowed")
     def test_market_checks_switch_visibility_and_iam(self, allowed):
