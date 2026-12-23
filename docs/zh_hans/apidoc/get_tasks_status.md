@@ -9,7 +9,7 @@
 |   bk_biz_id    |   string     |   是   |  模板所属业务ID |
 |   task_id_list     |   array     |   是   |  任务 ID 列表，限制最多查询50个任务  |
 |   scope       |   string     |   否   |  唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz |
-|   include_children_status     |   bool     |   否   |  返回的结果中是否需要包含任务中节点的状态  |
+|   include_children_status     |   bool     |   否   | 是否返回节点状态，默认为 false。缺少执行快照时仍返回状态，跳过节点名称补全。 |
 
 ### 请求参数示例
 

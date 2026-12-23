@@ -92,11 +92,12 @@ def get_tasks_status(request, project_id):
             return result
 
         status = result["data"]
-        if not include_children_status and "children" in status:
-            status.pop("children")
-
-        if "name" not in status:
-            add_node_name_to_status_tree(task.pipeline_instance.execution_data, status.get("children", {}))
+        if not include_children_status:
+            status.pop("children", None)
+        elif "name" not in status and status.get("children"):
+            # 未生成执行快照时保留引擎返回的状态，跳过节点名称补全。
+            if task.pipeline_instance.execution_snapshot_id is not None:
+                add_node_name_to_status_tree(task.pipeline_instance.execution_data, status["children"])
         status["name"] = task.name
 
         data.append(

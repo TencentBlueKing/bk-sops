@@ -706,7 +706,7 @@ paths:
   /get_tasks_status/{bk_biz_id}/:
     post:
       operationId: get_tasks_status
-      description: 批量查询任务状态
+      description: 批量查询任务状态。缺少执行快照时仍返回任务状态，跳过节点名称补全。
       tags:
         - 通用接口
         - task
@@ -1180,7 +1180,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 子流程堆栈，json 格式的列表
+        description: 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。
       - in: query
         name: template_node_id
         schema:
@@ -1298,7 +1298,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 从外到内的子流程节点 ID 列表，使用 JSON 数组，路径须与节点匹配。
+        description: 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。
       - in: query
         name: loop
         schema:

@@ -12,13 +12,13 @@ specific language governing permissions and limitations under the License.
 """
 
 
-import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.http import require_GET
 
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.apigw.views.utils import logger
 from gcloud.core.models import EngineConfig
 from gcloud.iam_auth.intercept import iam_intercept
@@ -70,13 +70,9 @@ def get_task_node_detail(request, task_id, project_id):
             return _invalid_params("loop must be a positive integer")
 
     try:
-        subprocess_stack = json.loads(request.GET.get("subprocess_stack", "[]"))
-    except ValueError:
-        return _invalid_params("subprocess_stack is not a valid JSON array")
-    if not isinstance(subprocess_stack, list) or any(
-        type(item) not in (str, int) or item == "" for item in subprocess_stack
-    ):
-        return _invalid_params("subprocess_stack must be a list of node IDs")
+        subprocess_stack = parse_subprocess_stack(request.GET.get("subprocess_stack", "[]"))
+    except ValueError as exc:
+        return _invalid_params(str(exc))
 
     try:
         # V1 已执行节点可直接按节点 ID 读取数据。校验显式路径，兼容未传路径的历史请求。
