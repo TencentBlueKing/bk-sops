@@ -438,6 +438,23 @@ class CommonSharingTest(TestCase):
         self.assertFalse(view.post(request).data["result"])
         history.assert_not_called()
 
+    @patch("gcloud.taskflow3.apis.drf.viewsets.preview_task_tree.allow_or_raise_auth_failed")
+    def test_common_editor_preview_keeps_iam_and_checks_scope_only_for_project_use(self, authorize):
+        target = Project.objects.create(name="target", tenant_id="tenant-a", creator="alice", bk_biz_id=103)
+        self.local.extra_info = {"project_scope": [str(target.pk)]}
+        self.local.save()
+        for project, expected in [(None, True), (self.project, False), (target, True)]:
+            data = {"template_id": str(self.local.pk), "template_source": "common", "version": "", "scheme_id_list": []}
+            if project:
+                data["project_id"] = project.pk
+            request = _make_request(data)
+            view = PreviewTaskTreeWithSchemesView()
+            view.request, view.format_kwarg = request, None
+            self.assertEqual(view.post(request).data["result"], expected)
+            self.assertEqual(authorize.call_args.args[3].id, IAMMeta.COMMON_FLOW_VIEW_ACTION)
+            self.assertEqual(authorize.call_args.args[4][0].id, str(self.local.pk))
+        self.assertEqual(authorize.call_count, 3)
+
     def test_execution_binds_after_server_rebuild(self):
         request = _make_request({})
         serializer = CreateTaskFlowInstanceSerializer(context={"request": request})
@@ -918,6 +935,37 @@ class CommonSharingTest(TestCase):
             if settings.IAM_VERSION == "v3":
                 expected.append(IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION)
             self.assertEqual([c.kwargs["action"] for c in check.call_args_list], expected)
+
+    def test_missing_definition_skips_only_broken_common_flow_in_history_and_iam(self):
+        CommonTemplate.objects.filter(pk=self.local.pk).update(pipeline_template=None)
+        ids = [self.shared.pk, self.local.pk]
+        self.assertEqual(res_factory.resources_for_common_flow(self.local.pk, "tenant-a"), [])
+        for resources in (
+            res_factory.resources_list_for_common_flows(ids, "tenant-a"),
+            res_factory.resources_list_for_common_flows_project(ids, self.project.pk, "tenant-a"),
+        ):
+            self.assertEqual([r.id for r, in resources], [str(self.shared.pk)])
+
+        rows = [{"template_id": str(pk), "template_source": "common", "auth_actions": []} for pk in ids]
+        with patch("gcloud.iam_auth.utils.backend_class") as backend:
+            backend.return_value.common_flow_decisions.return_value = {
+                str(self.shared.pk): {IAMMeta.COMMON_FLOW_VIEW_ACTION: True}
+            }
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows, project_id=str(self.project.pk)
+            )
+            sent = backend.return_value.common_flow_decisions.call_args.args[3]
+            self.assertEqual([r.id for r, in sent], [str(self.shared.pk)])
+            backend.return_value.common_flow_decisions.reset_mock()
+            TaskFlowInstanceViewSet._inject_template_related_info(
+                _make_request({}), rows[1:], project_id=str(self.project.pk)
+            )
+            backend.return_value.common_flow_decisions.assert_not_called()
+        self.assertEqual(rows[0]["template_name"], "shared")
+        self.assertEqual(rows[0]["auth_actions"], [IAMMeta.COMMON_FLOW_VIEW_ACTION])
+        self.assertTrue(rows[1]["template_deleted"])
+        self.assertIsNone(rows[1]["template_name"])
+        self.assertEqual(rows[1]["auth_actions"], [])
 
     def test_deleted_common_history_preserves_metadata_without_granting_use(self):
         schedule = self.make_schedule(self.shared)

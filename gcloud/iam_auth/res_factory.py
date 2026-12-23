@@ -281,13 +281,17 @@ def resources_for_clocked_task_obj(task_obj, tenant_id=None):
 # common flow
 
 
-def resources_for_common_flow(common_flow_id, tenant_id):
-    template = (
+def _common_flow_queryset(tenant_id):
+    # 历史任务可能仍指向已失去流程定义的记录，不能为这些记录构造 IAM 资源。
+    return (
         CommonTemplate.objects.visible_to(tenant_id)
+        .filter(pipeline_template__isnull=False)
         .select_related("pipeline_template")
-        .filter(id=common_flow_id)
-        .first()
     )
+
+
+def resources_for_common_flow(common_flow_id, tenant_id):
+    template = _common_flow_queryset(tenant_id).filter(id=common_flow_id).first()
     return resources_for_common_flow_obj(template, tenant_id) if template else []
 
 
@@ -299,11 +303,7 @@ def resources_for_common_flow_obj(common_flow_obj, tenant_id=None, project_id=No
 
 
 def resources_list_for_common_flows(common_flow_id_list, tenant_id):
-    qs = (
-        CommonTemplate.objects.visible_to(tenant_id)
-        .filter(id__in=common_flow_id_list)
-        .select_related("pipeline_template")
-    )
+    qs = _common_flow_queryset(tenant_id).filter(id__in=common_flow_id_list)
     return [resources_for_common_flow_obj(template, tenant_id) for template in qs]
 
 
@@ -368,11 +368,7 @@ def resources_for_function_task_obj(task_obj, tenant_id=None):
 
 
 def resources_list_for_common_flows_project(common_flow_id_list, project_id, tenant_id):
-    qs = (
-        CommonTemplate.objects.visible_to(tenant_id)
-        .filter(id__in=common_flow_id_list)
-        .select_related("pipeline_template")
-    )
+    qs = _common_flow_queryset(tenant_id).filter(id__in=common_flow_id_list)
     return [resources_for_common_flow_obj(template, tenant_id, project_id) for template in qs]
 
 

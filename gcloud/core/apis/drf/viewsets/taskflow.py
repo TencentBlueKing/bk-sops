@@ -521,7 +521,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         )
         common_template_info = (
             CommonTemplate.objects.for_task_history(tenant_id)
-            .filter(id__in=common_template_ids)
+            .filter(id__in=common_template_ids, pipeline_template__isnull=False)
             .values("id", "pipeline_template__name", "is_deleted")
         )
         common_template_info_map = {
