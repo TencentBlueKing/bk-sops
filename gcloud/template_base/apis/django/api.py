@@ -147,7 +147,7 @@ def is_full_param_process(template_model_cls: object, project_related: bool):
                     template_filters["tenant_id"] = tenant_id
 
                 request.data["template_id_list"] = list(
-                    template_model_cls.objects.filter(**template_filters).values_list("id", flat=True)
+                    _scoped_templates(template_model_cls, template_filters).values_list("id", flat=True)
                 )
             return view_func(request, *args, **kwargs)
 
@@ -188,7 +188,7 @@ def _prepare_yaml_export_templates(view_func):
             else:
                 template_filters["tenant_id"] = tenant_id
             request.data["template_id_list"] = list(
-                TEMPLATE_TYPE_MODEL[template_type].objects.filter(**template_filters).values_list("id", flat=True)
+                _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], template_filters).values_list("id", flat=True)
             )
         return view_func(request, *args, **kwargs)
 
@@ -490,7 +490,7 @@ def export_yaml_templates(request: Request):
 
     if is_full:
         template_ids = list(
-            TEMPLATE_TYPE_MODEL[template_type].objects.filter(**tenant_filters).values_list("id", flat=True)
+            _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], tenant_filters).values_list("id", flat=True)
         )
     else:
         try:
@@ -505,8 +505,8 @@ def export_yaml_templates(request: Request):
                 }
             )
         allowed_ids = set(
-            TEMPLATE_TYPE_MODEL[template_type]
-            .objects.filter(id__in=requested_ids, **tenant_filters)
+            _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], tenant_filters)
+            .filter(id__in=requested_ids)
             .values_list("id", flat=True)
         )
         if not requested_ids or not requested_ids.issubset(allowed_ids):
@@ -521,7 +521,7 @@ def export_yaml_templates(request: Request):
         template_ids = list(requested_ids)
 
     converter_handler = YamlSchemaConverterHandler("v1")
-    export_kwargs = {"project_id": project_id}
+    export_kwargs = {"project_id": project_id, "for_yaml": True}
     if template_type == "common":
         export_kwargs["tenant_id"] = tenant_id
     try:

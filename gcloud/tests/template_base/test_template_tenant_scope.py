@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.serializers.json import DjangoJSONEncoder
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from iam.api.client import Client
@@ -38,17 +39,23 @@ from gcloud.apigw.views.get_periodic_task_list import get_periodic_task_list
 from gcloud.apigw.views.get_template_list import get_template_list
 from gcloud.apigw.views.modify_template_notify import modify_template_notify
 from gcloud.apigw.views.task_node_selector import TaskNodeSelectionValidationError
+from gcloud.apigw.views.utils import format_template_data, format_template_list_data
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.clocked_task.tasks import parse_exclude_task_nodes_id_from_params
 from gcloud.common_template.apis.django import api as common_api
 from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.template_market.viewsets import TemplatePreviewAPIView
-from gcloud.core.apis.drf.serilaziers.common_template import CreateCommonTemplateSerializer
+from gcloud.core.apis.drf.serilaziers.common_template import (
+    CommonTemplateListSerializer,
+    CommonTemplateSerializer,
+    CreateCommonTemplateSerializer,
+)
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import CreateTaskFlowInstanceSerializer
 from gcloud.core.apis.drf.viewsets.common_template import CommonTemplateViewSet as CommonFlowViewSet
 from gcloud.core.apis.drf.viewsets.periodic_task import PeriodicTaskFilter, PeriodicTaskPermission
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project
+from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
 from gcloud.iam_auth.exceptions import IAMPermissionDenied, MultiAuthFailedException
@@ -350,6 +357,31 @@ class CommonSharingTest(TestCase):
         with self.assertRaises(CommonTemplate.DoesNotExist):
             manager.usable_by(self.project, self.local.pk)
 
+    def test_legacy_import_checks_global_parent(self):
+        def check(child, proxy="", receivers=None):
+            data = {
+                "template": {
+                    str(item.pk): {"id": item.pk, "pipeline_template_str_id": item.name}
+                    for item in (self.shared, child)
+                },
+                "pipeline_template_data": {
+                    "template": {
+                        "shared": {
+                            "name": "shared",
+                            "tree": {"activities": {"a": {"type": "SubProcess", "template_id": child.name}}},
+                        },
+                        child.name: {"name": child.name, "tree": {"activities": {"a": {"executor_proxy": proxy}}}},
+                    }
+                },
+            }
+            data["template"][str(self.shared.pk)]["notify_receivers"] = json.dumps(receivers or {})
+            return CommonTemplate.objects.import_operation_check(data, tenant_id="system")["can_override"]
+
+        self.assertFalse(check(self.private))
+        self.assertTrue(check(self.legacy))
+        self.assertFalse(check(self.legacy, "alice"))
+        self.assertFalse(check(self.legacy, receivers={"extra_info": {"bkchat": {"fail": "group"}}}))
+
     def test_same_name_is_not_a_shared_owner(self):
         for template in (self.legacy, self.shared):
             resource = res_factory.resources_for_common_flow(template.pk, "tenant-a")[0]
@@ -567,6 +599,156 @@ class CommonSharingTest(TestCase):
                 filtered = PeriodicTaskFilter({"template_expired": expired}, queryset=tasks, request=_make_request({}))
                 self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), [expected])
 
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_override_only_restores_deleted_flows_in_original_project(self, _batch):
+        other = Project.objects.create(name="another", tenant_id=self.project.tenant_id, creator="alice", bk_biz_id=103)
+        flow = self.project_flow(self.project)
+        data = TaskTemplate.objects.export_templates([flow.pk], project_id=self.project.pk)
+        data = json.loads(json.dumps(data, cls=DjangoJSONEncoder))
+        TaskTemplate.objects.filter(pk=flow.pk).update(is_deleted=True)
+        for project in (other, self.other, self.project):
+            allowed = project == self.project
+            result = TaskTemplate.objects.import_templates(deepcopy(data), True, project_id=project.pk, operator="bob")
+            self.assertEqual(result["result"], allowed, result)
+            flow.refresh_from_db()
+            self.assertEqual(flow.project_id, self.project.pk)
+            self.assertEqual(flow.is_deleted, not allowed)
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_copy_preserves_project_and_common_flow_with_same_id(self, _batch):
+        flow = self.project_flow(self.project, tree=self.with_child(self.shared, "common"), pk=self.shared.pk)
+        dst = Project.objects.create(name="copy", tenant_id="tenant-a", creator="alice", bk_biz_id=103)
+        data = TaskTemplate.objects.export_templates([flow.pk], project_id=self.project.pk)
+        self.assertEqual(data["template"][flow.pk]["pipeline_template_id"], flow.pipeline_template_id)
+        self.assertEqual(len(data["template"]), 2)
+        # 跨项目复制直接传递导出结果，DAT 导入后字典键为字符串。
+        for package in (deepcopy(data), json.loads(json.dumps(data, cls=DjangoJSONEncoder))):
+            self.assertFalse(TaskTemplate.objects.import_operation_check(package, dst.pk)["can_override"])
+            result = TaskTemplate.objects.import_templates(package, False, project_id=dst.pk, operator="bob")
+            self.assertTrue(result["result"], result)
+            copied = TaskTemplate.objects.filter(project=dst, pk__in=result["data"]["flows"])
+            parent = copied.get(pipeline_template__name="project")
+            child = copied.get(pipeline_template__name="shared")
+            sub = next(iter(parent.pipeline_template.data["activities"].values()))
+            self.assertEqual(sub["template_id"], child.pipeline_template_id)
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_copy_remaps_selected_child_scheme_and_optional_nodes(self, _batch):
+        child = self.project_flow(self.project, tree=_build_two_node_tree())
+        selected = self.make_scheme(child)
+        selected.data = json.dumps(["act_1", "act_2"])
+        selected.save()
+        TemplateScheme.objects.create(template=child.pipeline_template, name="unused", unique_id="unused", data="[]")
+        parent = self.project_flow(self.project, tree=self.with_child(child, schemes=[str(selected.pk)]))
+        dst = Project.objects.create(name="copy", tenant_id=self.project.tenant_id, creator="alice", bk_biz_id=103)
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        # 跨项目复制与 DAT 文件导入分别使用原始字典与序列化后的字典。
+        for package in (deepcopy(data), json.loads(json.dumps(data, cls=DjangoJSONEncoder))):
+            result = TaskTemplate.objects.import_templates(package, False, project_id=dst.pk, operator="bob")
+            self.assertTrue(result["result"], result)
+            copies = TaskTemplate.objects.filter(project=dst, pk__in=result["data"]["flows"])
+            scheme = TemplateScheme.objects.get(template__in=[f.pipeline_template for f in copies])
+            copied_parent = copies.exclude(pipeline_template=scheme.template).get()
+            tree = copied_parent.pipeline_template.data
+            sub = next(iter(tree["activities"].values()))
+            self.assertEqual(sub["scheme_id_list"], [scheme.pk])
+            self.assertNotEqual(scheme.pk, selected.pk)
+            PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=dst)
+            self.assertCountEqual(json.loads(scheme.data), sub["pipeline"]["activities"])
+            self.assertEqual(len(sub["pipeline"]["activities"]), 2)
+
+        # 老包缺方案时不能用原 ID，也不能默认全选。
+        data["pipeline_template_data"]["template"][child.pipeline_template_id].pop("schemes")
+        result = TaskTemplate.objects.import_templates(data, False, project_id=dst.pk, operator="bob")
+        self.assertFalse(result["result"])
+        self.assertEqual(TaskTemplate.objects.filter(project=dst).count(), 4)
+
+        # 占位值不是方案主键，不能将它写入方案关联表。
+        tree = data["pipeline_template_data"]["template"][parent.pipeline_template_id]["tree"]
+        next(iter(tree["activities"].values()))["scheme_id_list"] = ["0"]
+        result = TaskTemplate.objects.import_templates(data, False, project_id=dst.pk, operator="bob")
+        self.assertTrue(result["result"], result)
+        for flow in TaskTemplate.objects.filter(pk__in=result["data"]["flows"]):
+            for node in flow.pipeline_template.data["activities"].values():
+                if node["type"] == "SubProcess":
+                    self.assertEqual(node["scheme_id_list"], [])
+
+    def scheme_pair(self):
+        child = self.project_flow(self.project, tree=_build_two_node_tree())
+        scheme = self.make_scheme(child)
+        scheme.data = json.dumps(["act_1"])
+        scheme.save()
+        tree = self.with_child(child, schemes=[str(scheme.pk)])
+        node = tree["activities"]["sub"]
+        node["always_use_latest"] = True
+        node["constants"] = deepcopy(child.pipeline_template.data["constants"])
+        node["constants"]["${visible_var}"]["value"] = "parent-input"
+        node["constants"]["${hidden_var}"]["value"] = "ignored-on-reuse"
+        return child, scheme, self.project_flow(self.project, tree=tree)
+
+    def assert_imported_selection(self, parent, *, reused=False):
+        parent.refresh_from_db()
+        tree = parent.pipeline_template.data
+        sub = next(iter(tree["activities"].values()))
+        PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+        self.assertEqual([node["name"] for node in sub["pipeline"]["activities"].values()], ["node_1"])
+        self.assertTrue(sub["always_use_latest"])
+        constants = sub["pipeline"]["constants"]
+        self.assertEqual(constants["${visible_var}"]["value"], "parent-input")
+        if reused:
+            self.assertEqual(constants["${hidden_var}"]["value"], "default_hidden")
+        return sub["scheme_id_list"]
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_override_restores_selection_without_repurposing_existing_schemes(self, _batch):
+        child, scheme, parent = self.scheme_pair()
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        data = json.loads(json.dumps(data, cls=DjangoJSONEncoder))
+        scheme.data = json.dumps(["act_1", "act_2"])
+        scheme.save()
+        for _ in range(2):
+            result = TaskTemplate.objects.import_templates(
+                deepcopy(data), True, project_id=self.project.pk, operator="bob"
+            )
+            self.assertTrue(result["result"], result)
+            self.assertNotEqual(self.assert_imported_selection(parent), [scheme.pk])
+            self.assertEqual(TemplateScheme.objects.filter(template=child.pipeline_template).count(), 2)
+        scheme.refresh_from_db()
+        self.assertEqual(json.loads(scheme.data), ["act_1", "act_2"])
+        # 目标库同号方案属于其他定义时也不可沿用该 ID。
+        TemplateScheme.objects.filter(pk=scheme.pk).update(template=self.local.pipeline_template)
+        result = TaskTemplate.objects.import_templates(data, True, project_id=self.project.pk, operator="bob")
+        self.assertTrue(result["result"], result)
+        self.assertNotEqual(self.assert_imported_selection(parent), [scheme.pk])
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_override_validates_legacy_and_stale_schemes_before_committing(self, _batch):
+        child, scheme, parent = self.scheme_pair()
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        data = json.loads(json.dumps(data, cls=DjangoJSONEncoder))
+        definition = data["pipeline_template_data"]["template"][child.pipeline_template_id]
+        definition["schemes"][0]["data"] = json.dumps(["deleted-node"])
+        definition["name"] = "should-not-be-saved"
+
+        def override():
+            return TaskTemplate.objects.import_templates(
+                deepcopy(data), True, project_id=self.project.pk, operator="bob"
+            )
+
+        self.assertFalse(override()["result"])
+        definition["schemes"][0]["data"] = scheme.data
+        refs = data["pipeline_template_data"].pop("refs")
+        data["pipeline_template_data"]["refs"] = {}
+        self.assertIn("引用关系", override()["message"])
+        data["pipeline_template_data"]["refs"] = refs
+        child.refresh_from_db()
+        self.assertEqual(child.name, "project")
+        definition.pop("schemes")
+        self.assertTrue(override()["result"])
+        self.assertEqual(self.assert_imported_selection(parent), [scheme.pk])
+        TemplateScheme.objects.filter(pk=scheme.pk).update(template=self.local.pipeline_template)
+        self.assertFalse(override()["result"])
+
     @patch("gcloud.apigw.views.get_common_template_list.get_common_flow_allowed_actions_for_user", return_value={})
     def test_broken_global_definition_skipped_in_resource_and_gateway_lists(self, _actions):
         CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
@@ -710,6 +892,12 @@ class CommonSharingTest(TestCase):
         self.assertEqual(default.default_scheme_ids, str(own.pk))
         self.assertEqual(save([], default).default_scheme_ids, "")
 
+    def test_project_export_rejects_foreign_children(self):
+        for child, source in [(self.project_flow(self.other), "project"), (self.private, "common")]:
+            flow = self.project_flow(self.project, tree=self.with_child(child, source))
+            with self.assertRaises(FlowExportError):
+                TaskTemplate.objects.export_templates([flow.pk], project_id=self.project.pk, for_yaml=True)
+
     def test_unfold_checks_actual_project_and_binds_global_child(self):
         def parent(child):
             tree = _dummy_pipeline_tree()
@@ -766,6 +954,26 @@ class CommonSharingTest(TestCase):
         with self.assertRaises(MultiAuthFailedException):
             BatchTemplateFormWithSchemesPermissions().is_allowed_batch_view_flow(_make_request({}), "common", ids)
 
+    def test_shared_export_and_full_id_selection(self):
+        @template_base_api.is_full_param_process(CommonTemplate, project_related=False)
+        def collect(request):
+            return set(request.data["template_id_list"])
+
+        ids = collect(_make_request({"is_full": True, "template_id_list": []}))
+        self.assertEqual(ids, {self.shared.pk, self.local.pk, self.legacy.pk})
+        data = CommonTemplate.objects.export_templates([self.shared.pk], tenant_id="tenant-a")
+        self.assertEqual(set(data["template"]), {self.shared.pk})
+
+    @patch("gcloud.template_base.models.BaseTemplateManager.export_templates")
+    def test_export_rejects_hidden_legacy_child(self, export):
+        export.return_value = {
+            "pipeline_template_data": {
+                "template": {self.shared.pipeline_template_id: {}, self.private.pipeline_template_id: {}}
+            }
+        }
+        with self.assertRaises(FlowExportError):
+            CommonTemplate.objects.export_templates([self.shared.pk], tenant_id="tenant-a")
+
     def test_shared_proxy_forbidden_on_save_and_execution_including_subprocess(self):
         tree = _build_two_node_tree(act1_proxy="alice")
         serializer = CreateCommonTemplateSerializer(context={"request": _make_request({}, tenant_id="system")})
@@ -820,6 +1028,19 @@ class CommonSharingTest(TestCase):
         self.assertEqual(tree["constants"][key]["value"], 101)
         self.assertEqual(tree["constants"][hidden]["value"], key)
 
+    def test_project_import_keeps_original_business_reset_rules(self):
+        tree = _dummy_pipeline_tree()
+        tree["constants"] = {"ref": {"source_tag": "job.bk_biz_id", "value": "${current}"}}
+        data = {"pipeline_template_data": {"template": {"x": {"tree": tree}}}}
+        TaskTemplate.objects._reset_biz_selector_value(data, 101)
+        self.assertEqual(tree["constants"]["ref"]["value"], "${current}")
+        fields = {"biz_cc_id": {"hook": False, "value": 11}, "bk_biz_id": {"hook": False, "value": 22}}
+        tree["activities"]["job"] = {"type": "ServiceActivity", "component": {"data": fields}}
+        TaskTemplate.objects._reset_biz_selector_value(data, 101)
+        self.assertEqual(fields["biz_cc_id"]["value"], 101)
+        self.assertEqual(fields["bk_biz_id"]["value"], 22)
+        self.assertEqual(tree["constants"]["ref"]["value"], 101)
+
     def test_legacy_fixed_group_not_inherited_by_another_tenant(self):
         receivers = {"receiver_group": ["Maintainers"], "extra_info": {"bkchat": {"success": "group"}}}
         for template in (self.legacy, self.local):
@@ -835,6 +1056,46 @@ class CommonSharingTest(TestCase):
             else:
                 self.assertEqual(actual, receivers)
                 self.assertEqual(task.get_ai_notify_group(), template.ai_notify_group)
+
+    def test_shared_notifications_are_local_on_read_export_and_legacy_import(self):
+        self.shared.notify_receivers = json.dumps(
+            {
+                "receiver_group": ["Maintainers", 42, "42"],
+                "more_receiver": "old-user",
+                "extra_info": {"bkchat": {"success": "old-group"}},
+            }
+        )
+        self.shared.ai_notify_group = {"success": {"web_hook": "https://example.invalid/old-hook"}}
+        self.shared.save()
+        tenant = self.project.tenant_id
+        context = {"request": _make_request({}, tenant_id=tenant)}
+        exported = CommonTemplate.objects.export_templates([self.shared.pk], tenant_id=tenant)
+        row = exported["template"][self.shared.pk]
+        for result in (
+            CommonTemplateListSerializer(self.shared, context=context).data,
+            CommonTemplateSerializer(self.shared, context=context).data,
+            format_template_list_data([self.shared], tenant_id=tenant, include_notify=True),
+            format_template_data(self.shared, project=self.project, include_notify=True),
+            row,
+        ):
+            self.assertNotIn("old-group", str(result))
+            self.assertNotIn("old-user", str(result))
+            self.assertNotIn("old-hook", str(result))
+            self.assertIn("Maintainers", str(result))
+        self.assertEqual(json.loads(row["notify_receivers"])["receiver_group"], ["Maintainers"])
+        # 旧 DAT 仍含完整配置，不能被新租户导入后再次启用。
+        row.update(notify_receivers=self.shared.notify_receivers, ai_notify_group=self.shared.ai_notify_group)
+        data = json.loads(json.dumps(exported, cls=DjangoJSONEncoder))
+        result = CommonTemplate.objects.import_templates(data, False, operator="bob", tenant_id=tenant)
+        self.assertTrue(result["result"], result)
+        clone = CommonTemplate.objects.get(tenant_id=tenant, pipeline_template__name="shared")
+        task = TaskFlowInstance(project=self.project, template_source="common", template_id=str(clone.pk))
+        self.assertNotIn("bkchat", task.get_notify_receivers()["extra_info"])
+        self.assertFalse(task.get_ai_notify_group())
+        self.shared.refresh_from_db()
+        owner = CommonTemplateSerializer(self.shared, context={"request": _make_request({}, tenant_id="system")}).data
+        self.assertIn("old-group", owner["notify_receivers"])
+        self.assertIn("old-hook", str(owner["ai_notify_group"]))
 
     def make_schedule(self, template, constants=None):
         tree = _dummy_pipeline_tree()

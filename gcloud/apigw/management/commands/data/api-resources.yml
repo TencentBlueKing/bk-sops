@@ -3058,7 +3058,7 @@ paths:
   /system/import_common_template/:
     post:
       operationId: system_import_common_template
-      description: 导入当前租户的公共流程
+      description: 导入当前租户的公共流程。新建流程默认归当前租户私有。覆盖导入保留原租户范围，只有 system 租户可以覆盖全租户流程。
       tags:
         - 限制接口
       parameters:

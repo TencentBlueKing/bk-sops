@@ -25,7 +25,7 @@ from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_CHOICES, TENANT_MODE_
 from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.exceptions import FlowExportError
 from gcloud.template_base.models import BaseTemplate, BaseTemplateManager
-from gcloud.template_base.utils import fill_default_version_to_service_activities
+from gcloud.template_base.utils import fill_default_version_to_service_activities, filter_shared_notifications
 
 logger = logging.getLogger("root")
 
@@ -162,42 +162,60 @@ class CommonTemplateManager(BaseTemplateManager):
             raise ValueError(error_messages)
 
     def import_operation_check(self, template_data, tenant_id=None):
-        extra_filters = {"tenant_id": tenant_id} if tenant_id is not None else None
-        data = super(CommonTemplateManager, self).import_operation_check(template_data, extra_filters=extra_filters)
-
-        # business template cannot override common template
-        has_business_template = any(
-            [tmpl.get("business_id") or tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())]
+        templates = template_data["template"]
+        tenant_id = tenant_id if tenant_id is not None else get_current_tenant_id()
+        existing = self.filter(pk__in=list(templates))
+        # 覆盖导入也可以恢复软删除的记录，因此必须计入已删除流程。
+        writable = existing.filter(self._scope(tenant_id, tenant_id == SYSTEM_TENANT_ID))
+        data = super().import_operation_check(template_data, extra_filters={"id__in": writable.values("pk")})
+        has_business_template = any(t.get("business_id") or t.get("project_id") for t in templates.values())
+        has_other_tenant_template = existing.exclude(pk__in=writable.values("pk")).exists()
+        # 旧格式的子流程 ID 指向导出文件里的 pipeline 模板。新建项默认私有，
+        # 只有被覆盖的全租户子流程才能继续被全租户父流程引用。
+        global_ids = set(writable.filter(tenant_mode=TENANT_MODE_GLOBAL).values_list("pk", flat=True))
+        shared = {t["pipeline_template_str_id"] for pk, t in templates.items() if int(pk) in global_ids}
+        pipelines = template_data["pipeline_template_data"]["template"]
+        invalid_child = any(
+            act.get("type") == "SubProcess" and act.get("template_id") not in shared
+            for key in shared
+            for act in pipelines[key]["tree"]["activities"].values()
         )
-        has_other_tenant_template = False
-        if tenant_id is not None:
-            has_other_tenant_template = (
-                self.filter(pk__in=list(template_data["template"].keys())).exclude(tenant_id=tenant_id).exists()
+        has_proxy = any(_has_executor_proxy(pipelines[key]["tree"]) for key in shared)
+        try:
+            has_fixed_group = any(
+                self.has_fixed_chat_group(t.get("notify_receivers") or {})
+                for pk, t in templates.items()
+                if int(pk) in global_ids
             )
-        if has_business_template or has_other_tenant_template:
+        except ValueError:
+            has_fixed_group = True
+        if has_business_template or has_other_tenant_template or invalid_child or has_proxy or has_fixed_group:
             data["can_override"] = False
             data["override_template"] = []
         return data
 
     def export_templates(self, template_id_list, **kwargs):
-        tenant_id = kwargs.get("tenant_id")
-        query_filters = {"is_deleted": False}
-        if tenant_id is not None:
-            query_filters["tenant_id"] = tenant_id
-        if kwargs.get("is_full"):
-            template_id_list = list(self.filter(**query_filters).values_list("id", flat=True))
-        elif tenant_id is not None:
-            template_id_list = list(self.filter(id__in=template_id_list, **query_filters).values_list("id", flat=True))
+        tenant_id = kwargs.setdefault("tenant_id", get_current_tenant_id())
+        # 导出必须明确报告缺失的定义，避免生成不完整的全量备份。
+        visible = self.filter(self._scope(tenant_id, include_global=True), is_deleted=False)
+        qs = visible
+        if not kwargs.get("is_full"):
+            qs = qs.filter(id__in=template_id_list)
+        template_id_list = list(qs.values_list("id", flat=True))
 
         restricted_templates = [
-            str(t["id"])
-            for t in self.filter(id__in=template_id_list, **query_filters).values("id", "extra_info")
-            if t.get("extra_info", {}).get("project_scope") != ["*"]
+            str(t["id"]) for t in qs.values("id", "extra_info") if t.get("extra_info", {}).get("project_scope") != ["*"]
         ]
 
         if restricted_templates:
             raise FlowExportError(f"禁止导出设置了可见范围的公共流程: {', '.join(restricted_templates)}")
-        return super().export_templates(template_id_list, **kwargs)
+        data = super().export_templates(template_id_list, **kwargs)
+        # 旧版本可能保存了越界引用，导出文件不能包含当前租户不可见的子流程。
+        exported = set(data["pipeline_template_data"]["template"])
+        allowed = visible.filter(pipeline_template_id__in=exported).values_list("pipeline_template_id", flat=True)
+        if exported.difference(allowed):
+            raise FlowExportError(_("公共流程包含不可见的子流程"))
+        return data
 
     def import_templates(self, template_data, override, operator=None, tenant_id=None):
         check_info = self.import_operation_check(template_data, tenant_id=tenant_id)
@@ -207,13 +225,15 @@ class CommonTemplateManager(BaseTemplateManager):
 
         # operation validation check
         if override and (not check_info["can_override"]):
-            message = _("流程导入失败, 不能使用项目流程覆盖公共流程或跨租户覆盖模板, 请检查后重试 | import_templates")
+            message = _("流程导入失败, 不允许项目流程覆盖公共流程、跨租户覆盖或全租户流程引用私有子流程、配置执行代理人或固定通知群, 请检查后重试 | import_templates")
             logger.error(message)
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 
         resolved_tenant_id = tenant_id if tenant_id is not None else get_current_tenant_id()
 
         def defaults_getter(template_dict):
+            # 兼容升级前已经导出的 DAT 文件。
+            template_dict = filter_shared_notifications(template_dict, resolved_tenant_id)
             return {
                 "category": template_dict["category"],
                 "notify_type": template_dict["notify_type"],

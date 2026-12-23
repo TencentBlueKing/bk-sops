@@ -1142,7 +1142,10 @@ class IAMSwitchTest(TestCase):
                         "alice",
                     )
                 obj.refresh_from_db()
-                self.assertEqual(obj.creator, "alice" if case == "restored_same" else "bob")
+                self.assertEqual(obj.creator, "bob" if case == "active" else "alice")
+                if case == "restored_changed":
+                    original.refresh_from_db()
+                    self.assertEqual(original.creator, "bob")
         single.assert_not_called()
         batch.assert_not_called()
 
