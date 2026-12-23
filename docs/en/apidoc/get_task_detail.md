@@ -16,6 +16,7 @@ Only tasks that belong to the current project and have not been deleted or expir
 | include_webhook_history | bool | NO | whether to include webhook callback information, default false |
 | include_children_status | bool | NO | whether to include task node status, default false |
 | scope | string | NO | bk_biz_id scope. default value is 'cmdb_biz' and bk_sops will find a project which relate cmdb business id equal to bk_biz_id. otherwise, bk_sops will find a project which id equal to bk_biz_id when scope value is 'project'|
+| include_pipeline_tree | bool | NO | Include a trimmed tree in compact responses. Defaults to false. Ignored for regular responses. |
 
 ### Request Parameters Example
 
@@ -282,14 +283,6 @@ Only tasks that belong to the current project and have not been deleted or expir
 |  message  |    string  |      error message returned when result is false                     |
 |  trace_id     |    string  | open telemetry trace_id       |
 
-### MCP Request Notice
-
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
-
-- `data.pipeline_tree` - Pipeline tree information
-- `data.task_webhook_history` - Webhook callback history
-
-
 #### data
 
 | Field      | Type      | Description                                           |
@@ -348,3 +341,11 @@ KEY, the format is like ${key}
 |  flows      |    dict    |      sequenceFlow（the line between nodes）info    |
 |  constants      |    dict    |  global variables, details are described below    |
 |  outputs      |    list    |    outputs info, indicate outputs field of global  |
+
+### Compact responses
+
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
+
+The response omits `data.pipeline_tree` by default. Set `include_pipeline_tree=true` to get a trimmed tree without canvas layout details.
+
+The response omits `data.task_webhook_history` by default. Set `include_webhook_history=true` to include it.

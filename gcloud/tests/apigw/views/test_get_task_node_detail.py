@@ -96,3 +96,26 @@ class GetTaskNodeDetailAPITest(APITest):
         data = json.loads(response.content)
         self.assertFalse(data["result"])
         self.assertTrue("message" in data)
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_history_limit(self, get_project):
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for mcp, header, limit, expected in [
+            (False, "false", "0", [1, 2, 3, 4]),
+            (False, "true", None, [2, 3, 4]),
+            (False, "true", "1", [4]),
+            (False, "true", "0", []),
+            (True, "false", "0", []),
+            (True, "true", "invalid", [2, 3, 4]),
+        ]:
+            with self.subTest(mcp=mcp, header=header, limit=limit):
+                params = {"node_id": TEST_NODE_ID, "component_code": TEST_COMPONENT_CODE}
+                if limit is not None:
+                    params["max_histories"] = limit
+                result = {"result": True, "data": {"histories": [1, 2, 3, 4], "state": "FINISHED"}}
+                task = MockTaskFlowInstance(get_node_detail_return=result)
+                with mock.patch(TASKINSTANCE_GET, return_value=task), mock.patch(
+                    "gcloud.apigw.decorators.is_mcp_request", return_value=mcp
+                ):
+                    response = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT=header)
+                self.assertEqual(response.json()["data"], {"histories": expected, "state": "FINISHED"})
