@@ -26,7 +26,7 @@ from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT
+from gcloud.constants import COMMON, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT
 from gcloud.contrib.audit.mappings import get_periodic_task_create_action
 from gcloud.contrib.audit.utils import (
     bk_audit_add_event,
@@ -162,44 +162,7 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
         }
 
     def filter_template_expired(self, queryset, name, value):
-        """
-        自定义过滤逻辑：筛选 template_expired 属性
-        按 template_source 分组批量查询模板版本，避免 N+1 查询
-        """
-        tasks = list(queryset.only("id", "template_id", "template_version", "template_source"))
-
-        project_tasks = [t for t in tasks if t.template_source in NON_COMMON_TEMPLATE_TYPES]
-        common_tasks = [t for t in tasks if t.template_source == COMMON]
-
-        # 项目流程与公共流程的数字 ID 可以相同，按来源分别匹配版本。
-        version_map = {}
-        if project_tasks:
-            template_ids = list({int(t.template_id) for t in project_tasks})
-            templates = TaskTemplate.objects.filter(
-                id__in=template_ids, project__tenant_id=self.request.user.tenant_id, pipeline_template__isnull=False
-            )
-            for tmpl in templates.select_related("pipeline_template"):
-                version_map[(PROJECT, tmpl.id)] = tmpl.version
-        if common_tasks:
-            template_ids = list({int(t.template_id) for t in common_tasks})
-            tenant_id = self.request.user.tenant_id
-
-            templates = CommonTemplate.objects.visible_to(tenant_id).filter(
-                id__in=template_ids, pipeline_template__isnull=False
-            )
-            for tmpl in templates.select_related("pipeline_template"):
-                version_map[(COMMON, tmpl.id)] = tmpl.version
-
-        matching_ids = []
-        for task in tasks:
-            source = PROJECT if task.template_source in NON_COMMON_TEMPLATE_TYPES else task.template_source
-            current_version = version_map.get((source, int(task.template_id)))
-            if current_version is None or task.template_version is None:
-                continue
-            is_expired = task.template_version != current_version
-            if is_expired == value:
-                matching_ids.append(task.id)
-
+        matching_ids = PeriodicTask.objects.matching_version_ids(queryset, self.request.user.tenant_id, expired=value)
         return queryset.filter(id__in=matching_ids)
 
 

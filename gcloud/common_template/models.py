@@ -59,7 +59,8 @@ class CommonTemplateManager(BaseTemplateManager):
     def visible_to(self, tenant_id, *, queryset=None, include_global=True):
         """共享只扩展可读范围，不能替代 IAM 鉴权。"""
         qs = self.all() if queryset is None else queryset
-        return qs.filter(self._scope(tenant_id, include_global), is_deleted=False)
+        # 业务记录仍在但底层定义已丢失时，不能用于资源枚举、授权或执行。
+        return qs.filter(self._scope(tenant_id, include_global), is_deleted=False, pipeline_template__isnull=False)
 
     def for_task_history(self, tenant_id):
         """历史任务仍可读取已软删除流程的名称和通知配置，租户范围不变。"""
@@ -195,7 +196,8 @@ class CommonTemplateManager(BaseTemplateManager):
 
     def export_templates(self, template_id_list, **kwargs):
         tenant_id = kwargs.setdefault("tenant_id", get_current_tenant_id())
-        visible = self.visible_to(tenant_id)
+        # 导出必须明确报告缺失的定义，避免生成不完整的全量备份。
+        visible = self.filter(self._scope(tenant_id, include_global=True), is_deleted=False)
         qs = visible
         if not kwargs.get("is_full"):
             qs = qs.filter(id__in=template_id_list)

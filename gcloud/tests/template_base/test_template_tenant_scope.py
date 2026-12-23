@@ -66,6 +66,7 @@ from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.v3 import policy_queryset
 from gcloud.iam_auth.view_interceptors.apigw.create_periodic_task import CreatePeriodicTaskInterceptor
 from gcloud.iam_auth.view_interceptors.apigw.create_task import CreateTaskInterceptor
+from gcloud.periodictask.api import get_period_tasks_with_expired_template
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.shortcuts.message import send_periodic_task_message
 from gcloud.taskflow3.apis.drf.viewsets.preview_task_tree import PreviewTaskTreeWithSchemesView
@@ -730,6 +731,217 @@ class CommonSharingTest(TestCase):
             for node in flow.pipeline_template.data["activities"].values():
                 if node["type"] == "SubProcess":
                     self.assertEqual(node["scheme_id_list"], [])
+
+    def scheme_pair(self):
+        child = self.project_flow(self.project, tree=_build_two_node_tree())
+        scheme = self.make_scheme(child)
+        scheme.data = json.dumps(["act_1"])
+        scheme.save()
+        tree = self.with_child(child, schemes=[str(scheme.pk)])
+        node = tree["activities"]["sub"]
+        node["always_use_latest"] = True
+        node["constants"] = deepcopy(child.pipeline_template.data["constants"])
+        node["constants"]["${visible_var}"]["value"] = "parent-input"
+        node["constants"]["${hidden_var}"]["value"] = "ignored-on-reuse"
+        return child, scheme, self.project_flow(self.project, tree=tree)
+
+    def assert_imported_selection(self, parent, *, reused=False):
+        parent.refresh_from_db()
+        tree = parent.pipeline_template.data
+        sub = next(iter(tree["activities"].values()))
+        PipelineTemplateWebWrapper.unfold_subprocess(tree, TaskTemplate, project=self.project)
+        self.assertEqual([node["name"] for node in sub["pipeline"]["activities"].values()], ["node_1"])
+        self.assertTrue(sub["always_use_latest"])
+        constants = sub["pipeline"]["constants"]
+        self.assertEqual(constants["${visible_var}"]["value"], "parent-input")
+        if reused:
+            self.assertEqual(constants["${hidden_var}"]["value"], "default_hidden")
+        return sub["scheme_id_list"]
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_override_restores_selection_without_repurposing_existing_schemes(self, _batch):
+        child, scheme, parent = self.scheme_pair()
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        data = json.loads(json.dumps(data, cls=DjangoJSONEncoder))
+        scheme.data = json.dumps(["act_1", "act_2"])
+        scheme.save()
+        for _ in range(2):
+            result = TaskTemplate.objects.import_templates(
+                deepcopy(data), True, project_id=self.project.pk, operator="bob"
+            )
+            self.assertTrue(result["result"], result)
+            self.assertNotEqual(self.assert_imported_selection(parent), [scheme.pk])
+            self.assertEqual(TemplateScheme.objects.filter(template=child.pipeline_template).count(), 2)
+        scheme.refresh_from_db()
+        self.assertEqual(json.loads(scheme.data), ["act_1", "act_2"])
+        # 目标库同号方案属于其他定义时也不可沿用该 ID。
+        TemplateScheme.objects.filter(pk=scheme.pk).update(template=self.local.pipeline_template)
+        result = TaskTemplate.objects.import_templates(data, True, project_id=self.project.pk, operator="bob")
+        self.assertTrue(result["result"], result)
+        self.assertNotEqual(self.assert_imported_selection(parent), [scheme.pk])
+
+    @patch("gcloud.template_base.models.batch_create.send")
+    def test_dat_override_validates_legacy_and_stale_schemes_before_committing(self, _batch):
+        child, scheme, parent = self.scheme_pair()
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk)
+        data = json.loads(json.dumps(data, cls=DjangoJSONEncoder))
+        definition = data["pipeline_template_data"]["template"][child.pipeline_template_id]
+        definition["schemes"][0]["data"] = json.dumps(["deleted-node"])
+        definition["name"] = "should-not-be-saved"
+
+        def override():
+            return TaskTemplate.objects.import_templates(
+                deepcopy(data), True, project_id=self.project.pk, operator="bob"
+            )
+
+        self.assertFalse(override()["result"])
+        definition["schemes"][0]["data"] = scheme.data
+        refs = data["pipeline_template_data"].pop("refs")
+        data["pipeline_template_data"]["refs"] = {}
+        self.assertIn("引用关系", override()["message"])
+        data["pipeline_template_data"]["refs"] = refs
+        child.refresh_from_db()
+        self.assertEqual(child.name, "project")
+        definition.pop("schemes")
+        self.assertTrue(override()["result"])
+        self.assertEqual(self.assert_imported_selection(parent), [scheme.pk])
+        TemplateScheme.objects.filter(pk=scheme.pk).update(template=self.local.pipeline_template)
+        self.assertFalse(override()["result"])
+
+    def test_yaml_repeated_public_child_keeps_each_input_and_variable_reference(self):
+        child = CommonTemplate.objects.create(
+            tenant_id="tenant-a",
+            pipeline_template=PipelineTemplate.objects.create_model(
+                _build_two_node_tree(), name="local", creator="alice"
+            ),
+        )
+        tree = _build_two_node_tree()
+        inputs = ["first", "${visible_var}"]
+        for node, value in zip(tree["activities"].values(), inputs):
+            del node["component"]
+            constants = deepcopy(child.pipeline_tree["constants"])
+            constants["${visible_var}"]["value"] = value
+            constants["${hidden_var}"]["value"] = "untrusted"
+            node.update(type="SubProcess", template_id="child", constants=constants)
+        items = [
+            dict(
+                id=key,
+                name=key,
+                description="",
+                pipeline_tree=pipeline,
+                template_kwargs={"project_id": self.project.pk},
+                override_template_id=None,
+                refer_template_config=reference,
+            )
+            for key, pipeline, reference in [
+                ("child", _build_two_node_tree(), {"template_type": "common", "template_id": child.pk}),
+                ("parent", tree, None),
+            ]
+        ]
+        result = TemplateImporter(TaskTemplate).import_template(
+            "bob", items, self.project.pk, tenant_id=self.project.tenant_id
+        )
+        self.assertTrue(all(row["result"] for row in result["data"]), result)
+        saved = result["data"][-1]["data"].pipeline_template.data
+        PipelineTemplateWebWrapper.unfold_subprocess(saved, TaskTemplate, project=self.project)
+        constants = [act["pipeline"]["constants"] for act in saved["activities"].values()]
+        self.assertEqual([fields["${visible_var}"]["value"] for fields in constants], inputs)
+        self.assertEqual([fields["${hidden_var}"]["value"] for fields in constants], ["default_hidden"] * 2)
+
+    def test_yaml_roundtrip_schemes_and_reused_inputs(self):
+        child, scheme, parent = self.scheme_pair()
+        data = TaskTemplate.objects.export_templates([parent.pk], project_id=self.project.pk, for_yaml=True)
+        handler = YamlSchemaConverterHandler("v1")
+        docs = handler.convert(data)["data"]
+        text = yaml.safe_dump_all(docs, allow_unicode=True, sort_keys=False)
+        shared = CommonTemplate.objects.create(
+            tenant_id="system",
+            tenant_mode="global",
+            pipeline_template=PipelineTemplate.objects.create_model(
+                _build_two_node_tree(), name="global", creator="alice"
+            ),
+        )
+        existing = self.make_scheme(shared)
+        existing.data = scheme.data
+        existing.save()
+
+        def load(reuse, override):
+            converted = handler.reconvert(list(yaml.safe_load_all(text)))["data"]
+            items = []
+            for key in converted["template_order"]:
+                template = converted["templates"][key]
+                is_parent = key == converted["template_order"][-1]
+                items.append(
+                    dict(
+                        id=key,
+                        name=key,
+                        description="",
+                        pipeline_tree=template["tree"],
+                        template_kwargs={"project_id": self.project.pk},
+                        override_template_id=parent.pk if override and is_parent else None,
+                        refer_template_config=(
+                            {"template_type": "common", "template_id": shared.pk} if reuse and not is_parent else None
+                        ),
+                    )
+                )
+            return TemplateImporter(TaskTemplate).import_template(
+                "bob", items, self.project.pk, self.project.bk_biz_id, tenant_id=self.project.tenant_id
+            )
+
+        for reuse, override in [(False, False), (True, False), (True, True)]:
+            result = load(reuse, override)
+            self.assertTrue(all(row["result"] for row in result["data"]), result)
+            ids = self.assert_imported_selection(result["data"][-1]["data"], reused=reuse)
+            if reuse:
+                self.assertEqual(ids, [existing.pk])
+            else:
+                self.assertNotEqual(ids, [scheme.pk])
+        # 仅缺少必选节点时实际执行范围仍然一致，可以复用。
+        existing.data = "[]"
+        existing.save()
+        result = load(True, True)
+        self.assertEqual(self.assert_imported_selection(result["data"][-1]["data"], reused=True), [existing.pk])
+        existing.data = json.dumps(["act_1", "act_2"])
+        existing.save()
+        failed = load(True, True)
+        self.assertFalse(failed["data"][-1]["result"])
+        self.assertEqual(TemplateScheme.objects.filter(template=shared.pipeline_template).count(), 1)
+
+    @patch("gcloud.apigw.views.get_common_template_list.get_common_flow_allowed_actions_for_user", return_value={})
+    def test_broken_global_definition_skipped_in_resource_and_gateway_lists(self, _actions):
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        for tenant, expected in [("tenant-a", {self.local.pk, self.legacy.pk}), ("tenant-b", {self.legacy.pk})]:
+            request = _make_request({}, tenant_id=tenant)
+            request.GET = {}
+            request.tz = timezone.get_current_timezone()
+            response = unwrap(get_common_template_list)(request)
+            self.assertEqual({row["id"] for row in response["data"]}, expected)
+            provider = PROVIDERS["common_flow"]
+            listing = provider.list_instance(tenant, page_size=97)
+            self.assertEqual({int(row["id"]) for row in listing["results"]}, expected)
+            options = SimpleNamespace(parent=None, search={}, resource_type_chain=[])
+            rows = Provider(provider).list_instance(options, None, bk_tenant_id=tenant).results
+            self.assertEqual({int(row["id"]) for row in rows}, expected)
+
+    def test_periodic_update_count_matches_filter_with_same_id_and_missing_definition(self):
+        flow = self.project_flow(self.project, tree=_build_two_node_tree(), pk=self.shared.pk)
+        project_task = self.make_schedule(self.shared)
+        self.make_schedule(self.shared)
+        tasks = PeriodicTask.objects.filter(project=self.project)
+
+        def check(expected):
+            request = _make_request({})
+            response = unwrap(get_period_tasks_with_expired_template)(request, self.project.pk)
+            self.assertEqual(json.loads(response.content)["data"], expected)
+            filtered = PeriodicTaskFilter({"template_expired": "true"}, queryset=tasks, request=request)
+            self.assertEqual(list(filtered.qs.values_list("pk", flat=True)), expected)
+
+        tasks.filter(pk=project_task.pk).update(template_source="project", template_version=flow.version)
+        check([])
+        tasks.filter(pk=project_task.pk).update(template_version=self.shared.version)
+        check([project_task.pk])
+        CommonTemplate.objects.filter(pk=self.shared.pk).update(pipeline_template=None)
+        check([project_task.pk])
 
     def test_yaml_override_reuses_common_child_even_with_same_template_id(self):
         self.project_flow(self.project, pk=self.local.pk)

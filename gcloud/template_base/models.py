@@ -33,6 +33,7 @@ from gcloud.utils import managermixins
 from pipeline_web.core.abstract import NodeAttr
 from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
+from pipeline_web.scheme_import import SchemeImportError
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 
@@ -233,9 +234,13 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             tid_to_reuse[template_id] = template_to_be_replaced["template_id"]
 
         # import pipeline template first
-        id_map = PipelineTemplateWebWrapper.import_templates(
-            template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
-        )
+        try:
+            with transaction.atomic():
+                id_map = PipelineTemplateWebWrapper.import_templates(
+                    template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
+                )
+        except SchemeImportError as exc:
+            return {"result": False, "message": str(exc), "data": 0, "code": err_code.INVALID_OPERATION.code}
         old_id_to_new_id = id_map[PipelineTemplateWebWrapper.ID_MAP_KEY]
 
         new_objects = []
@@ -246,12 +251,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         deleted_ids = set()
         if override:
             deleted = self.model.objects.filter(id__in=list(template.keys()), is_deleted=True)
-            if backend_class().local_creator:
-                # V4 keeps the original creator update scoped to the previously linked pipeline IDs.
-                new_objects_template_ids.update(deleted.values_list("pipeline_template_id", flat=True))
-            else:
-                # V3 grants the importer access to the final restored templates after commit.
-                deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
+            deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
 
         new_pipeline_template_id__old_tid_map = {}
         for tid, template_dict in list(template.items()):
@@ -274,7 +274,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         # update creator when templates are created
         PipelineTemplate.objects.filter(template_id__in=new_objects_template_ids).update(creator=operator)
 
-        if restored:
+        if restored and not backend_class().local_creator:
             # update_or_create emits created=False, so the ordinary creation signal skips these rows.
             batch_create.send(self.model, instance=restored, creator=operator)
 

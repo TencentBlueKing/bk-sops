@@ -20,6 +20,7 @@ import ujson as json
 from django.apps import apps
 from django.conf import settings
 from django.db.models import Q
+from django.utils.translation import gettext_lazy
 from pipeline.exceptions import PipelineException, SubprocessExpiredError
 from pipeline.models import PipelineTemplate, Snapshot, TemplateScheme
 from pipeline.parser.utils import replace_all_id
@@ -34,6 +35,7 @@ from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.drawing_new.drawing import draw_pipeline
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
+from pipeline_web.scheme_import import SchemeImportError, resolve_scheme, scheme_nodes
 
 WEB_TREE_FIELDS = {"location", "line"}
 
@@ -327,16 +329,23 @@ class PipelineTemplateWebWrapper(object):
 
         return topology_sort(forward_refs)
 
-    @classmethod
-    def _update_or_create_version(cls, tid__template_map, order):
-        """
-        根据传入的顺序更新子流程引用模板的版本
-        @param tid__template_map: 模板数据字典
-        @param order: 更新顺序
-        @return:
-        """
-        for tid in order:
-            cls._update_or_create_version_single(tid, tid__template_map)
+    @staticmethod
+    def _restore_schemes(node, child, definition, scheme_map):
+        schemes = {int(item["id"]): item for item in definition.get("schemes", [])}
+        restored = []
+        for pk in node["scheme_id_list"]:
+            if pk in schemes:
+                scheme = schemes[pk]
+                target_id = resolve_scheme(child, scheme["name"], scheme_nodes(scheme["data"]))
+            else:
+                # 旧版 DAT 只有方案 ID，覆盖时仅可沿用该子流程上仍然有效的方案。
+                existing = TemplateScheme.objects.filter(template=child, pk=pk).first()
+                if schemes or not existing or not set(scheme_nodes(existing.data)).issubset(child.data["activities"]):
+                    raise SchemeImportError(gettext_lazy("子流程缺少匹配的执行方案，请在源流程确认方案后重新导出"))
+                target_id = pk
+            scheme_map[pk] = target_id
+            restored.append(target_id)
+        node["scheme_id_list"] = restored
 
     @classmethod
     def _update_or_create_version_single(cls, tid, tid__template_map):
@@ -535,12 +544,26 @@ class PipelineTemplateWebWrapper(object):
                 pipeline_web_tree.clean()
                 origin_data[tid] = pipeline_web_tree.origin_data
 
-            cls._update_or_create_version(template, cls._update_order_from_refs(refs, tid_to_reuse))
-
-            # override
-            for tid, template_dict in list(template.items()):
+            # 先落库子流程，再把父流程的方案指向实际目标，最后生成父流程快照。
+            saved = {}
+            order = cls._update_order_from_refs(refs, tid_to_reuse)
+            referenced = set(order)
+            for tid in order + [key for key in template if key not in referenced]:
+                template_dict = template[tid]
+                for node in template_dict["tree"][PWE.activities].values():
+                    if node[PWE.type] != PWE.SubProcess or not node.get("scheme_id_list"):
+                        continue
+                    child_id = node["template_id"]
+                    if child_id not in template:
+                        continue  # 已绑定外部公共流程，沿用目标环境的方案。
+                    if tid not in referenced or child_id not in saved:
+                        raise SchemeImportError(gettext_lazy("导入文件的子流程引用关系不完整，请重新导出"))
+                    cls._restore_schemes(node, saved[child_id], template[child_id], scheme_id_old_to_new)
+                if tid in referenced:
+                    cls._update_or_create_version_single(tid, template)
                 defaults = cls._kwargs_for_template_dict(template_dict, include_str_id=False)
                 pipeline_template, _ = PipelineTemplate.objects.update_or_create(template_id=tid, defaults=defaults)
+                saved[tid] = pipeline_template
                 temp_id_old_to_new[template_dict.get("old_id", tid)] = tid
 
                 # create node in template

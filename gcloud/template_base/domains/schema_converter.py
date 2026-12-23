@@ -23,7 +23,9 @@ from pipeline.parser.utils import replace_all_id
 
 from gcloud.constants import COMMON, PROJECT
 from gcloud.core.models import Project
+from gcloud.exceptions import FlowExportError
 from pipeline_web.drawing_new.drawing import draw_pipeline
+from pipeline_web.scheme_import import SchemeImportError, scheme_nodes
 
 logger = logging.getLogger("root")
 
@@ -199,6 +201,27 @@ class YamlSchemaConverter(BaseSchemaConverter):
             templates[template_meta["pipeline_template_id"]].update(template_meta)
         for pipeline_id, template in templates.items():
             template_data[pipeline_id] = self._convert_template(template)
+        # 方案属于子流程，选择属于每个引用节点。文件只保存名称和包内节点，不沿用数据库 ID。
+        for definition in template_data.values():
+            for node in definition["nodes"]:
+                if node["type"] != "SubProcess":
+                    continue
+                selected = node.pop("scheme_id_list", [])
+                if not selected:
+                    continue
+                child = templates[node["template_id"]]
+                schemes = {str(item["id"]): item for item in child.get("schemes", [])}
+                for pk in selected:
+                    if str(pk) == "0":
+                        continue
+                    scheme = schemes.get(str(pk))
+                    if not scheme:
+                        raise FlowExportError(_("子流程引用的执行方案不存在，请重新选择后导出"))
+                    try:
+                        nodes = scheme_nodes(scheme["data"])
+                    except SchemeImportError as exc:
+                        raise FlowExportError(str(exc)) from exc
+                    node.setdefault("schemes", []).append({"name": scheme["name"], "nodes": nodes})
         self._generate_readable_id(template_data)
         yaml_docs = []
         for template_id, template in template_data.items():
@@ -229,6 +252,8 @@ class YamlSchemaConverter(BaseSchemaConverter):
         templates = {}
         for template_id in template_order:
             templates[template_id] = self._reconvert_template(template_id, data, templates, external_constants_cache)
+        for template in templates.values():
+            template.pop("_activity_ids")
         return {"result": True, "data": {"templates": templates, "template_order": template_order}, "message": []}
 
     @staticmethod
@@ -243,7 +268,9 @@ class YamlSchemaConverter(BaseSchemaConverter):
         template = data[template_id]
         reconverted_template = {**self.TEMPLATE_DEFAULT_META}
         reconverted_template.update(template["meta"])
-        reconverted_template["tree"] = self._reconvert_tree(template["spec"], cur_templates, external_constants_cache)
+        reconverted_template["tree"], reconverted_template["_activity_ids"] = self._reconvert_tree(
+            template["spec"], cur_templates, external_constants_cache
+        )
         return reconverted_template
 
     def _reconvert_nodes_in_tree(
@@ -320,6 +347,23 @@ class YamlSchemaConverter(BaseSchemaConverter):
                 hooked_inputs = {key: value for key, value in inputs.items() if "key" in value}
                 outputs = node.pop("output") if "output" in node else {}
                 subprocess.update(node)
+                if cur_template_id in cur_templates:
+                    subprocess["template_id"] = cur_template_id
+                    if any(str(pk) != "0" for pk in subprocess.pop("scheme_id_list", []) or []):
+                        raise ValueError(_("文件内子流程不能直接引用数据库方案 ID，请使用方案名称和节点列表"))
+                if "schemes" in subprocess:
+                    if cur_template_id not in cur_templates or not isinstance(subprocess["schemes"], list):
+                        raise ValueError(_("执行方案必须引用文件中的子流程"))
+                    activity_ids = cur_templates[cur_template_id]["_activity_ids"]
+                    for scheme in subprocess["schemes"]:
+                        if (
+                            not isinstance(scheme, dict)
+                            or not isinstance(scheme.get("name"), str)
+                            or not isinstance(scheme.get("nodes"), list)
+                            or any(not isinstance(pk, str) or pk not in activity_ids for pk in scheme["nodes"])
+                        ):
+                            raise ValueError(_("执行方案引用了子流程中不存在的节点"))
+                        scheme["nodes"] = [activity_ids[key] for key in scheme["nodes"]]
                 if cur_template_id in cur_templates:
                     # SubProcess defined within the YAML — use its reconverted constants
                     constants = {
@@ -469,9 +513,9 @@ class YamlSchemaConverter(BaseSchemaConverter):
             constant.update({"index": index_num})
             index_num += 1
 
-        replace_all_id(reconverted_tree)
+        id_maps = replace_all_id(reconverted_tree)
         draw_pipeline(reconverted_tree)
-        return reconverted_tree
+        return reconverted_tree, id_maps["activities"]
 
     def _reconvert_constant(
         self,
@@ -587,10 +631,11 @@ class YamlSchemaConverter(BaseSchemaConverter):
         """YAML数据中流程和节点id生成易读id"""
         template_idx = 1
         template_key_mapping = {}
-        node_key_mapping = {}
+        node_maps = {}
         for key, data in yaml_data.items():
             if "nodes" in data:
                 template_key_mapping[key] = "template{}".format(template_idx)
+                node_key_mapping = node_maps[key] = {}
                 node_idx = 1
                 for node in data["nodes"]:
                     node_key_mapping[node["id"]] = "t{}_node{}".format(template_idx, node_idx)
@@ -598,11 +643,17 @@ class YamlSchemaConverter(BaseSchemaConverter):
                 template_idx += 1
         for key, data in yaml_data.items():
             if key in template_key_mapping:
+                node_key_mapping = node_maps[key]
                 for node in data["nodes"]:
                     node["id"] = node_key_mapping[node["id"]]
                     if node.get("next"):
                         node["next"] = [node_key_mapping[node_id] for node_id in node["next"]]
                     if node["type"] == "SubProcess":
+                        for scheme in node.get("schemes", []):
+                            child_ids = node_maps[node["template_id"]]
+                            if not set(scheme["nodes"]).issubset(child_ids):
+                                raise FlowExportError(_("子流程执行方案包含已失效的节点，请更新方案后导出"))
+                            scheme["nodes"] = [child_ids[pk] for pk in scheme["nodes"]]
                         node["template_id"] = template_key_mapping[node["template_id"]]
                     if node["type"] in ["ExclusiveGateway", "ConditionalParallelGateway"]:
                         if "default_condition" in node:
@@ -690,6 +741,8 @@ class YamlSchemaConverter(BaseSchemaConverter):
             converted_node[converted_field] = (
                 node[field] if field in node else self.NODE_DEFAULT_FIELD_VALUE[node["type"]].get(field, "")
             )
+        if node["type"] in ("ServiceActivity", "SubProcess") and node.get("optional") is False:
+            converted_node["optional"] = False
         if node["type"] == "ServiceActivity":
             # 处理component和outputs
             component_data = converted_node["component"]["data"]
@@ -701,6 +754,10 @@ class YamlSchemaConverter(BaseSchemaConverter):
             for form_key, constant in param_constants["component_outputs"].get(node["id"], {}).items():
                 converted_node.setdefault("output", {})[form_key] = constant
         elif node["type"] == "SubProcess":
+            if node.get("always_use_latest"):
+                converted_node["always_use_latest"] = True
+            if node.get("scheme_id_list"):
+                converted_node["scheme_id_list"] = node["scheme_id_list"]
             for key, constant in node["constants"].items():
                 converted_node.setdefault("data", {})[key] = {"value": constant["value"]}
             # 处理 对应勾选的constants

@@ -48,6 +48,31 @@ logger = logging.getLogger("root")
 
 
 class PeriodicTaskManager(models.Manager):
+    @staticmethod
+    def matching_version_ids(queryset, tenant_id, *, expired):
+        """列表筛选和更新提示共用版本判断。缺失定义不能判断是否过期。"""
+        rows = queryset.values_list("id", "template_source", "template_id", "template_version")
+        tasks = [
+            (pk, PROJECT if kind in NON_COMMON_TEMPLATE_TYPES else kind, int(tid), saved)
+            for pk, kind, tid, saved in rows
+            if tid and tid.isdecimal() and saved is not None
+        ]
+        versions = {}
+        for source, templates in (
+            (PROJECT, TaskTemplate.objects.filter(project__tenant_id=tenant_id, pipeline_template__isnull=False)),
+            (COMMON, CommonTemplate.objects.visible_to(tenant_id)),
+        ):
+            ids = {tid for _, kind, tid, _ in tasks if kind == source}
+            for template in templates.filter(id__in=ids).select_related("pipeline_template"):
+                versions[source, template.pk] = template.version
+
+        matching = []
+        for pk, source, tid, saved in tasks:
+            current = versions.get((source, tid))
+            if current is not None and (saved != current) == expired:
+                matching.append(pk)
+        return matching
+
     def fetch_values(self, id, *values):
         qs = self.filter(id=id).values(*values)
 
