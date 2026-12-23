@@ -73,6 +73,7 @@
                             <div class="tpl-name name-content">
                                 <div class="name" v-if="item.highlightName" v-html="item.highlightName"></div>
                                 <div class="name" v-else>{{ item.name }}</div>
+                                <span v-if="item.tenant_mode === 'global'" class="global-tenant-tag">{{ $t('全租户') }}</span>
                                 <span class="view-tpl" @click.stop="onViewTpl(item)">
                                     <i class="common-icon-box-top-right-corner"></i>
                                 </span>
@@ -434,6 +435,17 @@
         align-items: center;
         flex: 0 0 auto;
         width: 420px;
+    }
+    .global-tenant-tag {
+        flex-shrink: 0;
+        display: inline-block;
+        margin-left: 6px;
+        padding: 0 6px;
+        height: 16px;
+        line-height: 16px;
+        font-size: 12px;
+        color: #3a84ff;
+        background: #e1ecff;
     }
     .name {
         padding: 0 13px;

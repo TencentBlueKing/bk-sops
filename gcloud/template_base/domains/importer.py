@@ -150,7 +150,7 @@ class TemplateImporter:
         kwargs = td.get("template_kwargs", {})
         if self.template_model_cls is CommonTemplate:
             mode = template.tenant_mode if template else kwargs.get("tenant_mode", TENANT_MODE_SINGLE)
-            if mode == TENANT_MODE_GLOBAL and (not template or tenant_id != SYSTEM_TENANT_ID):
+            if mode == TENANT_MODE_GLOBAL and tenant_id != SYSTEM_TENANT_ID:
                 raise ValueError(_("仅系统租户可以导入全租户流程"))
             if not template and tenant_id is not None:
                 kwargs["tenant_id"] = tenant_id
