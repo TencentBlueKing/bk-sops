@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.apigw.views.utils import logger
+from gcloud.common_template.models import CommonTemplate
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.contrib.operate_record.constants import OperateSource, OperateType, RecordType
 from gcloud.contrib.operate_record.decorators import record_operation
@@ -128,6 +129,11 @@ def create_template(request, project_id):
                 }
 
     name = name or "new{}".format(datetime.now().strftime("%Y%m%d%H%M%S"))
+
+    try:
+        CommonTemplate.objects.validate_subprocess_scope(pipeline_tree, project.tenant_id, None, project=project)
+    except ValueError as exc:
+        return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
 
     # location 自动排版
     try:

@@ -28,11 +28,12 @@ from gcloud.core.utils import convert_readable_username
 from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.resource_creator_action.signals import batch_create
-from gcloud.template_base.utils import fetch_templates_info, replace_template_id
+from gcloud.template_base.utils import fetch_templates_info, filter_shared_notifications, replace_template_id
 from gcloud.utils import managermixins
 from pipeline_web.core.abstract import NodeAttr
 from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
+from pipeline_web.scheme_import import SchemeImportError
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 
@@ -75,13 +76,15 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         template_source_type = PROJECT if self.model.__name__ == "TaskTemplate" else COMMON
         templates = list(self.filter(id__in=template_id_list).select_related("pipeline_template").values())
         pipeline_template_id_list = []
+        # YAML 的引用使用流程定义 ID；DAT 的导入协议仍使用业务表主键。
+        key = "pipeline_template_id" if kwargs.get("for_yaml") else "id"
         template = {}
         for tmpl in templates:
             if tmpl["pipeline_template_id"] is None:
                 raise FlowExportError(_("流程导出失败: 流程 [{}] 缺少关联的流程定义, 请先修复该流程").format(tmpl["id"]))
             pipeline_template_id_list.append(tmpl["pipeline_template_id"])
             tmpl["pipeline_template_str_id"] = tmpl["pipeline_template_id"]
-            template[tmpl["id"]] = tmpl
+            template[tmpl[key]] = tmpl
 
         try:
             pipeline_temp_data = PipelineTemplateWebWrapper.export_templates(pipeline_template_id_list)
@@ -90,26 +93,38 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
 
         all_template_ids = set(pipeline_temp_data["template"].keys())
         additional_template_id = all_template_ids - set(pipeline_template_id_list)
-        subprocess_temp_list = list(
-            self.filter(pipeline_template_id__in=additional_template_id).select_related("pipeline_template").values()
-        )
+        subprocesses = self.filter(pipeline_template_id__in=additional_template_id)
+        if template_source_type == PROJECT:
+            subprocesses = subprocesses.filter(project_id=kwargs["project_id"], is_deleted=False)
+        subprocess_temp_list = list(subprocesses.values())
 
         # 项目流程下导出才会处理项目流程中引用了公共流程的情况
         if template_source_type == PROJECT and len(subprocess_temp_list) < len(additional_template_id):
             common_template_model = apps.get_model("template", "CommonTemplate")
-            common_subprocess_temp_list = list(
-                common_template_model.objects.filter(pipeline_template_id__in=additional_template_id)
-                .select_related("pipeline_template")
-                .values()
+            project = apps.get_model("core", "Project").objects.get(pk=kwargs["project_id"])
+            common_children = common_template_model.objects.visible_to(project.tenant_id).filter(
+                pipeline_template_id__in=additional_template_id
             )
-            subprocess_temp_list += common_subprocess_temp_list
+            for child in common_children:
+                if not common_template_model.objects.check_template_project_scope(str(project.pk), child)["result"]:
+                    raise FlowExportError(_("公共子流程不在当前项目使用范围内"))
+            # DAT 按数字 ID 关联业务记录，子流程引用另用流程定义 ID。冲突时仅给公共子流程
+            # 分配包内负数 ID，保留项目流程原 ID 及轻应用、计划任务的关联。
+            project_ids = set(template) | {row["id"] for row in subprocess_temp_list}
+            for row in common_children.values():
+                if key == "id" and row["id"] in project_ids:
+                    row["id"] = -row["id"]
+                subprocess_temp_list.append(row)
+            if {row["pipeline_template_id"] for row in subprocess_temp_list} != additional_template_id:
+                raise FlowExportError(_("流程包含不存在或当前项目不可用的子流程"))
 
         for sub_temp in subprocess_temp_list:
             sub_temp["pipeline_template_str_id"] = sub_temp["pipeline_template_id"]
-            template[sub_temp["id"]] = sub_temp
+            template[sub_temp[key]] = sub_temp
 
         result = {
-            "template": template,
+            # 项目流程也可能携带全租户公共子流程。无租户上下文时不导出固定通知配置。
+            "template": {pk: filter_shared_notifications(row, kwargs.get("tenant_id")) for pk, row in template.items()},
             "pipeline_template_data": pipeline_temp_data,
             "exporter_version": TEMPLATE_EXPORTER_VERSION,
             "template_source": template_source_type,
@@ -147,14 +162,28 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             result["clocked_task"] = clocked_tasks
 
         if not kwargs.get("export_template_scheme"):
-            # 将不需要导出的执行方案移除
-            for pipeline_template_info in pipeline_temp_data["template"].values():
-                pipeline_template_info.pop("schemes", None)
+            # 子流程选中的方案是执行依赖。默认只保留这些方案，避免复制无关方案。
+            definitions = pipeline_temp_data["template"]
+            required = self._subprocess_scheme_ids(definitions)
+            for tid, definition in definitions.items():
+                schemes = definition.pop("schemes", [])
+                if tid in required:
+                    definition["schemes"] = [s for s in schemes if str(s["id"]) in required[tid]]
 
         return result
 
-    def import_operation_check(self, template_data, extra_filters=None):
+    @staticmethod
+    def _subprocess_scheme_ids(definitions):
+        required = defaultdict(set)
+        for definition in definitions.values():
+            for node in definition["tree"]["activities"].values():
+                if node["type"] == "SubProcess" and node.get("scheme_id_list"):
+                    selected = {str(pk) for pk in node["scheme_id_list"]} - {"0"}
+                    if selected:
+                        required[node["template_id"]].update(selected)
+        return required
 
+    def import_operation_check(self, template_data, extra_filters=None):
         template = template_data["template"]
         pipeline_template = template_data["pipeline_template_data"]["template"]
 
@@ -182,6 +211,20 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         template = template_data["template"]
         tid_to_reuse = {}
 
+        if not override:
+            # 旧 DAT 可能只保存了方案 ID。新建流程不能沿用源环境的 ID，也不能静默取消选择。
+            definitions = template_data["pipeline_template_data"].get("template", {})
+            for tid, selected in self._subprocess_scheme_ids(definitions).items():
+                if tid in definitions and not selected.issubset(
+                    str(s["id"]) for s in definitions[tid].get("schemes", [])
+                ):
+                    return {
+                        "result": False,
+                        "message": _("子流程「{}」缺少引用的执行方案，请在源流程确认方案后重新导出").format(definitions[tid]["name"]),
+                        "data": 0,
+                        "code": err_code.INVALID_OPERATION.code,
+                    }
+
         # find old template_id for override using
         # import_id -> reuse_id
         for template_to_be_replaced in check_info["override_template"]:
@@ -191,9 +234,13 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             tid_to_reuse[template_id] = template_to_be_replaced["template_id"]
 
         # import pipeline template first
-        id_map = PipelineTemplateWebWrapper.import_templates(
-            template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
-        )
+        try:
+            with transaction.atomic():
+                id_map = PipelineTemplateWebWrapper.import_templates(
+                    template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
+                )
+        except SchemeImportError as exc:
+            return {"result": False, "message": str(exc), "data": 0, "code": err_code.INVALID_OPERATION.code}
         old_id_to_new_id = id_map[PipelineTemplateWebWrapper.ID_MAP_KEY]
 
         new_objects = []
@@ -204,12 +251,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         deleted_ids = set()
         if override:
             deleted = self.model.objects.filter(id__in=list(template.keys()), is_deleted=True)
-            if backend_class().local_creator:
-                # V4 keeps the original creator update scoped to the previously linked pipeline IDs.
-                new_objects_template_ids.update(deleted.values_list("pipeline_template_id", flat=True))
-            else:
-                # V3 grants the importer access to the final restored templates after commit.
-                deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
+            deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
 
         new_pipeline_template_id__old_tid_map = {}
         for tid, template_dict in list(template.items()):
@@ -232,7 +274,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         # update creator when templates are created
         PipelineTemplate.objects.filter(template_id__in=new_objects_template_ids).update(creator=operator)
 
-        if restored:
+        if restored and not backend_class().local_creator:
             # update_or_create emits created=False, so the ordinary creation signal skips these rows.
             batch_create.send(self.model, instance=restored, creator=operator)
 
@@ -412,6 +454,12 @@ class BaseTemplate(models.Model):
     def has_subprocess(self):
         return self.pipeline_template.has_subprocess
 
+    def _reference(self, tenant_id, **fields):
+        # 删除检查必须看到全部引用，但只能向流程所属租户返回本租户的详情。
+        if hasattr(self, "owner_tenant_id") and tenant_id != self.owner_tenant_id:
+            return {"id": None, "name": str(_("该流程已被其他租户引用"))}
+        return fields
+
     def referencer(self):
         pipeline_template_referencer = self.pipeline_template.referencer()
         if not pipeline_template_referencer:
@@ -420,32 +468,32 @@ class BaseTemplate(models.Model):
         task_template_cls = apps.get_model("tasktmpl3", "TaskTemplate")
         task_template_qs = task_template_cls.objects.filter(
             pipeline_template_id__in=pipeline_template_referencer, is_deleted=False
-        ).values("id", "pipeline_template__name", "project__id", "project__name")
+        ).values("id", "pipeline_template__name", "project__id", "project__name", "project__tenant_id")
         result = [
-            {
-                "template_type": PROJECT,
-                "id": template_info["id"],
-                "name": template_info["pipeline_template__name"],
-                "project_id": template_info["project__id"],
-                "project_name": template_info["project__name"],
-            }
+            self._reference(
+                template_info["project__tenant_id"],
+                template_type=PROJECT,
+                id=template_info["id"],
+                name=template_info["pipeline_template__name"],
+                project_id=template_info["project__id"],
+                project_name=template_info["project__name"],
+            )
             for template_info in task_template_qs
         ]
 
         if self.__class__.__name__ == "CommonTemplate":
             common_template_qs = self.__class__.objects.filter(
                 pipeline_template_id__in=pipeline_template_referencer, is_deleted=False
-            ).values("id", "pipeline_template__name", "extra_info")
+            ).select_related("pipeline_template")
             result.extend(
-                [
-                    {
-                        "template_type": COMMON,
-                        "id": template_info["id"],
-                        "name": template_info["pipeline_template__name"],
-                        "project_scope": template_info["extra_info"]["project_scope"],
-                    }
-                    for template_info in common_template_qs
-                ]
+                self._reference(
+                    parent.owner_tenant_id,
+                    template_type=COMMON,
+                    id=parent.pk,
+                    name=parent.name,
+                    project_scope=parent.extra_info["project_scope"],
+                )
+                for parent in common_template_qs
             )
         return result
 
@@ -464,15 +512,26 @@ class BaseTemplate(models.Model):
             template_id=self.id,
             template_source=COMMON if self.__class__.__name__ == "CommonTemplate" else PROJECT,
             state=CLOCKED_TASK_NOT_STARTED,
-        ).values("id", "task_name")
-        return [{"id": referencer["id"], "name": referencer["task_name"]} for referencer in clocked_task_referencer]
+        ).values("id", "task_name", "project_id")
+        projects = {row["project_id"] for row in clocked_task_referencer}
+        tenants = {}
+        if projects and hasattr(self, "owner_tenant_id"):
+            project_cls = apps.get_model("core", "Project")
+            tenants = dict(project_cls.objects.filter(pk__in=projects).values_list("pk", "tenant_id"))
+        return [
+            self._reference(tenants.get(row["project_id"]), id=row["id"], name=row["task_name"])
+            for row in clocked_task_referencer
+        ]
 
     def referencer_periodic_task(self):
         periodic_task_cls = apps.get_model("periodictask", "PeriodicTask")
         periodic_task_referencer = periodic_task_cls.objects.filter(
             template_id=self.id, template_source=COMMON if self.__class__.__name__ == "CommonTemplate" else PROJECT
-        ).values("id", "task__name")
-        return [{"id": referencer["id"], "name": referencer["task__name"]} for referencer in periodic_task_referencer]
+        ).values("id", "task__name", "project__tenant_id")
+        return [
+            self._reference(row["project__tenant_id"], id=row["id"], name=row["task__name"])
+            for row in periodic_task_referencer
+        ]
 
     def get_clone_pipeline_tree(self):
         clone_tree = self.pipeline_template.clone_data()

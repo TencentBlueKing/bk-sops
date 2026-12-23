@@ -430,17 +430,24 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
         create_serializer = CreateTaskTemplateSerializer(context={"request": request})
         bad_tree = _build_two_node_tree(act1_proxy="bob")
         with self.assertRaises(serializers.ValidationError):
-            create_serializer.validate({"pipeline_tree": json.dumps(bad_tree), "project": SimpleNamespace(id=1)})
+            create_serializer.validate(
+                {"pipeline_tree": json.dumps(bad_tree), "project": SimpleNamespace(id=1, tenant_id="t1")}
+            )
 
         existing_tree = _build_two_node_tree(act1_code="sleep_timer", act1_proxy="bob")
         existing_template = SimpleNamespace(pipeline_template_id="pt_1", pipeline_tree=existing_tree)
         update_serializer = CreateTaskTemplateSerializer(instance=existing_template, context={"request": request})
-        attrs = {"pipeline_tree": json.dumps(copy.deepcopy(existing_tree)), "project": SimpleNamespace(id=1)}
+        attrs = {
+            "pipeline_tree": json.dumps(copy.deepcopy(existing_tree)),
+            "project": SimpleNamespace(id=1, tenant_id="t1"),
+        }
         self.assertEqual(update_serializer.validate(attrs), attrs)
 
         swapped_tree = _build_two_node_tree(act1_code="job_fast_execute_script", act1_proxy="bob")
         with self.assertRaises(serializers.ValidationError):
-            update_serializer.validate({"pipeline_tree": json.dumps(swapped_tree), "project": SimpleNamespace(id=1)})
+            update_serializer.validate(
+                {"pipeline_tree": json.dumps(swapped_tree), "project": SimpleNamespace(id=1, tenant_id="t1")}
+            )
 
     def test_template_manager_create_and_update_validate_executor_proxy(self):
         manager = TemplateManager(template_model_cls=TaskTemplate)
@@ -531,27 +538,32 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
 
     def test_periodic_task_common_template_applies_tenant_filter(self):
         template_tree = _build_two_node_tree()
-        template = SimpleNamespace(pipeline_template_id="pt_common", pipeline_tree=template_tree, version="v1")
+        template = SimpleNamespace(
+            pipeline_template_id="pt_common",
+            pipeline_tree=template_tree,
+            version="v1",
+            bind_business=lambda tree, project, **kwargs: None,
+        )
         request = SimpleNamespace(user=SimpleNamespace(username="alice", tenant_id="tenant-a"))
         serializer = SimpleNamespace(
             instance=None,
             validated_data={
                 "template_source": "common",
                 "template_id": 9,
-                "project": SimpleNamespace(id=10),
+                "project": SimpleNamespace(id=10, tenant_id="tenant-a"),
                 "pipeline_tree": copy.deepcopy(template_tree),
                 "name": "common_ptask",
             },
         )
         with patch(
-            "gcloud.core.apis.drf.viewsets.periodic_task.CommonTemplate.objects.filter",
-            return_value=SimpleNamespace(first=lambda: template),
+            "gcloud.core.apis.drf.viewsets.periodic_task.CommonTemplate.objects.usable_by",
+            return_value=template,
         ) as mock_filter, patch("gcloud.core.apis.drf.viewsets.periodic_task.replace_template_id"), patch(
             "gcloud.core.apis.drf.viewsets.periodic_task.validate_web_pipeline_tree"
         ):
             PeriodicTaskViewSet._handle_serializer(request, serializer)
 
-        mock_filter.assert_called_once_with(id=9, tenant_id="tenant-a", is_deleted=False)
+        mock_filter.assert_called_once_with(serializer.validated_data["project"], 9)
 
     def test_apigw_create_template_validates_template_executor_proxy(self):
         from gcloud.apigw.views.create_template import create_template
@@ -563,7 +575,7 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
         tree = _build_two_node_tree()
         req_other = SimpleNamespace(
             body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": "bob"}).encode("utf-8"),
-            project=SimpleNamespace(id=10),
+            project=SimpleNamespace(id=10, tenant_id="t1"),
             user=SimpleNamespace(username="alice", tenant_id="t1"),
         )
         with patch("gcloud.apigw.views.create_template.draw_pipeline"):
@@ -573,7 +585,7 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
 
         req_bad_type = SimpleNamespace(
             body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": ["alice"]}).encode("utf-8"),
-            project=SimpleNamespace(id=10),
+            project=SimpleNamespace(id=10, tenant_id="t1"),
             user=SimpleNamespace(username="alice", tenant_id="t1"),
         )
         with patch("gcloud.apigw.views.create_template.draw_pipeline"):
@@ -583,7 +595,7 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
 
         req_self = SimpleNamespace(
             body=json.dumps({"name": "t1", "pipeline_tree": tree, "executor_proxy": "alice"}).encode("utf-8"),
-            project=SimpleNamespace(id=10),
+            project=SimpleNamespace(id=10, tenant_id="t1"),
             user=SimpleNamespace(username="alice", tenant_id="t1"),
         )
         fake_pt = SimpleNamespace(template_id="pt-1")

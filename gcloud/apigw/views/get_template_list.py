@@ -29,6 +29,7 @@ from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.utils import (
+    filter_common_flow_actions,
     get_common_flow_allowed_actions_for_user_and_project,
     get_flow_allowed_actions_for_user,
 )
@@ -79,8 +80,9 @@ def get_template_list(request, project_id):
         filter_kwargs["project_id"] = project.id
         templates = TaskTemplate.objects.select_related("pipeline_template").filter(**filter_kwargs)
     else:
-        filter_kwargs["tenant_id"] = tenant_id
-        templates = CommonTemplate.objects.select_related("pipeline_template").filter(**filter_kwargs)
+        templates = (
+            CommonTemplate.objects.visible_to(tenant_id).select_related("pipeline_template").filter(**filter_kwargs)
+        )
         templates = [
             template
             for template in templates
@@ -114,7 +116,7 @@ def get_template_list(request, project_id):
             tenant_id=tenant_id,
             project_id=project.id,
         )
-    for template_info in template_list:
+    for template, template_info in zip(templates, template_list):
         template_id = template_info["id"]
         template_info.setdefault("auth_actions", [])
         if include_labels and template_source in NON_COMMON_TEMPLATE_TYPES:
@@ -122,5 +124,9 @@ def get_template_list(request, project_id):
         for action, allowed in flow_allowed_actions.get(str(template_id), {}).items():
             if allowed and (template_source in NON_COMMON_TEMPLATE_TYPES or action in COMMON_FLOW_ACTIONS):
                 template_info["auth_actions"].append(action)
+        if template_source not in NON_COMMON_TEMPLATE_TYPES:
+            template_info["auth_actions"] = filter_common_flow_actions(
+                template, tenant_id, template_info["auth_actions"]
+            )
 
     return {"result": True, "data": template_list, "code": err_code.SUCCESS.code}

@@ -13,7 +13,8 @@ specific language governing permissions and limitations under the License.
 
 import ujson as json
 
-from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
+from gcloud.apigw.validators.create_task import task_template_source
+from gcloud.constants import PROJECT
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService
 from gcloud.iam_auth.intercept import ViewInterceptor
 from gcloud.iam_auth.request_resources import load_resource_for_request
@@ -23,10 +24,10 @@ class CreateTaskInterceptor(ViewInterceptor):
     def process(self, request, *args, **kwargs):
         tenant_id = request.user.tenant_id
         params = json.loads(request.body)
-        template_source = params.get("template_source", PROJECT)
+        template_source = task_template_source(params)
         template_id = kwargs["template_id"]
 
-        if template_source in NON_COMMON_TEMPLATE_TYPES:
+        if template_source == PROJECT:
             flow = load_resource_for_request(request, IAMMeta.FLOW_RESOURCE, template_id)
             if request.is_trust:
                 return

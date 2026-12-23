@@ -20,7 +20,7 @@ from gcloud.apigw.serializers import IncludeTemplateSerializer
 from gcloud.apigw.views.utils import format_template_list_data
 from gcloud.common_template.models import CommonTemplate
 from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS
-from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user
+from gcloud.iam_auth.utils import filter_common_flow_actions, get_common_flow_allowed_actions_for_user
 
 
 @login_exempt
@@ -38,11 +38,13 @@ def get_common_template_list(request):
             "code": err_code.REQUEST_PARAM_INVALID.code,
         }
     include_notify = serializer.validated_data["include_notify"]
-    templates = CommonTemplate.objects.select_related("pipeline_template").filter(
-        is_deleted=False, tenant_id=request.user.tenant_id
+    templates = (
+        CommonTemplate.objects.visible_to(request.user.tenant_id)
+        .select_related("pipeline_template")
+        .filter(is_deleted=False)
     )
     templates_data, common_templates_id_list = format_template_list_data(
-        templates, return_id_list=True, tz=request.tz, include_notify=include_notify
+        templates, return_id_list=True, tz=request.tz, include_notify=include_notify, tenant_id=request.user.tenant_id
     )
     # 注入用户有权限的actions
     common_templates_allowed_actions = get_common_flow_allowed_actions_for_user(
@@ -51,12 +53,10 @@ def get_common_template_list(request):
         common_templates_id_list,
         tenant_id=request.user.tenant_id,
     )
-    for template in templates_data:
-        template_id = template["id"]
-        template.setdefault("auth_actions", [])
-        for action, allowed in common_templates_allowed_actions.get(str(template_id), {}).items():
-            if allowed:
-                template["auth_actions"].append(action)
+    for template, row in zip(templates, templates_data):
+        decisions = common_templates_allowed_actions.get(str(template.id), {})
+        actions = [action for action, allowed in decisions.items() if allowed]
+        row["auth_actions"] = filter_common_flow_actions(template, request.user.tenant_id, actions)
     return {
         "result": True,
         "data": templates_data,

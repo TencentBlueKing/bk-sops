@@ -2,6 +2,8 @@
 
 Query periodic task for business
 
+With include_edit_info=true, the task is still returned with is_latest set to null if the version is unknown or the template has been deleted or is no longer visible to the tenant.
+
 ### Request Parameters
 
 #### Interface Parameters
