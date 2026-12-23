@@ -42,8 +42,9 @@ def get_user_timezone(request, use_cache=True):
                 time_zone = user_info.get("time_zone", "")
         else:
             client = get_client_by_request(request)
+            login_tenant_id = getattr(request.user, "login_tenant_id", request.user.tenant_id)
             user_info = client.api.get_bk_token_userinfo(
-                {"bk_token": bk_token}, headers={"X-Bk-Tenant-Id": request.user.tenant_id}
+                {"bk_token": bk_token}, headers={"X-Bk-Tenant-Id": login_tenant_id}
             )
             time_zone = user_info.get("data", {}).get("time_zone", "")
     except Exception as e:

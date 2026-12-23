@@ -26,7 +26,7 @@ from django.utils.translation import gettext_lazy as _
 from gcloud import err_code
 from gcloud.core.logging import local
 from gcloud.core.models import Project
-from gcloud.core.utils.sites.open.tenant_tools import _thread_locals, set_current_tenant_id
+from gcloud.core.utils.sites.open.tenant_tools import _thread_locals, set_session_tenant
 from gcloud.utils.timezone import get_user_timezone
 from gcloud.utils.token_backend import get_bk_token_userinfo
 
@@ -145,16 +145,23 @@ class TenantMiddleware(MiddlewareMixin):
             and settings.ENABLE_MULTI_TENANT_MODE
             and getattr(request.user, "is_authenticated", False)
         ):
-            tenant_id = ""
             user_info = get_bk_token_userinfo(bk_token) if bk_token else None
             if user_info and user_info.get("bk_username") == request.user.username and user_info.get("tenant_id"):
-                tenant_id = user_info["tenant_id"]
-                request.user.tenant_id = tenant_id
-                request.user.save(update_fields=["tenant_id"])
-        if not tenant_id and not settings.ENABLE_MULTI_TENANT_MODE:
-            tenant_id = "default"
-            setattr(request.user, "tenant_id", tenant_id)
-        set_current_tenant_id(tenant_id or "")
+                if tenant_id != user_info["tenant_id"]:
+                    request.user.tenant_id = user_info["tenant_id"]
+                    request.user.save(update_fields=["tenant_id"])
+            else:
+                request.user.tenant_id = ""
+        set_session_tenant(request.user)
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        # 登录中间件可能在 process_view 中切换账号，等认证结束再拒绝租户未确认的请求。
+        if (
+            settings.ENABLE_MULTI_TENANT_MODE
+            and getattr(request.user, "is_authenticated", False)
+            and not getattr(request.user, "tenant_id", "")
+        ):
+            return JsonResponse({"result": False, "message": _("无法确认当前用户所属租户，请重新登录")}, status=403)
 
     def process_response(self, request, response):
         """请求结束时清理数据（避免内存泄漏）"""
