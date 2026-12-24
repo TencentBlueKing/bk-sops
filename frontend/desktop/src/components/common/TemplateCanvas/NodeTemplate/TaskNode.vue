@@ -22,7 +22,13 @@
         ]">
         <!-- 节点左侧的色块区域 -->
         <div class="node-status-block">
-            <img v-if="node.icon" class="node-icon" :src="node.icon" />
+            <img
+                v-if="node.isAgent"
+                class="node-icon"
+                src="@/assets/images/aidev-agent.svg"
+                :title="$t('智能体')"
+                :alt="$t('智能体')" />
+            <img v-else-if="node.icon" class="node-icon" :src="node.icon" />
             <i v-else :class="['node-icon-font', getIconCls(node)]"></i>
             <div v-if="node.stage_name" class="stage-name">{{ node.stage_name }}</div>
         </div>

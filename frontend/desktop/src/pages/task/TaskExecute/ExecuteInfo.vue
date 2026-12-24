@@ -79,6 +79,7 @@
                             <bk-tab-panel name="history" v-if="!isCondition" :label="$t('操作历史')"></bk-tab-panel>
                             <bk-tab-panel name="log" v-if="!isCondition" :label="$t('调用日志')"></bk-tab-panel>
                         </bk-tab>
+                        <OutputPreviewGuide v-if="previewGuide" :guide="previewGuide" />
                         <div class="scroll-area">
                             <task-condition
                                 v-if="isCondition"
@@ -136,6 +137,7 @@
                                     :node-detail-config="nodeDetailConfig"
                                     :not-performed-sub-node="notPerformedSubNode"
                                     :is-sub-process-node="isSubProcessNode"
+                                    @preview-guide="previewGuide = $event"
                                     @onTabChange="onTabChange">
                                 </ExecuteRecord>
                                 <ExecuteInfoForm
@@ -235,9 +237,10 @@
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js'
-    import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
+    import { checkDataType, getDefaultValueFormat, formatCanvasData } from '@/utils/checkDataType.js'
     import NodeTree from './NodeTree'
     import NodeOperationFlow from './ExecuteInfo/NodeOperationFlow.vue'
+    import OutputPreviewGuide from '@/components/common/OutputPreviewGuide.vue'
     import ExecuteRecord from './ExecuteInfo/ExecuteRecord.vue'
     import NodeLog from './ExecuteInfo/NodeLog.vue'
     import ExecuteInfoForm from './ExecuteInfo/ExecuteInfoForm.vue'
@@ -253,6 +256,7 @@
             NodeTree,
             NodeOperationFlow,
             ExecuteRecord,
+            OutputPreviewGuide,
             NodeLog,
             ExecuteInfoForm,
             taskCondition,
@@ -343,6 +347,7 @@
                 followLatestLoop: true,
                 isReadyStatus: true,
                 curActiveTab: 'record',
+                previewGuide: null,
                 theExecuteRecord: 0,
                 executeRecord: {},
                 subFlowData: {},
@@ -530,26 +535,7 @@
             },
             canvasData () {
                 if (!this.subProcessPipeline) return {}
-                const { line, location, gateways, activities } = this.subProcessPipeline
-                const branchConditions = {}
-                for (const gKey in gateways) {
-                    const item = gateways[gKey]
-                    if (item.conditions) {
-                        branchConditions[item.id] = Object.assign({}, item.conditions)
-                    }
-                    if (item.default_condition) {
-                        const nodeId = item.default_condition.flow_id
-                        branchConditions[item.id][nodeId] = item.default_condition
-                    }
-                }
-                return {
-                    lines: line,
-                    locations: location.map(item => {
-                        const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-                        return { ...item, mode: 'execute', checked: true, code, ready: true }
-                    }),
-                    branchConditions
-                }
+                return formatCanvasData('execute', this.subProcessPipeline)
             }
         },
         watch: {

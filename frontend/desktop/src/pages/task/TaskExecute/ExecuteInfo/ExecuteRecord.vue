@@ -58,7 +58,8 @@
                     :output-media-types="executeInfo.outputMediaTypes"
                     :streaming-output="streamingOutput"
                     :execution-reasoning="executionReasoning"
-                    :node-detail-config="nodeDetailConfig">
+                    :node-detail-config="nodeDetailConfig"
+                    @preview-guide="$emit('preview-guide', $event)">
                 </OutputParams>
             </template>
         </template>
