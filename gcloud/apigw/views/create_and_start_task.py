@@ -177,6 +177,7 @@ def create_and_start_task(request, template_id, project_id):
 
     # 创建task
     try:
+        captured = capture(request)
         task = TaskFlowInstance.objects.create(
             project=project,
             pipeline_instance=data,
@@ -190,12 +191,10 @@ def create_and_start_task(request, template_id, project_id):
             engine_ver=EngineConfig.objects.get_engine_ver(
                 project_id=project.id, template_id=template_id, template_source=template_source
             ),
-            extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
+            extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys()), **captured}),
         )
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
-
-    capture(request, task=task)
 
     # create callback url record
     if callback_url:
@@ -225,7 +224,7 @@ def create_and_start_task(request, template_id, project_id):
         ),
         queue=queue,
         routing_key=routing_key,
-        **start_options(request),
+        **start_options(request, captured),
     )
     bk_audit_add_event_on_commit(
         username=request.user.username,

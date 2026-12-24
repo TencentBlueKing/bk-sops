@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 from pipeline.models import PipelineTemplate
 
+from gcloud.analysis_statistics.trace_context import CONTEXT_KEY
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.conf import settings
 from gcloud.constants import PROJECT
@@ -75,6 +76,7 @@ def import_clocked_tasks(
         old_clocked_task_id: int = clocked_task.pop("id", None)
 
         # import
+        clocked_task.pop(CONTEXT_KEY, None)
         new_clocked_task_obj: ClockedTask = ClockedTask.objects.create_task(**clocked_task)
         old_id__new_clocked_task_info_map[old_clocked_task_id] = {"id": new_clocked_task_obj.id}
 

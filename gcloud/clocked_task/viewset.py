@@ -16,6 +16,7 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.response import Response
 
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.clocked_task.permissions import ClockedTaskPermissions
 from gcloud.clocked_task.serializer import ClockedTaskPatchSerializer, ClockedTaskSerializer
@@ -100,10 +101,8 @@ class ClockedTaskViewSet(ApiMixin, IAMMixin, MultiTenantMixin, viewsets.ModelVie
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
         validated_data["creator"] = request.user.username
-        from gcloud.analysis_statistics.trace_context import capture
 
-        task = ClockedTask.objects.create_task(**validated_data)
-        capture(clocked=task)
+        task = ClockedTask.objects.create_task(**validated_data, **capture())
         response_serializer = self.serializer_class(instance=task)
         bk_audit_add_event_on_commit(
             username=request.user.username,

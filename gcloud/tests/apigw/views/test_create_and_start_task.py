@@ -69,8 +69,10 @@ class CreateAndStartTaskAPITest(APITest):
 
     def test_create_and_start_task_forwards_authenticated_starter(self):
         TEST_PRE_PARE_AND_START_TASK.reset_mock()
-        with self.settings(TASK_EXECUTION_TRACE_ENABLED=True), mock.patch.object(create_and_start_task, "capture"):
-            self._create_with_schemes()
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=True):
+            extra = self._create_with_schemes()
+        self.assertEqual(extra["keys_in_constants_parameter"], [])
+        self.assertEqual(extra["_apm_context"]["caller"], TEST_APP_CODE)
         TEST_PRE_PARE_AND_START_TASK.apply_async.assert_called_once()
         options = TEST_PRE_PARE_AND_START_TASK.apply_async.call_args.kwargs
         self.assertEqual(options["headers"]["sops_start_context"]["caller"], TEST_APP_CODE)
@@ -135,6 +137,7 @@ class CreateAndStartTaskAPITest(APITest):
             resolved_exclude_task_nodes_id,
             appointed_pipeline_tree=tmpl.pipeline_tree,
         )
+        return json.loads(TaskFlowInstance.objects.create.call_args[1]["extra_info"])
 
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE, MagicMock(return_value=TEST_DATA))
     @mock.patch(TASKINSTANCE_CREATE, MagicMock(return_value=MockTaskFlowInstance(id=TEST_TASKFLOW_ID)))

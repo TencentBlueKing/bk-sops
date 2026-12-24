@@ -10,13 +10,36 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import json
+
 from rest_framework import serializers
 
+from gcloud.analysis_statistics.trace_context import CONTEXT_KEY, read_context, without_trace_context
 from gcloud.core.apis.drf.serilaziers.project import ProjectSerializer
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
 class TaskSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        if "extra_info" in result:
+            result["extra_info"] = without_trace_context(result["extra_info"])
+        return result
+
+    def validate_extra_info(self, value):
+        value = without_trace_context(value)
+        if self.instance:
+            context = read_context(self.instance.extra_info)
+            if context:
+                try:
+                    data = json.loads(value) if value else {}
+                except ValueError:
+                    raise serializers.ValidationError("Invalid task metadata")
+                if not isinstance(data, dict):
+                    raise serializers.ValidationError("Invalid task metadata")
+                value = json.dumps({**data, CONTEXT_KEY: context})
+        return value
+
     create_time = serializers.DateTimeField(
         format="%Y-%m-%d %H:%M:%S %z", read_only=True, source="pipeline_instance.create_time"
     )

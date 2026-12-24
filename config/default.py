@@ -732,12 +732,10 @@ CELERY_ROUTES.update(
 )
 TASK_TRACE_QUEUE = "task_execution_trace"
 CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
-CELERY_ROUTES.update(
-    {
-        "gcloud.analysis_statistics.tasks." + name: {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE}
-        for name in ("report_execution_trace", "sweep_execution_traces")
-    }
-)
+CELERY_ROUTES["gcloud.analysis_statistics.tasks.report_execution_trace"] = {
+    "queue": TASK_TRACE_QUEUE,
+    "routing_key": TASK_TRACE_QUEUE,
+}
 
 API_TASK_QUEUE_NAME_V2 = "api"
 PERIODIC_TASK_QUEUE_NAME_V2 = "periodic_task"
@@ -1031,12 +1029,6 @@ TASK_TRACE_AGENT_PLUGIN_PREFIXES = tuple(
     for prefix in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES", "aidev-").split(",")
     if prefix.strip()
 )
-CELERYBEAT_SCHEDULE["sweep_execution_traces"] = {
-    "task": "gcloud.analysis_statistics.tasks.sweep_execution_traces",
-    "schedule": 30.0,
-    "options": {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE, "expire_seconds": 30},
-    "enabled": TASK_EXECUTION_TRACE_ENABLED,
-}
 
 
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API

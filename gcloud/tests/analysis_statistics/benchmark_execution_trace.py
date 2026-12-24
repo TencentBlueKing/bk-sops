@@ -28,9 +28,8 @@ from django.test.utils import CaptureQueriesContext
 from opentelemetry.proto.collector.trace.v1 import trace_service_pb2, trace_service_pb2_grpc
 from pipeline.eri.models import State
 
-from gcloud.analysis_statistics.models import TaskExecutionTrace
 from gcloud.analysis_statistics.tasks import report_execution_trace
-from gcloud.analysis_statistics.trace_context import capture, record_start, request_context
+from gcloud.analysis_statistics.trace_context import record_start, request_context
 from gcloud.tests.analysis_statistics.test_execution_trace import TraceFixtures, activity
 
 
@@ -73,7 +72,6 @@ class TraceLoad(TraceFixtures, TransactionTestCase):
                     for i in range(offset, min(offset + 500, count))
                 ]
             )
-        capture(self.request, task=task)
         record_start(task, request_context(self.request))
         return task.pk
 
@@ -89,15 +87,9 @@ class TraceLoad(TraceFixtures, TransactionTestCase):
         receiver = Receiver()
         ready = Barrier(workers)
 
-        def sqlite_write_transaction(execute, sql, params, many, context):
-            # SQLite 不支持行锁。先申请写事务，避免多个读事务同时升级时直接报错。
-            if connection.vendor == "sqlite" and sql == "BEGIN":
-                sql = "BEGIN IMMEDIATE"
-            return execute(sql, params, many, context)
-
         def export(pk):
             try:
-                with connection.execute_wrapper(sqlite_write_transaction), CaptureQueriesContext(connection) as queries:
+                with CaptureQueriesContext(connection) as queries:
                     ready.wait(timeout=30)
                     started = time.monotonic()
                     report_execution_trace(pk)
@@ -121,7 +113,6 @@ class TraceLoad(TraceFixtures, TransactionTestCase):
         self.assertEqual(receiver.nodes, workers * count)
         self.assertEqual(receiver.summaries, workers)
         self.assertEqual(receiver.totals, [15] * workers)
-        self.assertEqual(TaskExecutionTrace.objects.filter(task_id__in=ids, reported_at__isnull=False).count(), workers)
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
         print(
             f"TRACE_BENCH {workers}x{count} wall={wall:.3f}s per_task_seconds_selects={results} "
