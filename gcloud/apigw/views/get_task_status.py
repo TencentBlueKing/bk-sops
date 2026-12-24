@@ -86,17 +86,18 @@ def get_task_status(request, task_id, project_id):
         return result
 
     # add node name
-    if "name" not in result["data"]:
-        try:
-            add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"].get("children", {}))
-        except Exception as e:
-            message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
-            logger.exception(message)
-            return {
-                "result": False,
-                "message": message,
-                "code": err_code.UNKNOWN_ERROR.code,
-            }
+    if "name" not in result["data"] and result["data"].get("children"):
+        if task.pipeline_instance.execution_snapshot_id is not None:
+            try:
+                add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"]["children"])
+            except Exception as e:
+                message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
+                logger.exception(message)
+                return {
+                    "result": False,
+                    "message": message,
+                    "code": err_code.UNKNOWN_ERROR.code,
+                }
 
     if with_failed_node_info or with_auto_retry_status:
         try:

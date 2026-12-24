@@ -615,7 +615,13 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             task_status = get_subprocess_status(task_status, subprocess_id)
 
         # subprocess not been executed
-        task_status = task_status or self._created_status()
+        if not task_status:
+            return {
+                "result": True,
+                "data": self._created_status(),
+                "message": "",
+                "code": err_code.SUCCESS.code,
+            }
 
         if with_new_status:
             # 遍历树，获取需要进行状态优化的节点，标记哪些节点具有独立子流程

@@ -67,3 +67,32 @@ class GetTaskStatusCreatedIsolationTestCase(TestCase):
         self.assertNotIn("name", second_result["data"])
         self.assertEqual(second_result["data"]["children"], {})
         self.assertNotIn("name", TaskCommandDispatcher.CREATED_STATUS)
+
+    def test_v2_unexecuted_subprocess_with_new_status_returns_isolated_created_status(self):
+        pipeline_instance = MagicMock()
+        pipeline_instance.is_expired = False
+        pipeline_instance.is_started = True
+        pipeline_instance.instance_id = "root_1"
+        type(pipeline_instance).execution_data = mock.PropertyMock(side_effect=AssertionError("should not read"))
+
+        states_result = MagicMock()
+        states_result.__bool__.return_value = True
+        states_result.data = {"root_1": {"id": "root_1", "state": "RUNNING", "children": {}}}
+
+        with mock.patch(
+            "gcloud.taskflow3.domains.dispatchers.task.bamboo_engine_api.get_pipeline_states",
+            return_value=states_result,
+        ):
+            dispatcher = TaskCommandDispatcher(
+                engine_ver=2, taskflow_id=1, pipeline_instance=pipeline_instance, project_id=1
+            )
+            first_result = dispatcher.get_task_status(subprocess_id="sub_missing", with_new_status=True)
+            first_result["data"]["name"] = "sub_task"
+            second_result = dispatcher.get_task_status(subprocess_id="sub_missing", with_new_status=True)
+
+        self.assertTrue(first_result["result"])
+        self.assertEqual(second_result["data"]["state"], "CREATED")
+        self.assertNotIn("name", second_result["data"])
+        self.assertEqual(second_result["data"]["children"], {})
+        self.assertNotIn("name", TaskCommandDispatcher.CREATED_STATUS)
+        self.assertEqual(TaskCommandDispatcher.CREATED_STATUS["children"], {})
