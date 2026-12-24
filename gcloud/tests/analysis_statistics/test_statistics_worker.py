@@ -25,7 +25,8 @@ from celery.contrib.testing.app import setup_default_app
 from celery.contrib.testing.worker import start_worker
 from celery.result import allow_join_result
 from django.conf import settings
-from django.test import TestCase, override_settings
+from django.contrib import admin
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 from pipeline.contrib.statistics import tasks as old_tasks
 from pipeline.contrib.statistics.models import (
@@ -197,12 +198,27 @@ class StatisticsWorkerTest(TestCase):
             for result in running:
                 result.get(timeout=5)
 
+    def test_migration_admin_defaults_off_and_preserves_existing_switch(self):
+        self.assertTrue(MigrateLog().migrate_switch)
+        request = RequestFactory().get("/")
+        model_admin = admin.site._registry[MigrateLog]
+        form = model_admin.get_form(request)
+        self.assertIs(form()["migrate_switch"].value(), False)
+        unchecked = form(data={"migrate_num_once": 500})
+        self.assertTrue(unchecked.is_valid(), unchecked.errors)
+        self.assertFalse(unchecked.save().migrate_switch)
+        checked = form(data={"migrate_num_once": 500, "migrate_switch": "on"})
+        self.assertTrue(checked.is_valid(), checked.errors)
+        log = checked.save()
+        self.assertTrue(log.migrate_switch)
+        edit_form = model_admin.get_form(request, obj=log)
+        self.assertIs(edit_form(instance=log)["migrate_switch"].value(), True)
+
     def test_migration_requires_explicit_enable_and_finishes_empty_tables(self):
         with self.assertNumQueries(1):
             migrate_schedule()
         self.assertFalse(MigrateLog.objects.exists())
-        log = MigrateLog.objects.create(pk=1)
-        self.assertFalse(log.migrate_switch)
+        log = MigrateLog.objects.create(pk=1, migrate_switch=False)
         with self.assertNumQueries(1):
             migrate_schedule()
         log.migrate_switch = True
