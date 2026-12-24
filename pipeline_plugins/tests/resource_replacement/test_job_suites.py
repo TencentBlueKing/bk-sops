@@ -48,6 +48,13 @@ class JobLocalContentUploadSuiteTestCase(TestCase):
         self.PIPELINE_TREE["activities"][local_base.FIRST_ACT_ID]["component"] = self.COMPONENT
         super().setUp()
 
+    def test_unassigned_cloud_is_not_offset(self):
+        suite = suites.JobLocalContentUploadSuite(base.SuiteMeta({}, 10000, {}), local_base.DBMockHelper(None, "", ""))
+        self.assertEqual(
+            suite.to_new_ip_list_str_or_raise("-1:127.0.0.1,90000001:127.0.0.1,0:127.0.0.1,1:127.0.0.1"),
+            "-1:127.0.0.1\n90000001:127.0.0.1\n0:127.0.0.1\n10001:127.0.0.1",
+        )
+
     def test_do(self):
         suite_meta: base.SuiteMeta = base.SuiteMeta(
             self.PIPELINE_TREE, offset=10000, old_biz_id__new_biz_info_map=local_base.OLD_BIZ_ID__NEW_BIZ_INFO_MAP
