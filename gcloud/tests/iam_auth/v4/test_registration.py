@@ -1,11 +1,13 @@
 import copy
 import importlib
+import json
 from unittest import mock
 
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import migrations
 from django.test import SimpleTestCase, override_settings
+from requests import Response
 
 from gcloud.iam_auth.api_v4.resources import (
     BatchCreateActionResource,
@@ -22,7 +24,12 @@ from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError, IAMV4Unavailable
 from gcloud.iam_auth.management.commands import register_iam_v4_model as model_command
 from gcloud.iam_auth.management.commands import register_iam_v4_roles as role_command
-from gcloud.iam_auth.model_registration import _sync_system, register_base_model, validate_created_ids
+from gcloud.iam_auth.model_registration import (
+    _sync_system,
+    ensure_switch_model,
+    register_base_model,
+    validate_created_ids,
+)
 from gcloud.iam_auth.model_validation import load_models, validate_models
 
 
@@ -30,6 +37,45 @@ from gcloud.iam_auth.model_validation import load_models, validate_models
 class BaseModelRegistrationContractTest(SimpleTestCase):
     def setUp(self):
         self.model, self.roles = load_models()
+
+    @staticmethod
+    def system_response(status, body):
+        response = Response()
+        response.status_code = status
+        response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+        return response
+
+    @override_settings(BK_IAM_V4_API_URL="https://iam.example.test/stage")
+    @mock.patch("requests.sessions.Session.send")
+    def test_invalid_system_lookup_never_writes(self, send):
+        cases = [
+            (404, b"<html>Not Found</html>"),
+            (404, {"code": 404, "message": "route not found"}),
+            (404, {"error": {"code": "ROUTE_NOT_FOUND", "message": "route missing"}}),
+            (404, {"error": {"code": "NOT_FOUND"}}),
+            (404, {"error": {"message": "missing code"}}),
+            (403, {"error": {"code": "DENIED", "message": "denied"}}),
+            (204, b""),
+            (200, {"data": None}),
+        ]
+        for status, body in cases:
+            with self.subTest(status=status, body=body):
+                send.reset_mock()
+                send.return_value = self.system_response(status, body)
+                with self.assertRaises((IAMV4ProtocolError, IAMV4Unavailable)):
+                    ensure_switch_model("tenant-a")
+                self.assertEqual([call.args[0].method for call in send.call_args_list], ["GET"])
+
+    @override_settings(BK_IAM_V4_API_URL="https://iam.example.test/stage", IAM_V4_SYSTEM_MANAGERS=("admin",))
+    @mock.patch("requests.sessions.Session.send")
+    def test_iam_not_found_allows_initial_creation(self, send):
+        model, _ = load_models()
+        send.side_effect = [
+            self.system_response(404, {"error": {"code": "NOT_FOUND", "message": "system not found"}}),
+            self.system_response(201, {"data": model["system"]}),
+        ]
+        self.assertEqual(_sync_system("tenant-a", model["system"]), "created")
+        self.assertEqual([call.args[0].method for call in send.call_args_list], ["GET", "POST"])
 
     def test_gateway_model_contains_only_v4_contract_objects(self):
         self.assertEqual(set(self.model), {"system", "resource_types", "actions"})
@@ -241,9 +287,9 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
 
 
 @override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test")
-@override_settings(IAM_VERSION="v4", IAM_VERSION_EXPLICIT=False)
+@override_settings(IAM_VERSION="v4")
 class MigrationAndRegistrationCommandTest(SimpleTestCase):
-    def test_legacy_v3_migrations_are_noops_without_sdk_imports(self):
+    def test_migrations_do_not_write_to_iam(self):
         migration_names = [
             "0001_initial",
             "0002_bk_sops_202007091136",
@@ -260,59 +306,16 @@ class MigrationAndRegistrationCommandTest(SimpleTestCase):
             "0013_bk_sops_202203010917",
             "0014_bk_sops_202209211105",
             "0015_bk_sops_202212122120",
+            "0016_bk_sops_iam_v4_model",
+            "0017_retry_bk_sops_iam_v4_model",
+            "0018_sync_bk_sops_iam_v4_roles",
+            "0019_sync_bk_sops_iam_v4_role_metadata",
         ]
         for migration_name in migration_names:
             with self.subTest(migration=migration_name):
                 migration = importlib.import_module("bksops_iam_migrations.migrations.{}".format(migration_name))
                 self.assertFalse(hasattr(migration, "IAMMigrator"))
                 self.assertIs(migration.Migration.operations[0].code, migrations.RunPython.noop)
-
-    def test_migration_0016_uses_gateway_registrar_instead_of_iam_sdk(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-        self.assertFalse(hasattr(migration, "IAMMigrator"))
-
-    def test_migration_honors_existing_iam_skip_switch(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(BK_IAM_SKIP=True), mock.patch.object(migration, "register_base_model") as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_not_called()
-
-    def test_migration_does_not_treat_false_string_as_skip(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0016_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP="False"), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_corrective_migration_retries_registration_after_0016(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0017_retry_bk_sops_iam_v4_model")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_base_model"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_migration_0018_synchronizes_roles_without_rewriting_base_model(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0018_sync_bk_sops_iam_v4_roles")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_roles"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
-
-    def test_migration_0019_synchronizes_corrected_role_metadata(self):
-        migration = importlib.import_module("bksops_iam_migrations.migrations.0019_sync_bk_sops_iam_v4_role_metadata")
-        with override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="tenant-a", BK_IAM_SKIP=False), mock.patch.object(
-            migration, "register_roles"
-        ) as registrar:
-            migration.forward_func(None, None)
-        registrar.assert_called_once_with("tenant-a")
 
     @mock.patch.object(model_command, "register_base_model")
     def test_model_dry_run_validates_without_writing_iam(self, registrar):

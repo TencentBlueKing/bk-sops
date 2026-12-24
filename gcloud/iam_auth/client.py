@@ -24,7 +24,10 @@ def _chunks(items, chunk_size):
 
 def _api_request(resource, payload, allow_not_found=False):
     try:
-        return resource.request(payload)
+        result = resource.request(payload)
+        if allow_not_found and result is None:
+            raise IAMV4ProtocolError("IAM V4 system lookup returned empty data")
+        return result
     except IAMV4Error:
         raise
     except APIRequestError as error:
@@ -35,6 +38,16 @@ def _api_request(resource, payload, allow_not_found=False):
         error_code = data.get("code") if isinstance(data, dict) else None
         error_message = data.get("message") if isinstance(data, dict) else None
         request_id = data.get("request_id", "") if isinstance(data, dict) else ""
+        # 查询系统时只接受明确的未找到错误，网关路由或其他 404 不能触发创建。
+        if (
+            allow_not_found
+            and status_code == 404
+            and error_code in ("NOT_FOUND", "SYSTEM_NOT_FOUND", "RESOURCE_NOT_FOUND")
+            and data.get("has_error_message")
+            and isinstance(error_message, str)
+            and error_message.strip()
+        ):
+            return None
         logger.error(
             "IAM V4 gateway request failed: resource=%s method=%s action=%s status_code=%s "
             "error_code=%s error_message=%s request_id=%s",
@@ -46,8 +59,6 @@ def _api_request(resource, payload, allow_not_found=False):
             error_message,
             request_id,
         )
-        if allow_not_found and status_code == 404:
-            return None
         raise IAMV4Unavailable(request_id=request_id) from error
     except Exception as error:
         logger.exception(

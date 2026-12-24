@@ -413,9 +413,8 @@ DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-# 未指定版本时，保留原来的 V4 部署注册流程。显式选择 V4 时先检查 IAM 已迁移的模型。
+# 默认与显式 V4 使用相同的发布检查，保留已迁移的模型。
 IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
-IAM_VERSION_EXPLICIT = "BKAPP_IAM_VERSION" in os.environ
 BK_IAM_SYSTEM_ID = BK_APP_CODE
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
