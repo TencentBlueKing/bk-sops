@@ -12,33 +12,36 @@
 <template>
     <div :class="['long-text-viewer', { 'full-status': isFullScreen }]">
         <div class="text-toolbar">
-            <!-- 与 SOPS 其他切换一致：bk-button-group + is-selected；图标操作与 FullCodeEditor 一致：bk-icon + tooltip -->
-            <div v-if="isMarkdown && !previewUnavailable" class="bk-button-group">
-                <bk-button size="small" :class="{ 'is-selected': !showRaw }" @click="showRaw = false">{{ $t('预览') }}</bk-button>
-                <bk-button size="small" :class="{ 'is-selected': showRaw }" @click="showRaw = true">{{ $t('原文') }}</bk-button>
+            <div class="text-title"><slot name="title"></slot></div>
+            <div class="text-actions">
+                <div v-if="isMarkdown && !previewUnavailable" class="bk-button-group">
+                    <bk-button size="small" :class="{ 'is-selected': !showRaw }" @click="showRaw = false">{{ $t('预览') }}</bk-button>
+                    <bk-button size="small" :class="{ 'is-selected': showRaw }" @click="showRaw = true">{{ $t('原文') }}</bk-button>
+                </div>
+                <i
+                    class="bk-icon icon-copy tool-icon"
+                    v-bk-tooltips="{ boundary: 'window', content: $t('复制原文') }"
+                    @click="onCopy">
+                </i>
+                <i
+                    :class="['bk-icon', 'tool-icon', isFullScreen ? 'icon-un-full-screen' : 'icon-full-screen']"
+                    v-bk-tooltips="{ boundary: 'window', content: isFullScreen ? $t('退出') : $t('全屏') }"
+                    @click="toggleFullScreen">
+                </i>
             </div>
-            <i
-                class="bk-icon icon-copy tool-icon"
-                v-bk-tooltips="{ boundary: 'window', content: $t('复制原文') }"
-                @click="onCopy">
-            </i>
-            <i
-                :class="['bk-icon', 'tool-icon', isFullScreen ? 'icon-un-full-screen' : 'icon-full-screen']"
-                v-bk-tooltips="{ boundary: 'window', content: isFullScreen ? $t('退出') : $t('全屏') }"
-                @click="toggleFullScreen">
-            </i>
         </div>
-        <div v-if="showPreview" ref="box" class="text-box agent-text" @scroll="onScroll">
+        <div v-if="showPreview" ref="box" class="text-box agent-text" v-on="scrollListeners">
             <AgentMessages
                 :key="format"
                 :events="previewEvents"
+                :has-output="!!text"
                 :reasoning-only="!isMarkdown"
                 @unavailable="previewUnavailable = true"
                 @update="scrollToEnd">
             </AgentMessages>
             <pre v-if="!isMarkdown" class="plain-text">{{ text }}</pre>
         </div>
-        <pre v-else ref="box" class="text-box" @scroll="onScroll">{{ text }}</pre>
+        <pre v-else ref="box" class="text-box" v-on="scrollListeners">{{ text }}</pre>
         <slot></slot>
     </div>
 </template>
@@ -83,6 +86,16 @@
             }
         },
         computed: {
+            scrollListeners () {
+                if (!this.follow) return {}
+                return {
+                    scroll: this.onScroll,
+                    wheel: this.onScrollInput,
+                    touchmove: this.onScrollInput,
+                    mousedown: this.onScrollInput,
+                    keydown: this.onScrollInput
+                }
+            },
             isMarkdown () {
                 return this.format === 'markdown'
             },
@@ -106,18 +119,11 @@
                 }
             },
             text: 'scrollToEnd',
-            showRaw () {
-                this.lastScrollTop = 0
-                this.scrollToEnd()
-            },
-            previewUnavailable () {
-                this.lastScrollTop = 0
-                this.scrollToEnd()
-            },
+            showRaw: 'scrollToEnd',
+            previewUnavailable: 'scrollToEnd',
             isFullScreen: 'scrollToEnd'
         },
         created () {
-            this.lastScrollTop = 0
             this.scrollFrame = null
         },
         beforeDestroy () {
@@ -157,7 +163,6 @@
                     const el = this.$refs.box
                     if (!el) return
                     el.scrollTop = el.scrollHeight
-                    this.lastScrollTop = el.scrollTop
                 }
                 if (typeof requestAnimationFrame === 'function') {
                     this.scrollFrame = requestAnimationFrame(run)
@@ -165,18 +170,18 @@
                     this.$nextTick(run)
                 }
             },
+            // 异步排版也会改变 scrollTop。只有用户上翻、触摸滚动或拖动滚动条时才暂停跟随。
+            onScrollInput (event) {
+                const el = this.$refs.box
+                if (!el || el.scrollHeight <= el.clientHeight) return
+                if (event.type === 'wheel' && event.deltaY >= 0) return
+                if (event.type === 'keydown' && !['ArrowUp', 'PageUp', 'Home'].includes(event.key)) return
+                if (event.type === 'mousedown' && (event.target !== el || event.offsetX < el.clientWidth)) return
+                this.followBottom = false
+            },
             onScroll () {
                 const el = this.$refs.box
-                if (!this.follow || !el) return
-                const { scrollTop, scrollHeight, clientHeight } = el
-                const nearBottom = scrollHeight - scrollTop - clientHeight < 20
-                if (nearBottom) {
-                    this.followBottom = true
-                } else if (scrollTop < this.lastScrollTop) {
-                    // 仅在主动向上滚动时暂停自动贴底，避免程序滚底与异步排版撑高交错导致的误判
-                    this.followBottom = false
-                }
-                this.lastScrollTop = scrollTop
+                if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 20) this.followBottom = true
             }
         }
     }
@@ -184,18 +189,54 @@
 
 <style lang="scss" scoped>
     .long-text-viewer {
+        min-width: 0;
         .text-toolbar {
             display: flex;
             align-items: center;
-            justify-content: flex-end;
-            margin-bottom: 8px;
-            .bk-button-group .bk-button {
-                height: 24px;
-                line-height: 22px;
-                min-width: auto;
+            flex-wrap: wrap;
+            gap: 6px 12px;
+            padding-bottom: 12px;
+        }
+        .text-title {
+            display: flex;
+            flex: 1 1 auto;
+            min-width: 0;
+            align-items: center;
+            gap: 8px;
+        }
+        .text-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-left: auto;
+            flex-shrink: 0;
+            white-space: nowrap;
+            .bk-button-group {
+                display: flex;
+                padding: 3px;
+                border-radius: 6px;
+                background: #eff3f9;
+                .bk-button {
+                    height: 26px;
+                    min-width: auto;
+                    padding: 0 12px;
+                    line-height: 26px;
+                    color: #465673;
+                    background: transparent;
+                    border: none;
+                    border-radius: 4px;
+                    margin: 0;
+                    &:hover {
+                        color: #3567f5;
+                    }
+                    &.is-selected {
+                        color: #3567f5;
+                        background: #fff;
+                        box-shadow: 0 1px 3px #1b3c7b12;
+                    }
+                }
             }
             .tool-icon {
-                margin-left: 16px;
                 font-size: 16px;
                 color: #979ba5;
                 cursor: pointer;
@@ -205,16 +246,17 @@
             }
         }
         .text-box {
-            max-height: 320px;
+            max-height: clamp(320px, 48vh, 560px);
+            font-size: 13px;
+            line-height: 22px;
             margin: 0;
-            padding: 8px 12px;
-            overflow-y: auto;
+            padding: 0;
+            overflow: auto;
             white-space: pre-wrap;
             word-break: normal;
             overflow-wrap: anywhere;
             font-family: inherit;
-            background: #f5f7fa;
-            border-radius: 2px;
+            background: #fff;
         }
         .plain-text {
             margin: 0;
@@ -231,19 +273,112 @@
             z-index: 3000;
             display: flex;
             flex-direction: column;
-            padding: 16px 24px;
             background: #fff;
+            .text-toolbar {
+                padding: 12px 24px;
+            }
             .text-box {
                 flex: 1;
                 max-height: none;
-                padding: 16px 24px;
-                font-size: 14px;
+                padding: 0 24px 16px;
             }
         }
         .agent-text {
             white-space: normal;
-            background: #fff;
-            border: 1px solid #dcdee5;
+            ::v-deep .ai-message-container {
+                height: auto;
+                max-height: none;
+                padding: 0;
+                overflow: visible;
+            }
+            ::v-deep .output-reasoning {
+                min-width: 0;
+                width: 100%;
+                .reasoning-title {
+                    position: sticky;
+                    top: 0;
+                    z-index: 1;
+                    box-shadow: 0 0 0 6px #fff;
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    height: 34px;
+                    width: 100%;
+                    padding: 0 12px;
+                    background: #f5f7fc;
+                    border: none;
+                    border-radius: 6px;
+                    color: #465477;
+                    font-size: 12px;
+                    font-weight: 500;
+                    white-space: nowrap;
+                    cursor: pointer;
+                    &::before {
+                        content: '';
+                        flex: 0 0 18px;
+                        height: 18px;
+                        background: url('~@/assets/images/output-spark.svg') center / contain no-repeat;
+                    }
+                    &:hover {
+                        background-color: #edf2fc;
+                    }
+                    &.active {
+                        color: #405bff;
+                    }
+                    .bk-icon {
+                        font-size: 16px;
+                    }
+                }
+                .reasoning-excerpt {
+                    padding-left: 14px;
+                    border-left: 1px solid #dce3ef;
+                    text-overflow: ellipsis;
+                    overflow: hidden;
+                    font-weight: normal;
+                    color: #627592;
+                }
+                .reasoning-text {
+                    padding: 10px 13px 0;
+                    .ai-markdown-body {
+                        font-size: 13px;
+                        line-height: 22px;
+                        color: #42526d;
+                        overflow-wrap: anywhere;
+                    }
+                }
+            }
+            ::v-deep .ai-assistant-message {
+                p, li {
+                    font-size: 13px;
+                    line-height: 22px;
+                }
+                h1, h2, h3 {
+                    font-size: 15px;
+                    line-height: 24px;
+                    border-bottom: none;
+                    padding: 0;
+                    margin-bottom: 8px;
+                }
+                h1 {
+                    font-size: 16px;
+                }
+                li::marker {
+                    color: #7797d9;
+                }
+                ul > li {
+                    list-style: disc;
+                }
+                ol > li {
+                    list-style: decimal;
+                }
+                pre, table {
+                    max-width: 100%;
+                    overflow-x: auto;
+                }
+                table {
+                    display: block;
+                }
+            }
         }
     }
 </style>

@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 const source = await readFile(new URL('../src/utils/outputStream.js', import.meta.url), 'utf8')
-const { default: OutputStream, previewRefreshDelay } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+const { default: OutputStream, latestOutputLine, previewExecutionChanged, previewOutputConfig, previewRefreshDelay } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
-function setup (t) {
+function setup (t, outputAliases) {
     globalThis.window = { SITE_URL: '/' }
     globalThis.EventSource = class {
         constructor (url) { this.url = url }
@@ -15,7 +15,7 @@ function setup (t) {
     }
     const timers = []
     t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, delay }))
-    const stream = new OutputStream({ url: 'preview?loop=1', onChange () {} })
+    const stream = new OutputStream({ url: 'preview?loop=1', outputAliases, onChange () {} })
     stream.open()
     t.after(() => {
         stream.close()
@@ -122,4 +122,51 @@ test('bounds refreshes for stale running detail and stops on fresh or unrelated 
         assert.equal(previewRefreshDelay({ ...running, output_stream_enabled: false }, terminal, 0), undefined)
     }
     assert.equal(previewRefreshDelay(running, running, 0), undefined)
+})
+
+test('tracks completed loops and retries even when polling missed RUNNING', () => {
+    const last = { state: 'FINISHED', loop: 1, retry: 0 }
+    assert.equal(previewExecutionChanged({ ...last }, last), false)
+    for (const change of [{ loop: 2 }, { retry: 1 }, { skip: true }, { state: 'RUNNING' }]) {
+        assert.equal(previewExecutionChanged({ ...last, ...change }, last), true)
+    }
+})
+
+test('uses the node output alias for both streamed content and its media type', (t) => {
+    const constants = {
+        '${report}': { source_type: 'component_outputs', source_info: { a: ['output'] } },
+        '${other}': { source_type: 'component_outputs', source_info: { b: ['output'] } }
+    }
+    const outputs = [{ key: 'output', mediaType: 'text/markdown' }, { key: 'note', mediaType: 'text/plain' }]
+    const { outputAliases, outputMediaTypes } = previewOutputConfig(outputs, constants, 'a')
+    assert.deepEqual(outputMediaTypes, { report: 'text/markdown', note: 'text/plain' })
+    const { stream } = setup(t, outputAliases)
+    stream.source.emit('ready', {})
+    assert.equal(stream.state.key, 'report')
+    stream.source.emit('ready', { output_key: 'note' })
+    assert.equal(stream.state.key, 'note')
+})
+
+test('keeps a bounded guide excerpt and switches from thinking to output without mixing them', (t) => {
+    const { stream } = setup(t)
+    stream.source.emit('ready', {})
+    stream.source.emit('agui', { type: 'THINKING_TEXT_MESSAGE_CONTENT', delta: '思'.repeat(200) })
+    assert.equal(stream.state.excerpt, '思'.repeat(96))
+    assert.equal(stream.state.thinking, true)
+    assert.equal(stream.state.text, '')
+    stream.source.emit('agui', chunk)
+    stream.source.emit('agui', { type: 'TEXT_MESSAGE_CHUNK', delta: '第二段' })
+    assert.equal(stream.state.thinking, false)
+    assert.equal(stream.state.excerpt, '第一段第二段')
+    stream.source.emit('ready', {})
+    stream.source.emit('agui', { type: 'THINKING_TEXT_MESSAGE_CONTENT', delta: '重放' })
+    assert.equal(stream.state.excerpt, '第一段第二段')
+    stream.source.emit('agui', { ...chunk, delta: '第一段第二段第三段' })
+    assert.equal(stream.state.excerpt, '第一段第二段第三段')
+})
+
+test('shows the most recent line, including the tail of a long line', () => {
+    assert.equal(latestOutputLine(), '')
+    assert.equal(latestOutputLine('第一段\n\n## 巡检结果\n'), '巡检结果')
+    assert.equal(latestOutputLine('第一段\n' + '完成'.repeat(30)), '…' + '完成'.repeat(16))
 })

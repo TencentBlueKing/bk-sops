@@ -13,14 +13,45 @@ export const OUTPUT_STREAM_PROTOCOL = 'agui-sse-v1'
 export const RETRY_DELAYS = [1000, 2000, 4000]
 export const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 
+// 快速循环或重试可能在两次轮询间完成，前后状态相同也要跟进新的执行记录。
+export function previewExecutionChanged (current, previous) {
+    return current.loop !== previous.loop || current.retry !== previous.retry
+        || current.skip !== previous.skip || current.error_ignored !== previous.error_ignored
+        || (current.state !== previous.state && [current.state, previous.state].includes('RUNNING'))
+}
+
+// 与节点详情的 _format_outputs 一致，勾选为全局变量的输出使用变量名展示。
+export function previewOutputConfig (outputs, constants, nodeId) {
+    const outputAliases = Object.create(null)
+    const outputMediaTypes = {}
+    for (const [name, variable] of Object.entries(constants || {})) {
+        if (variable?.source_type !== 'component_outputs') continue
+        const key = variable.source_info?.[nodeId]?.[0]
+        if (key) outputAliases[key] = name.slice(2, -1)
+    }
+    for (const { key, mediaType } of outputs) {
+        if (mediaType) outputMediaTypes[outputAliases[key] || key] = mediaType
+    }
+    return { outputAliases, outputMediaTypes }
+}
+
 // 仅在实时状态已结束、同一节点的详情仍在运行时补查，避免重复拉取正式输出。
 export function previewRefreshDelay (detail, current, retry) {
     if (!detail.output_stream_enabled || detail.id !== current.id || detail.state !== 'RUNNING') return
     if (['FINISHED', 'FAILED', 'SKIP'].includes(current.state)) return RETRY_DELAYS[retry]
 }
 
+// 顶部空间有限，优先展示最新一行，长行保留末尾，避免一直看到同一段开头。
+export function latestOutputLine (text = '') {
+    const tail = text.slice(-96).trimEnd()
+    const line = tail.slice(tail.lastIndexOf('\n') + 1).trim().replace(/^#{1,6}\s+/, '')
+    const chars = Array.from(line)
+    return chars.length > 32 ? '…' + chars.slice(-32).join('') : line
+}
+
 export default class OutputStream {
-    constructor ({ url, onChange }) {
+    constructor ({ url, onChange, outputAliases }) {
+        this.outputAliases = outputAliases
         this.url = url
         this.onChange = onChange
         this.source = null
@@ -55,7 +86,8 @@ export default class OutputStream {
             if (!resumed) this.lastSequence = ''
             // 续传退回全量回放时，追上已显示的内容后再切换。
             this.replay = !resumed && this.state.events.length ? { events: [], text: '' } : null
-            this.update({ key: key || 'output', status: 'streaming' })
+            const outputKey = key || 'output'
+            this.update({ key: this.outputAliases?.[outputKey] || outputKey, status: 'streaming' })
         })
         // 新一轮开始（RUN_STARTED）：同样等第一段内容到达再清空，避免画面闪空
         on('reset', () => {
@@ -106,8 +138,15 @@ export default class OutputStream {
         events.push(Object.freeze(event))
         const isText = ['TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_CHUNK'].includes(event.type)
         const text = target.text + (isText ? event.delta || '' : '')
+        // 引导只保留最近一小段，重放追平前不覆盖当前摘录，正文不拼接思考内容。
+        let { thinking, excerpt = '' } = target
+        const isThought = event.type === 'THINKING_TEXT_MESSAGE_CONTENT'
+        if ((isThought || isText) && event.delta) {
+            excerpt = ((thinking === isThought ? excerpt : '') + event.delta).slice(-96)
+            thinking = isThought
+        }
         if (this.replay) {
-            this.replay.text = text
+            Object.assign(this.replay, { text, thinking, excerpt })
             if (this.replay.newTurn) {
                 if (!text && !(event.type === 'THINKING_TEXT_MESSAGE_CONTENT' && event.delta)) return
             } else if (this.state.text ? text.length < this.state.text.length : events.length < this.state.events.length) {
@@ -115,7 +154,7 @@ export default class OutputStream {
             }
             this.replay = null
         }
-        this.update({ events, text })
+        this.update({ events, text, thinking, excerpt })
     }
 
     update (patch) {

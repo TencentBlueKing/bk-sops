@@ -13,12 +13,53 @@
  * 小鲸消息渲染（Vue3）：AG-UI 事件经 chat-helper 的 AGUIProtocol 转成消息，用 chat-x 的 MessageRender 逐条渲染，
  * 与小鲸对话中的思考过程、正文（Markdown、代码块高亮等）显示一致。只读：不连接 Agent，不发送、不停止。
  */
-import { createApp, h, nextTick } from '@blueking/bkui-library'
+import { createApp, h, nextTick, ref, watch } from '@blueking/bkui-library'
 import { AGUIProtocol, useMessage } from '@blueking/chat-helper'
-import { MessageRender } from '@blueking/chat-x'
+import { ContentRender, MessageRender, MessageRole, MessageStatus, formatDuration } from '@blueking/chat-x'
+import i18n from '@/config/i18n'
+import { latestOutputLine } from '@/utils/outputStream.js'
 import '@blueking/chat-x/dist/index.css'
 
 export default function mountAgentMessages (el) {
+    const hasOutput = ref(false)
+    // 思考和正文沿用小鲸的 Markdown 渲染。只在正文首次出现时收起，后续片段不打断用户查看。
+    const Reasoning = {
+        props: { message: Object },
+        setup (props) {
+            const expanded = ref(!hasOutput.value)
+            watch(hasOutput, value => {
+                expanded.value = !value
+            })
+            return () => {
+                const { status, content, duration } = props.message
+                const parts = Array.isArray(content) ? content : [content]
+                const active = !hasOutput.value && status === MessageStatus.Streaming
+                const label = status === MessageStatus.Error ? '思考失败' : (active ? '思考中' : '思考过程')
+                const excerpt = active
+                    ? latestOutputLine(parts[parts.length - 1])
+                    : parts[0]?.slice(0, 96).trim().split(/[\n。！？]/)[0]
+                return h('div', { class: 'output-reasoning' }, [
+                    h('button', {
+                        type: 'button',
+                        class: ['reasoning-title', { active }],
+                        'aria-expanded': expanded.value,
+                        title: duration ? i18n.t('耗时') + ' ' + formatDuration(duration) : '',
+                        onClick: () => {
+                            expanded.value = !expanded.value
+                        }
+                    }, [
+                        i18n.t(label),
+                        h('i', { class: ['bk-icon', expanded.value ? 'icon-angle-down' : 'icon-angle-right'] }),
+                        excerpt && h('span', { class: 'reasoning-excerpt' }, excerpt)
+                    ]),
+                    expanded.value && h('div', { class: 'reasoning-text' }, parts.map((part, index) => {
+                        return h(ContentRender, { key: index, content: part })
+                    }))
+                ])
+            }
+        }
+    }
+
     const messageModule = useMessage({})
     let protocol = new AGUIProtocol()
     protocol.injectMessageModule(messageModule)
@@ -27,6 +68,9 @@ export default function mountAgentMessages (el) {
     const app = createApp({
         render: () => h('div', { class: 'ai-message-container' }, [
             h('div', { class: 'message-group-messages' }, messageModule.list.value.map((message, index) => {
+                if (message.role === MessageRole.Reasoning) {
+                    return h(Reasoning, { key: message.uid || message.id || index, message })
+                }
                 return h(MessageRender, { key: message.messageId || index, message })
             }))
         ])
@@ -34,6 +78,7 @@ export default function mountAgentMessages (el) {
     app.mount(el)
 
     return {
+        hasOutput,
         push (event) {
             protocol.onMessage(event)
         },

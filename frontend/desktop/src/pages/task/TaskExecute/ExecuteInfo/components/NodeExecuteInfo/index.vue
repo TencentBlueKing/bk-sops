@@ -10,6 +10,7 @@
             <bk-tab-panel name="history" v-if="!isBranchCondition" :label="$t('操作历史')"></bk-tab-panel>
             <bk-tab-panel name="log" v-if="!isBranchCondition" :label="$t('调用日志')"></bk-tab-panel>
         </bk-tab>
+        <OutputPreviewGuide v-if="previewGuide" :guide="previewGuide" />
         <div class="scroll-area">
             <TaskCondition
                 v-if="isBranchCondition"
@@ -65,6 +66,7 @@
                     :node-detail-config="nodeDetailConfig"
                     :not-performed-sub-node="notPerformedSubNode"
                     :is-sub-process-node="isSubProcessNode"
+                    @preview-guide="previewGuide = $event"
                     @onTabChange="onTabChange">
                 </ExecuteRecord>
                 <ExecuteInfoForm
@@ -99,11 +101,12 @@
 </template>
 
 <script>
-    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
+    import { OUTPUT_STREAM_PROTOCOL, previewOutputConfig } from '@/utils/outputStream.js'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
     import NodeOperationFlow from './components/NodeOperationFlow.vue'
+    import OutputPreviewGuide from '@/components/common/OutputPreviewGuide.vue'
     import ExecuteRecord from './components/ExecuteRecord/index.vue'
     import NodeLog from './components/NodeLog.vue'
     import ExecuteInfoForm from './components/ExecuteInfoForm.vue'
@@ -114,6 +117,7 @@
         components: {
             NodeOperationFlow,
             ExecuteRecord,
+            OutputPreviewGuide,
             NodeLog,
             ExecuteInfoForm,
             TaskCondition
@@ -186,6 +190,7 @@
                 randomKey: null,
                 isRecordLoading: false,
                 curActiveTab: 'record',
+                previewGuide: null,
                 loop: 1,
                 theExecuteTime: undefined,
                 theExecuteRecord: 0,
@@ -427,16 +432,13 @@
                 } else {
                     failInfo = this.transformFailInfo(record.ex_data)
                 }
-                const outputMediaTypes = {}
-                if (outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) {
-                    for (const { key, mediaType } of this.pluginOutputs) {
-                        if (mediaType) outputMediaTypes[key] = mediaType
-                    }
-                }
+                const preview = outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL
+                    ? previewOutputConfig(this.pluginOutputs, this.pipelineTree.constants, this.nodeDetailConfig.node_id)
+                    : {}
                 return {
                     ...record,
                     outputStreamCapability,
-                    outputMediaTypes,
+                    ...preview,
                     renderData,
                     renderConfig: this.renderConfig,
                     constants,
@@ -652,6 +654,7 @@
             },
             onSelectExecuteTime (time) {
                 this.theExecuteTime = time
+                if (this.executeRecord.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) this.executeRecord = {}
                 this.$emit('onSelectExecuteTime', time)
                 this.randomKey = new Date().getTime()
             },
