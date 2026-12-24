@@ -29,13 +29,15 @@
                 type: Array,
                 default: () => []
             },
+            hasOutput: Boolean,
             reasoningOnly: {
                 type: Boolean,
                 default: false
             }
         },
         watch: {
-            events: 'sync'
+            events: 'sync',
+            hasOutput: 'sync'
         },
         mounted () {
             // 小鲸组件流式时频繁滚动，容易触发 bk-magic-vue 残留的 scroll 监听报错
@@ -67,6 +69,7 @@
             sync () {
                 const { view, events } = this
                 if (!view) return
+                view.hasOutput.value = this.hasOutput
                 if (events !== this.renderedEvents || events.length < this.renderedCount) {
                     view.clear()
                     this.renderedEvents = events

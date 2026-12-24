@@ -213,6 +213,7 @@
     import { mapActions, mapMutations, mapState } from 'vuex'
     import axios from 'axios'
     import tools from '@/utils/tools.js'
+    import { formatCanvasData } from '@/utils/checkDataType.js'
     import { TASK_STATE_DICT } from '@/constants/index.js'
     import TemplateCanvas from '@/components/common/TemplateCanvas/index.vue'
     import ModifyParams from './ModifyParams.vue'
@@ -430,26 +431,7 @@
                 })
             },
             canvasData () {
-                const { line, location, gateways, activities } = this.pipelineData
-                const branchConditions = {}
-                for (const gKey in gateways) {
-                    const item = gateways[gKey]
-                    if (item.conditions) {
-                        branchConditions[item.id] = Object.assign({}, item.conditions)
-                    }
-                    if (item.default_condition) {
-                        const nodeId = item.default_condition.flow_id
-                        branchConditions[item.id][nodeId] = item.default_condition
-                    }
-                }
-                return {
-                    lines: line,
-                    locations: location.map(item => {
-                        const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-                        return { ...item, mode: 'execute', checked: true, code, ready: true }
-                    }),
-                    branchConditions
-                }
+                return formatCanvasData('execute', this.pipelineData)
             },
             previewData () {
                 return tools.deepClone(this.pipelineData)

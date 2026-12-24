@@ -13,54 +13,55 @@
         </div>
         <NoData v-if="!isExecuted && isExpand" :message="$t('暂无输出')"></NoData>
         <template v-else-if="!adminView && isExpand">
-            <table class="operation-table outputs-table" v-if="!isShowOutputOrigin">
-                <thead>
-                    <tr>
-                        <th class="output-name">{{ $t('参数名') }}</th>
-                        <th class="output-key">{{ $t('参数Key') }}</th>
-                        <th class="output-value">{{ $t('参数值') }}</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <!-- 第三方插件长文本（含流式输出）排在最前：本行放参数名、Key 和流式状态，下一行整行显示内容 -->
-                    <template v-for="output in longTextOutputs">
-                        <tr :key="output.key" class="long-text-head">
+            <template v-if="!isShowOutputOrigin">
+                <LongTextViewer
+                    v-for="output in longTextOutputs"
+                    :key="output.key"
+                    ref="viewers"
+                    :text="getOutputText(output)"
+                    :events="getOutputEvents(output)"
+                    :format="getTextFormat(output)"
+                    :follow="!!output.streaming">
+                    <template #title>
+                        <span class="output-title" v-bk-overflow-tips>
+                            {{ output.name && output.name !== output.key ? output.name : defaultOutputTitle }}
+                        </span>
+                        <span class="output-label" v-bk-overflow-tips>{{ output.key }}</span>
+                        <span
+                            v-if="output.streaming && !isThinking"
+                            :class="['streaming-status', streamingOutput.status]"
+                            :title="streamingStatusText">
+                            <i v-if="streamingOutput.status === 'reconnecting'" class="common-icon-loading"></i>
+                            {{ streamingOutput.status === 'streaming' ? $t('生成中') : streamingStatusText }}
+                        </span>
+                    </template>
+                </LongTextViewer>
+                <table class="operation-table outputs-table" v-if="plainOutputs.length || !longTextOutputs.length">
+                    <thead>
+                        <tr>
+                            <th class="output-name">{{ $t('参数名') }}</th>
+                            <th class="output-key">{{ $t('参数Key') }}</th>
+                            <th class="output-value">{{ $t('参数值') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(output, index) in plainOutputs" :key="index">
                             <td class="output-name">{{ getOutputName(output) }}</td>
                             <td class="output-key">{{ output.key }}</td>
-                            <td class="output-value">
-                                <p v-if="output.streaming" :class="['streaming-status', streamingOutput.status]">
-                                    <i v-if="['streaming', 'reconnecting'].includes(streamingOutput.status)" class="common-icon-loading"></i>
-                                    {{ streamingStatusText }}
-                                </p>
+                            <td
+                                v-if="isUrl(output.value) || Array.isArray(output.value)"
+                                class="output-value"
+                                v-bk-overflow-tips
+                                v-html="getOutputValue(output)">
                             </td>
+                            <td v-else class="output-value" v-bk-overflow-tips>{{ getOutputValue(output) }}</td>
                         </tr>
-                        <tr :key="`${output.key}-text`" class="long-text-row">
-                            <td colspan="3">
-                                <LongTextViewer
-                                    :text="getOutputText(output)"
-                                    :events="getOutputEvents(output)"
-                                    :format="getTextFormat(output)"
-                                    :follow="!!output.streaming">
-                                </LongTextViewer>
-                            </td>
+                        <tr v-if="!plainOutputs.length">
+                            <td colspan="3"><no-data></no-data></td>
                         </tr>
-                    </template>
-                    <tr v-for="(output, index) in plainOutputs" :key="index">
-                        <td class="output-name">{{ getOutputName(output) }}</td>
-                        <td class="output-key">{{ output.key }}</td>
-                        <td
-                            v-if="isUrl(output.value) || Array.isArray(output.value)"
-                            class="output-value"
-                            v-bk-overflow-tips
-                            v-html="getOutputValue(output)">
-                        </td>
-                        <td v-else class="output-value" v-bk-overflow-tips>{{ getOutputValue(output) }}</td>
-                    </tr>
-                    <tr v-if="Object.keys(plainOutputs).length === 0 && !longTextOutputs.length">
-                        <td colspan="3"><no-data></no-data></td>
-                    </tr>
-                </tbody>
-            </table>
+                    </tbody>
+                </table>
+            </template>
             <full-code-editor v-else :value="outputsInfo"></full-code-editor>
         </template>
         <div class="code-block-wrap" v-else-if="isExpand">
@@ -157,11 +158,14 @@
 </script>
 
 <style lang="scss" scoped>
+    .outputs-section .long-text-viewer:not(.full-status),
+    .outputs-section .operation-table {
+        width: calc(100% - 24px);
+        margin: 13px 12px 0;
+    }
     .outputs-section .operation-table {
         flex: 1;
         table-layout: fixed;
-        width: calc(100% - 24px);
-        margin: 13px 12px 0;
         th, td {
             width: 30%;
             padding: 16px 13px;
@@ -190,24 +194,50 @@
     .no-data-wrapper {
         margin-top: 32px;
     }
-    .outputs-section .operation-table {
-        .long-text-head td {
-            padding-bottom: 0;
-            border-bottom: none;
-        }
-        .long-text-row td {
-            padding-top: 8px;
-        }
-        .streaming-status {
-            color: #979ba5;
-            &.reconnecting,
-            &.broken {
-                color: #ff9c01;
-            }
-            .common-icon-loading {
+    .output-title,
+    .output-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .output-title {
+        color: #1c2942;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    .output-label {
+        color: #8190aa;
+        font-size: 12px;
+    }
+    .streaming-status {
+        flex-shrink: 0;
+        max-width: 60%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #63656e;
+        &.streaming {
+            padding-left: 4px;
+            font-size: 12px;
+            color: #3567f5;
+            &::before {
+                content: '';
                 display: inline-block;
-                animation: loading 1.4s infinite linear;
+                width: 7px;
+                height: 7px;
+                margin: 0 8px 1px 4px;
+                border-radius: 50%;
+                background: currentColor;
+                box-shadow: 0 0 0 3px #e4edff;
             }
+        }
+        &.reconnecting,
+        &.broken {
+            color: #ff9c01;
+        }
+        .common-icon-loading {
+            display: inline-block;
+            animation: loading 1.4s infinite linear;
         }
     }
 </style>

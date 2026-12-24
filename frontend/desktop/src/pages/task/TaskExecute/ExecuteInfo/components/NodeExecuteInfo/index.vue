@@ -10,6 +10,7 @@
             <bk-tab-panel name="history" v-if="!isBranchCondition" :label="$t('操作历史')"></bk-tab-panel>
             <bk-tab-panel name="log" v-if="!isBranchCondition" :label="$t('调用日志')"></bk-tab-panel>
         </bk-tab>
+        <OutputPreviewGuide v-if="previewGuide" :guide="previewGuide" />
         <div class="scroll-area">
             <TaskCondition
                 v-if="isBranchCondition"
@@ -65,6 +66,7 @@
                     :node-detail-config="nodeDetailConfig"
                     :not-performed-sub-node="notPerformedSubNode"
                     :is-sub-process-node="isSubProcessNode"
+                    @preview-guide="previewGuide = $event"
                     @onTabChange="onTabChange">
                 </ExecuteRecord>
                 <ExecuteInfoForm
@@ -104,6 +106,7 @@
     import atomFilter from '@/utils/atomFilter.js'
     import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
     import NodeOperationFlow from './components/NodeOperationFlow.vue'
+    import OutputPreviewGuide from '@/components/common/OutputPreviewGuide.vue'
     import ExecuteRecord from './components/ExecuteRecord/index.vue'
     import NodeLog from './components/NodeLog.vue'
     import ExecuteInfoForm from './components/ExecuteInfoForm.vue'
@@ -114,6 +117,7 @@
         components: {
             NodeOperationFlow,
             ExecuteRecord,
+            OutputPreviewGuide,
             NodeLog,
             ExecuteInfoForm,
             TaskCondition
@@ -186,6 +190,7 @@
                 randomKey: null,
                 isRecordLoading: false,
                 curActiveTab: 'record',
+                previewGuide: null,
                 loop: 1,
                 theExecuteTime: undefined,
                 theExecuteRecord: 0,

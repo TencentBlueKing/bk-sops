@@ -38,6 +38,7 @@
 
 <script>
     import tools from '@/utils/tools.js'
+    import { formatCanvasData } from '@/utils/checkDataType.js'
     import TemplateCanvas from '@/components/common/TemplateCanvas/index.vue'
     import lineSuspendState from '@/mixins/lineSuspendState.js'
     export default {
@@ -77,26 +78,9 @@
         computed: {
             canvasData () {
                 if (!this.subprocessPipeline) return {}
-                const { line, location, gateways, activities } = this.subprocessPipeline
-                const branchConditions = {}
-                for (const gKey in gateways) {
-                    const item = gateways[gKey]
-                    if (item.conditions) {
-                        branchConditions[item.id] = Object.assign({}, item.conditions)
-                    }
-                    if (item.default_condition) {
-                        const nodeId = item.default_condition.flow_id
-                        branchConditions[item.id][nodeId] = item.default_condition
-                    }
-                }
                 return {
-                    lines: line,
-                    locations: location.map(item => {
-                        const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-                        return { ...item, mode: 'execute', checked: true, code, ready: true }
-                    }),
-                    gateways,
-                    branchConditions
+                    ...formatCanvasData('execute', this.subprocessPipeline),
+                    gateways: this.subprocessPipeline.gateways
                 }
             }
         },
