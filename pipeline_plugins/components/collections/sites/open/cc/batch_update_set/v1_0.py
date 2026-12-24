@@ -143,6 +143,12 @@ class CCBatchUpdateSetService(BasePluginService):
                 logger.error(message)
                 failed_update.append(message)
                 continue
+            # 未重命名时 bk_set_name 仅用于定位集群，不能把原名回写当作一次有效更新。
+            if settings.OPEN_VER == "community" and update_params.keys() == {"bk_set_name", "bk_supplier_account"}:
+                failed_update.append(
+                    _("配置平台已移除 bk_supplier_account，请为集群 {} 选择其他更新属性").format(update_params["bk_set_name"])
+                )
+                continue
             bk_set_name = update_params["bk_set_name"]
             if "bk_new_set_name" in update_params:
                 update_params["bk_set_name"] = update_params["bk_new_set_name"]

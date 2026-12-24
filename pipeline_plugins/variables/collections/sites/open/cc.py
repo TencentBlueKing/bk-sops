@@ -371,10 +371,13 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
             "bk_os_type",
             "bk_mac",
             "bk_bak_operator",
-            "bk_supplier_account",
             "bk_sn",
             "bk_cpu_module",
         ]
+        is_community = settings.OPEN_VER == "community"
+        if not is_community:
+            HOST_FIELDS.append("bk_supplier_account")
+
         username = self.pipeline_data["executor"]
         project_id = self.pipeline_data["project_id"]
         project = Project.objects.get(id=project_id)
@@ -392,6 +395,9 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
         hosts = {}
         for host in hosts_list:
             ip = host["bk_host_innerip_v6"] if host.get("bk_host_innerip_v6") in ipv6_list else host["bk_host_innerip"]
+            if is_community:
+                # 社区版 CC 7.3 不再提供此属性，保留已有流程引用的字段。
+                host.setdefault("bk_supplier_account", bk_supplier_account)
             # bk_cloud_id as a dict is not needed
             if "bk_cloud_id" in host:
                 host.pop("bk_cloud_id")

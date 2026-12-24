@@ -80,6 +80,9 @@ class CCUpdateSetServiceStatusService(BasePluginService):
 
         bk_set_ids = []
         if set_select_method in ("name", "custom"):
+            if settings.OPEN_VER == "community" and set_attr_id == "bk_supplier_account":
+                data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请修改集群筛选属性后重试"))
+                return False
             for set_name in cc_set_select:
                 cc_search_set_kwargs = {
                     "bk_biz_id": int(bk_biz_id),

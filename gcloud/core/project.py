@@ -16,7 +16,7 @@ import logging
 from django.db import IntegrityError
 
 from gcloud.conf import settings
-from gcloud.core.models import Business, Project, UserDefaultProject
+from gcloud.core.models import Business, EnvironmentVariables, Project, UserDefaultProject
 from gcloud.core.utils import get_user_business_list
 from gcloud.iam_auth.utils import get_user_projects
 
@@ -28,21 +28,25 @@ BUSINESS_LOCATION_V1 = "v1.0"
 get_client_by_user = settings.ESB_GET_CLIENT_BY_USER
 
 
+def get_business_cc_owner(biz, default_supplier):
+    # CC 7.3 不再返回开发商账号，旧 CC 返回的数字 0 仍然有效。
+    account = biz.get("bk_supplier_account")
+    return default_supplier if account in (None, "") else account
+
+
 def sync_projects_from_cmdb(username, use_cache=True):
     biz_list = get_user_business_list(username=username, use_cache=use_cache)
     business_dict = {}
-    all_biz_cc_ids = set()
     archived_biz_cc_ids = set()
     active_biz_cc_ids = set()
 
+    default_supplier = EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
     for biz in biz_list:
         if biz["bk_biz_name"] == "资源池":
             continue
 
         biz_cc_id = biz["bk_biz_id"]
         biz_status = biz.get("bk_data_status", "enable")
-
-        all_biz_cc_ids.add(biz_cc_id)
 
         if biz_status == "disabled":
             archived_biz_cc_ids.add(biz_cc_id)
@@ -57,7 +61,7 @@ def sync_projects_from_cmdb(username, use_cache=True):
 
         defaults = {
             "cc_name": biz["bk_biz_name"],
-            "cc_owner": biz["bk_supplier_account"],
+            "cc_owner": get_business_cc_owner(biz, default_supplier),
             "cc_company": biz.get("bk_supplier_id") or 0,
             "time_zone": biz.get("time_zone", ""),
             "life_cycle": biz.get("life_cycle") or "",
@@ -73,20 +77,19 @@ def sync_projects_from_cmdb(username, use_cache=True):
             "creator": username,
         }
 
+    # 账号失权时可能查不到业务，或只能看到资源池。
+    if not active_biz_cc_ids and not archived_biz_cc_ids:
+        logger.warning("CMDB returned no businesses, skipping project sync")
+        return
+
     # sync projects from business
     try:
         Project.objects.sync_project_from_cmdb_business(business_dict)
     except IntegrityError as e:
         logger.warning("[sync_project_from_cmdb_business] create projects failed due to: {}".format(e))
 
-    # 计算出 CC 已删除并且存在于项目中的业务 ID 集合，对这部分项目也需要进行归档
-    exist_sync_biz_cc_ids = set(Project.objects.filter(from_cmdb=True).values_list("bk_biz_id", flat=True))
-    deleted_biz_cc_ids = exist_sync_biz_cc_ids - all_biz_cc_ids
-
-    # update project's status which sync from cmdb
-    Project.objects.update_business_project_status(
-        archived_cc_ids=archived_biz_cc_ids | deleted_biz_cc_ids, active_cc_ids=active_biz_cc_ids
-    )
+    # search_business 只返回账号可见的业务，不能把未返回的业务当作已归档。
+    Project.objects.update_business_project_status(archived_cc_ids=archived_biz_cc_ids, active_cc_ids=active_biz_cc_ids)
 
 
 def get_default_project_for_user(username):

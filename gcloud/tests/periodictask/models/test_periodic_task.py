@@ -12,23 +12,24 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+
 import factory
-
-from django.test import TestCase
-from django.db.models import signals
 from django.conf import settings
-
-from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
+from django.db.models import signals
+from django.test import TestCase
 from pipeline.models import PipelineTemplate, Snapshot
 from pipeline.utils.uniqid import uniqid
-from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 from gcloud.core.models import Project
+from gcloud.core.project import sync_projects_from_cmdb
+from gcloud.core.tasks import cmdb_business_sync_shutdown_periodic_task
 from gcloud.periodictask.exceptions import InvalidOperationException
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.periodictask.models import PeriodicTask, PipelinePeriodicTask
+from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
+from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
+from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 WRAPPER_UNFOLD = "pipeline_web.wrapper.PipelineTemplateWebWrapper.unfold_subprocess"
 
@@ -78,7 +79,10 @@ class PeriodicTaskTestCase(TestCase):
             template_id=uniqid(), name=self.task_template_name, creator=self.creator, snapshot=self.snapshot
         )
         self.template_version = "template_version"
-        task_template = TaskTemplate(project=self.project, pipeline_template=self.pipeline_template,)
+        task_template = TaskTemplate(
+            project=self.project,
+            pipeline_template=self.pipeline_template,
+        )
         task_template.save()
         self.template = task_template
         self.task = self.create_a_task()
@@ -91,6 +95,27 @@ class PeriodicTaskTestCase(TestCase):
         self.pipeline_template = self.pipeline_template.delete()
         self.snapshot = self.snapshot.delete()
         self.project = self.project.delete()
+
+    @patch("gcloud.core.tasks.cache")
+    def test_cmdb_shutdown_requires_explicit_archive(self, cache):
+        cache.add.return_value = True
+        self.project.from_cmdb = True
+        self.project.bk_biz_id = 4
+        self.project.save()
+        beat = self.task.task.celery_task
+        type(beat).objects.filter(pk=beat.pk).update(enabled=True)
+        other = {"bk_biz_id": 3, "bk_biz_name": "other", "time_zone": "Asia/Shanghai"}
+        current = dict(other, bk_biz_id=4, bk_biz_name=self.project.name)
+
+        cases = [([other], True), ([other, current], True), ([dict(current, bk_data_status="disabled")], False)]
+        for businesses, enabled in cases:
+            with self.subTest(businesses=businesses), patch(
+                CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=businesses
+            ):
+                sync_projects_from_cmdb("user", use_cache=False)
+                cmdb_business_sync_shutdown_periodic_task.run()
+                beat.refresh_from_db()
+                self.assertEqual(beat.enabled, enabled)
 
     def test_create_task(self):
         self.assertIsInstance(self.task, PeriodicTask)

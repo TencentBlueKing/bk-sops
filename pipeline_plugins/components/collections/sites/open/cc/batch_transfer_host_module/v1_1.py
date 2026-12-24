@@ -19,12 +19,13 @@ from pipeline.core.flow.io import ArrayItemSchema, BooleanItemSchema, ObjectItem
 
 from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
-from gcloud.utils.ip import get_ip_by_regex
+from gcloud.utils.ip import get_ip_by_regex, plat_ip_reg
 from pipeline_plugins.base import BasePluginService
 from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     cc_get_host_id_by_innerip,
+    cc_get_host_id_by_innerip_and_cloudid,
     cc_list_select_node_inst_id,
 )
 from pipeline_plugins.components.utils import convert_num_to_str
@@ -104,11 +105,14 @@ class CCBatchTransferHostModule(BasePluginService):
         success_update = []
         failed_update = []
         for attr in attr_list:
-            cc_host_ip_list = get_ip_by_regex(attr["cc_transfer_host_ip"])
+            ip_str = attr["cc_transfer_host_ip"]
             cc_module_path_list = attr["cc_transfer_host_target_module"].split(",")
 
             # 获取主机id列表
-            host_result = cc_get_host_id_by_innerip(executor, biz_cc_id, cc_host_ip_list, supplier_account)
+            if plat_ip_reg.search(ip_str):
+                host_result = cc_get_host_id_by_innerip_and_cloudid(executor, biz_cc_id, ip_str, supplier_account)
+            else:
+                host_result = cc_get_host_id_by_innerip(executor, biz_cc_id, get_ip_by_regex(ip_str), supplier_account)
             if not host_result["result"]:
                 message = _(f"主机转移模块失败: [配置平台]里未找到待转移的主机, 请检查配置. 主机属性:{attr}, 错误信息: {host_result['message']}")
                 self.logger.info(message)

@@ -11,9 +11,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.test import TestCase, override_settings
 from mock import MagicMock, patch
-
-from django.test import TestCase
 
 from pipeline_plugins.variables.collections.sites.open.cc import VarCmdbAttributeQuery
 
@@ -31,7 +30,7 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.bk_biz_id = "bk_biz_id_token"
         self.supplier_account = "supplier_account_token"
         self.get_business_host_return = [
-            {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1},
+            {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1, "bk_supplier_account": "legacy"},
             {"bk_host_innerip": "1.1.1.2", "bk_cloud_id": 2, "bk_attr": 2},
             {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
         ]
@@ -53,6 +52,7 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.project_patcher.stop()
         self.supplier_account_for_project_patcher.stop()
 
+    @override_settings(OPEN_VER="community", ENABLE_IPV6=False)
     def test_get_value(self):
         mock_get_business_host = MagicMock(return_value=self.get_business_host_return)
         host_attrs_query = VarCmdbAttributeQuery(self.name, self.value, self.context, self.pipeline_data)
@@ -62,9 +62,9 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.assertEqual(
             value,
             {
-                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1},
-                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2},
-                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
+                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1, "bk_supplier_account": "legacy"},
+                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2, "bk_supplier_account": self.supplier_account},
+                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3, "bk_supplier_account": self.supplier_account},
             },
         )
         mock_get_business_host.assert_called_once_with(
@@ -96,9 +96,20 @@ class VarCmdbAttributeQueryTestCase(TestCase):
                 "bk_os_type",
                 "bk_mac",
                 "bk_bak_operator",
-                "bk_supplier_account",
                 "bk_sn",
                 "bk_cpu_module",
             ],
             ["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"],
         )
+
+    @override_settings(OPEN_VER="enterprise", ENABLE_IPV6=False)
+    def test_enterprise_keeps_host_account_from_cc(self):
+        def get_hosts(username, biz_id, account, fields, ips):
+            return [{k: v for k, v in host.items() if k in fields} for host in self.get_business_host_return]
+
+        query = VarCmdbAttributeQuery(self.name, self.value, self.context, self.pipeline_data)
+        with patch("pipeline_plugins.variables.collections.sites.open.cc.get_business_host", get_hosts):
+            value = query.get_value()
+
+        self.assertEqual(value["1.1.1.1"]["bk_supplier_account"], "legacy")
+        self.assertNotIn("bk_supplier_account", value["1.1.1.2"])

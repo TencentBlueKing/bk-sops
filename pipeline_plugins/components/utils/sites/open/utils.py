@@ -25,7 +25,12 @@ import env
 from gcloud.conf import settings
 from gcloud.core.models import EngineConfig
 from gcloud.utils import cmdb
-from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex, get_ipv6_and_cloud_id_from_ipv6_cloud_str
+from gcloud.utils.ip import (
+    extract_ip_from_ip_str,
+    get_ip_by_regex,
+    get_ipv6_and_cloud_id_from_ipv6_cloud_str,
+    plat_ip_reg,
+)
 from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.variables.utils import find_module_with_relation
 
@@ -46,7 +51,6 @@ JOB_APP_CODE = "bk_job"
 logger = logging.getLogger("root")
 get_client_by_user = settings.ESB_GET_CLIENT_BY_USER
 ip_re = r"(?<!\d)((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)(?!\d)"
-plat_ip_reg = re.compile(r"(\d+:)((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)(?!\d)")
 set_module_ip_reg = re.compile(r"[\u4e00-\u9fa5\w]+\|[\u4e00-\u9fa5\w]+\|" + ip_re)
 ip_pattern = re.compile(ip_re)
 
@@ -66,7 +70,16 @@ def compare_ip_list_and_return(host_list, ip_list, host_key="bk_host_innerip", r
     return set()
 
 
+def _invalid_topo_targets(hosts, targets, field):
+    # 同 IP 的重复结果可能刚好抵消缺失项，转移前按实际地址或主机 ID 逐项核对。
+    counts = Counter(item["host"][field] for item in hosts)
+    return set(targets).symmetric_difference(counts) | {key for key, count in counts.items() if count > 1}
+
+
 def get_ipv6_info_list(username, biz_cc_id, supplier_account, ipv6_list):
+    if not ipv6_list:
+        return True, []
+
     ipv6_info_list = cmdb.get_business_host_topo(
         username=username,
         bk_biz_id=biz_cc_id,
@@ -79,16 +92,9 @@ def get_ipv6_info_list(username, biz_cc_id, supplier_account, ipv6_list):
             }
         },
     )
-    if len(ipv6_list) != len(ipv6_info_list):
-        return (
-            False,
-            compare_ip_list_and_return(
-                [item["host"] for item in ipv6_info_list],
-                ipv6_list,
-                host_key="bk_host_innerip_v6",
-                raise_exception=False,
-            ),
-        )
+    invalid = _invalid_topo_targets(ipv6_info_list, ipv6_list, "bk_host_innerip_v6")
+    if invalid:
+        return False, invalid
 
     ip_result = []
     for ip_info in ipv6_info_list:
@@ -119,13 +125,9 @@ def get_ipv4_info_list(username, biz_cc_id, supplier_account, ipv4_list):
         ip_list=ipv4_list,
     )
 
-    if len(ipv4_list) != len(ipv4_info_list):
-        return (
-            False,
-            compare_ip_list_and_return(
-                [item["host"] for item in ipv4_info_list], ipv4_list, host_key="bk_host_innerip", raise_exception=False
-            ),
-        )
+    invalid = _invalid_topo_targets(ipv4_info_list, ipv4_list, "bk_host_innerip")
+    if invalid:
+        return False, invalid
 
     for ip_info in ipv4_info_list:
         ip_result.append(
@@ -155,32 +157,7 @@ def get_ipv4_info_list_with_cloud_id(username, biz_cc_id, supplier_account, ipv4
         ip_list=ip_list,
     )
 
-    ipv4_info_with_cloud_valid = []
-    for ip_info in ipv4_info_list:
-        # 清洗出来所有带管控区域带ip
-        plat_ip = "{}:{}".format(ip_info["host"].get("bk_cloud_id", -1), ip_info["host"].get("bk_host_innerip", ""))
-        if plat_ip in ipv4_list_with_cloud_id:
-            ipv4_info_with_cloud_valid.append(ip_info)
-
-    # 再比较查询结果和输入结果数量是否一致
-    compare_data = compare_ip_list_and_return(
-        [item["host"] for item in ipv4_info_with_cloud_valid], ip_list, "bk_host_innerip", raise_exception=False
-    )
-    if compare_data:
-        return False, compare_data
-    ip_result = []
-    for item in ipv4_info_with_cloud_valid:
-        ip_result.append(
-            {
-                "InnerIP": item["host"]["bk_host_innerip"],  # 即使多个host命中，也都是同一个主机id，这里以第一个合法host为标识
-                "HostID": item["host"]["bk_host_id"],
-                "Source": item["host"].get("bk_cloud_id", -1),
-                "Sets": item["set"],
-                "Modules": item["module"],
-            }
-        )
-
-    return True, ip_result
+    return _match_cloud_ips(ipv4_info_list, ipv4_list_with_cloud_id, "bk_host_innerip")
 
 
 def get_ipv6_info_list_with_cloud_id(username, biz_cc_id, supplier_account, ipv6_list_with_cloud_id):
@@ -206,41 +183,40 @@ def get_ipv6_info_list_with_cloud_id(username, biz_cc_id, supplier_account, ipv6
         },
     )
 
-    ipv6_info_with_cloud_valid = []
-    for ip_info in ipv6_info_list:
-        # 清洗出来所有带管控区域带ip
-        plat_ip = "{}:[{}]".format(
-            ip_info["host"].get("bk_cloud_id", -1), ip_info["host"].get("bk_host_innerip_v6", "")
-        )
-        if plat_ip in ipv6_list_with_cloud_id:
-            ipv6_info_with_cloud_valid.append(ip_info)
+    return _match_cloud_ips(ipv6_info_list, ipv6_list_with_cloud_id, "bk_host_innerip_v6")
 
-    compare_data = compare_ip_list_and_return(
-        [item["host"] for item in ipv6_info_with_cloud_valid],
-        ipv6_list,
-        host_key="bk_host_innerip_v6",
-        raise_exception=False,
-    )
 
-    if compare_data:
-        return False, compare_data
+def _match_cloud_ips(hosts, cloud_ips, ip_key):
+    # 同 IP 可以分属不同管控区，匹配、查重和缺失检查都必须带上管控区 ID。
+    expected = set(cloud_ips)
+    matched = {}
+    for item in hosts:
+        host = item["host"]
+        ip = host.get(ip_key)
+        address = f"[{ip}]" if ip_key == "bk_host_innerip_v6" else ip
+        key = f'{host.get("bk_cloud_id")}:{address}'
+        if key not in expected:
+            continue
+        if key in matched:
+            return False, [key]
+        matched[key] = {
+            "InnerIP": ip,
+            "HostID": host["bk_host_id"],
+            "Source": host["bk_cloud_id"],
+            "Sets": item["set"],
+            "Modules": item["module"],
+        }
 
-    ip_result = []
-    for item in ipv6_info_with_cloud_valid:
-        ip_result.append(
-            {
-                "InnerIP": item["host"]["bk_host_innerip_v6"],  # 即使多个host命中，也都是同一个主机id，这里以第一个合法host为标识
-                "HostID": item["host"]["bk_host_id"],
-                "Source": item["host"].get("bk_cloud_id", -1),
-                "Sets": item["set"],
-                "Modules": item["module"],
-            }
-        )
-
-    return True, ip_result
+    missing = expected - matched.keys()
+    if missing:
+        return False, list(missing)
+    return True, list(matched.values())
 
 
 def get_host_info_list(username, biz_cc_id, supplier_account, host_id_list):
+    if not host_id_list:
+        return True, []
+
     ip_result = []
     host_info_list = cmdb.get_business_host_topo(
         username=username,
@@ -256,13 +232,9 @@ def get_host_info_list(username, biz_cc_id, supplier_account, host_id_list):
             }
         },
     )
-    if len(host_id_list) != len(host_info_list):
-        return (
-            False,
-            compare_ip_list_and_return(
-                [item["host"] for item in host_info_list], host_id_list, host_key="bk_host_id", raise_exception=False
-            ),
-        )
+    invalid = _invalid_topo_targets(host_info_list, host_id_list, "bk_host_id")
+    if invalid:
+        return False, invalid
 
     # 默认使用bk_host_innerip地址
     for ip_info in host_info_list:
@@ -313,7 +285,7 @@ def cc_get_ips_info_by_str_ipv6(username, biz_cc_id, ip_str, use_cache=True):
         username, biz_cc_id, supplier_account, ipv4_list_with_cloud_id
     )
     if not ipv4_with_cloud_id_result:
-        return {"result": False, "ip_result": [], "ip_count": 0, "invalid_ip": ipv4_with_cloud_id_result}
+        return {"result": False, "ip_result": [], "ip_count": 0, "invalid_ip": ipv4_info_with_cloud_id_data}
 
     ip_result = ipv6_data + ipv4_data + host_data + ipv4_info_with_cloud_id_data + ipv6_list_with_cloud_id_data
 
@@ -354,29 +326,25 @@ def cc_get_ips_info_by_str(username, biz_cc_id, ip_str, use_cache=True):
     )
     ip_result = []
 
+    missing_ips = set(ip_input_list)
     # 如果是格式2 集群名称|模块名称|IP，暂时不支持这种格式bk_host_innerip有多个值的情况
     if set_module_ip_reg.match(ip_str):
-        set_module_ip_list = []
-        for match in set_module_ip_reg.finditer(ip_str):
-            set_module_ip_list.append(match.group())
+        set_module_ip_list = {match.group() for match in set_module_ip_reg.finditer(ip_str)}
+        missing_topo_ips = set_module_ip_list.copy()
 
         for ip_info in ip_list:
             match = False
             for parent_set in ip_info["set"]:
-                if match:
-                    break
-
                 for parent_module in ip_info["module"]:
-                    if match:
-                        break
-
                     topo_ip = "{set}|{module}|{ip}".format(
                         set=parent_set["bk_set_name"],
                         module=parent_module["bk_module_name"],
                         ip=ip_info["host"].get("bk_host_innerip", ""),
                     )
 
-                    if topo_ip in set_module_ip_list:
+                    missing_topo_ips.discard(topo_ip)
+                    if not match and topo_ip in set_module_ip_list:
+                        missing_ips.discard(ip_info["host"].get("bk_host_innerip"))
                         match = True
                         ip_result.append(
                             {
@@ -392,57 +360,44 @@ def cc_get_ips_info_by_str(username, biz_cc_id, ip_str, use_cache=True):
                             }
                         )
 
-    # 格式3 管控区域ID:IP
-    elif plat_ip_reg.match(ip_str):
-        plat_ip = []
-        for match in plat_ip_reg.finditer(ip_str):
-            plat_ip.append(match.group())
-
-        for ip_info in ip_list:
-            valid_hosts = [
-                x
-                for x in ip_info["host"].get("bk_host_innerip", "").split(",")
-                if x and f'{ip_info["host"].get("bk_cloud_id", -1)}:{x}' in plat_ip
-            ]
-            if valid_hosts:
-                ip_result.append(
-                    {
-                        "InnerIP": valid_hosts[0],  # 即使多个host命中，也都是同一个主机id，这里以第一个合法host为标识
-                        "HostID": ip_info["host"]["bk_host_id"],
-                        "Source": ip_info["host"].get("bk_cloud_id", -1),
-                        "Sets": ip_info["set"],
-                        "Modules": ip_info["module"],
-                    }
-                )
-
-    # 格式1 纯IP格式
+        missing_ips.update(item.rsplit("|", 1)[1] for item in missing_topo_ips)
     else:
-        ip = []
-        for match in ip_pattern.finditer(ip_str):
-            ip.append(match.group())
-
-        proccessed = set()
+        cloud_ips = {match.group() for match in plat_ip_reg.finditer(ip_str)}
+        missing_cloud_ips = cloud_ips.copy()
+        # 沿用存量流程的首项格式。以管控区开头时，后续纯 IP 不能扩大目标范围。
+        plain_ips = set()
+        if not plat_ip_reg.match(ip_str.lstrip()):
+            plain_ips = set(ip_input_list) - {item.split(":")[1] for item in cloud_ips}
+        processed = set()
         for ip_info in ip_list:
-            valid_hosts = [x for x in ip_info["host"].get("bk_host_innerip", "").split(",") if x and x in ip]
-            if valid_hosts and ip_info["host"]["bk_host_id"] not in proccessed:
+            host = ip_info["host"]
+            cloud_id = host.get("bk_cloud_id")
+            valid_hosts = [
+                ip
+                for ip in host.get("bk_host_innerip", "").split(",")
+                if ip in plain_ips or f"{cloud_id}:{ip}" in cloud_ips
+            ]
+            for ip in valid_hosts:
+                missing_ips.discard(ip)
+                missing_cloud_ips.discard(f"{cloud_id}:{ip}")
+            if valid_hosts and host["bk_host_id"] not in processed:
                 ip_result.append(
                     {
-                        "InnerIP": valid_hosts[0],  # 即使多个host命中，也都是同一个主机id，这里以第一个合法host为标识
-                        "HostID": ip_info["host"]["bk_host_id"],
-                        "Source": ip_info["host"].get("bk_cloud_id", -1),
+                        "InnerIP": valid_hosts[0],
+                        "HostID": host["bk_host_id"],
+                        "Source": host.get("bk_cloud_id", -1),
                         "Sets": ip_info["set"],
                         "Modules": ip_info["module"],
                     }
                 )
-                proccessed.add(ip_info["host"]["bk_host_id"])
+                processed.add(host["bk_host_id"])
 
-    valid_ip = [ip_info["InnerIP"] for ip_info in ip_result]
-    invalid_ip = list(set(ip_input_list) - set(valid_ip))
+        missing_ips.update(item.split(":")[1] for item in missing_cloud_ips)
     result = {
         "result": True,
         "ip_result": ip_result,
         "ip_count": len(ip_result),
-        "invalid_ip": invalid_ip,
+        "invalid_ip": list(missing_ips),
     }
     return result
 

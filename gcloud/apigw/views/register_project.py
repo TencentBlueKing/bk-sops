@@ -25,6 +25,7 @@ from gcloud.apigw.decorators import mark_request_whether_is_trust, return_json_r
 from gcloud.conf import settings
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit
 from gcloud.core.models import Business, EnvironmentVariables, Project
+from gcloud.core.project import get_business_cc_owner
 from gcloud.iam_auth import IAMMeta
 
 logger = logging.getLogger("root")
@@ -63,8 +64,9 @@ def register_project(request):
 
     username = settings.SYSTEM_USE_API_ACCOUNT
     client = get_client_by_user(username)
+    default_supplier = EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
     biz_kwargs = {
-        "bk_supplier_account": EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0),
+        "bk_supplier_account": default_supplier,
         "condition": {"bk_biz_id": bk_biz_id},
     }
     biz_result = client.cc.search_business(biz_kwargs)
@@ -79,7 +81,7 @@ def register_project(request):
     biz_info = biz_result["data"]["info"][0]
     biz_defaults = {
         "cc_name": biz_info.get("bk_biz_name"),
-        "cc_owner": biz_info.get("bk_supplier_account"),
+        "cc_owner": get_business_cc_owner(biz_info, default_supplier),
         "cc_company": biz_info.get("bk_supplier_id", 0),
         "time_zone": biz_info.get("time_zone", ""),
         "life_cycle": biz_info.get("life_cycle", ""),

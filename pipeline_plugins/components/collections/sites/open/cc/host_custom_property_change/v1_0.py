@@ -108,6 +108,15 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
             data.set_outputs("ex_data", _("请选择至少一种规则"))
             return False
 
+        # 删除规则中的属性会改变拼接后的主机属性值，必须在写入前提示用户。
+        attribute_rules = (self.FileCode.host_rule, self.FileCode.set_rule, self.FileCode.module_rule)
+        if settings.OPEN_VER == "community" and any(
+            rule["field_rule_code"] in attribute_rules and rule["field_content"] == "bk_supplier_account"
+            for rule in hostname_rule
+        ):
+            data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请修改主机属性规则后重试"))
+            return False
+
         hostname_rule = sorted(hostname_rule, key=lambda e: str(e.__getitem__("field_order")))
         supplier_account = supplier_account_for_business(biz_cc_id)
         ip_list = self.get_ip_info_list(operator, biz_cc_id, sa_ip_list, supplier_account)

@@ -29,8 +29,11 @@ from gcloud.utils.ip import (
     extract_ip_from_ip_str,
     get_ip_by_regex,
     get_ip_by_regex_type,
+    get_ipv6_and_cloud_id_from_ipv6_cloud_str,
     ip_pattern,
     ipv6_pattern,
+    plat_ip_reg,
+    plat_ipv6_reg,
 )
 from pipeline_plugins.base import BasePluginService
 from pipeline_plugins.components.collections.sites.open.cc.ipv6_utils import (
@@ -522,12 +525,8 @@ class CCPluginIPMixin:
         @param supplier_account: supplier_account
         @return:
         """
-        # 如果开启IPV6
-        if settings.ENABLE_IPV6:
-            host_result = cc_get_host_by_innerip_with_ipv6(executor, biz_cc_id, ip_str, supplier_account)
-            if not host_result["result"]:
-                return host_result
-            return {"result": True, "data": [str(host["bk_host_id"]) for host in host_result["data"]]}
+        if settings.ENABLE_IPV6 or plat_ip_reg.search(ip_str):
+            return self.get_host_list_with_cloud_id(executor, biz_cc_id, ip_str, supplier_account)
         ip_list = get_ip_by_regex(ip_str)
         return cc_get_host_id_by_innerip(executor, biz_cc_id, ip_list, supplier_account)
 
@@ -550,8 +549,41 @@ class CCPluginIPMixin:
             return cc_get_ips_info_by_str_ipv6(executor, biz_cc_id, ip_str, supplier_account)
         return cc_get_ips_info_by_str(executor, biz_cc_id, ip_str, supplier_account)
 
+    def get_transfer_host_ids(self, executor, biz_cc_id, ip_str, supplier_account):
+        """转移前确认所有目标均已匹配，避免仅转移部分主机。"""
+        if not ip_str or not ip_str.strip():
+            return {"result": False, "message": _("请填写要转移的主机")}
+        result = self.get_ip_info_list(executor, biz_cc_id, ip_str, supplier_account)
+        invalid = result.get("invalid_ip")
+        if not result["result"] or invalid or not result["ip_result"]:
+            targets = ", ".join(map(str, invalid)) if invalid else ip_str
+            message = result.get("message") or _("无法匹配全部目标主机，已取消转移，请检查管控区域和 IP：{}").format(targets)
+            return {"result": False, "message": message}
+        return {"result": True, "data": [int(host["HostID"]) for host in result["ip_result"]]}
+
     def get_host_topo(self, executor, biz_cc_id, supplier_account, host_attrs, ip_str):
         """获取主机拓扑"""
+        # 故障机替换每次只查一台主机，必须同时限定管控区和 IP。
+        ip_str = ip_str.strip()
+        ipv6_with_cloud = plat_ipv6_reg.fullmatch(ip_str)
+        if ipv6_with_cloud or plat_ip_reg.fullmatch(ip_str):
+            if ipv6_with_cloud:
+                cloud_id, ip = get_ipv6_and_cloud_id_from_ipv6_cloud_str(ip_str)
+                field = "bk_host_innerip_v6"
+            else:
+                cloud_id, ip = ip_str.split(":")
+                field = "bk_host_innerip"
+            filters = {
+                "condition": "AND",
+                "rules": [
+                    {"field": field, "operator": "in", "value": [ip]},
+                    {"field": "bk_cloud_id", "operator": "equal", "value": int(cloud_id)},
+                ],
+            }
+            return cmdb.get_business_host_topo(
+                executor, biz_cc_id, supplier_account, host_attrs, property_filters={"host_property_filter": filters}
+            )
+
         if not settings.ENABLE_IPV6:
             ip_list = get_ip_by_regex(ip_str)
             return cmdb.get_business_host_topo(executor, biz_cc_id, supplier_account, host_attrs, ip_list)

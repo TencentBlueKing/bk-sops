@@ -59,6 +59,22 @@ class CaseData(object):
 
 
 class ProjectModelTestCase(TestCase):
+    def test_sync_projects_from_cmdb_with_mixed_supplier_accounts(self):
+        businesses = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
+        del businesses[1]["bk_supplier_account"]
+        businesses[2]["bk_supplier_account"] = None
+        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=businesses), patch(
+            "gcloud.core.models.EnvironmentVariables.objects.get_var", return_value="default-owner"
+        ) as get_var:
+            project.sync_projects_from_cmdb("user")
+
+        get_var.assert_called_once_with("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
+        self.assertEqual(
+            dict(Business.objects.values_list("cc_id", "cc_owner")),
+            {1: "supplier_account", 4: "default-owner", 5: "default-owner"},
+        )
+        self.assertSetEqual(set(Project.objects.values_list("bk_biz_id", flat=True)), {1, 4, 5})
+
     def tearDown(self):
         Business.objects.all().delete()
         Project.objects.all().delete()
@@ -87,13 +103,19 @@ class ProjectModelTestCase(TestCase):
             for update_or_create_params in cls.generate_business_update_or_create_params_list(biz_list)
         ]
 
-    @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, MagicMock(return_value=[]))
-    @patch(CORE_MODEL_PROJECT_SYNC_PROJECT, MagicMock(return_value=[]))
-    @patch(CORE_MODEL_USER_DEFAULT_PROJECT_INIT_USER_DEFAULT_PROJECT, MagicMock())
-    def test_sync_projects_from_cmdb__empty_business_list(self):
-        project.sync_projects_from_cmdb("user")
+    def test_sync_projects_from_cmdb_skips_empty_or_resource_pool_only(self):
+        businesses = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
+        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=businesses):
+            project.sync_projects_from_cmdb("user")
+        Project.objects.filter(bk_biz_id=4).update(is_disable=True)
 
-        Project.objects.sync_project_from_cmdb_business.assert_called_once_with({})
+        for result in ([], [{"bk_biz_name": "资源池", "bk_biz_id": 2}]):
+            with self.subTest(result=result), patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=result):
+                with self.assertLogs("root", level="WARNING"):
+                    project.sync_projects_from_cmdb("user")
+                self.assertEqual(
+                    dict(Project.objects.values_list("bk_biz_id", "is_disable")), {1: False, 4: True, 5: False}
+                )
 
     @patch(
         CORE_PROJECT_GET_USER_BUSINESS_LIST,
@@ -136,36 +158,16 @@ class ProjectModelTestCase(TestCase):
             }
         )
 
-    @patch(
-        CORE_PROJECT_GET_USER_BUSINESS_LIST,
-        MagicMock(return_value=CaseData.sync_projects_from_cmdb_business_data()["biz_list"][:-1]),
-    )
-    @patch(CORE_MODEL_BUSINESS_UPDATE_OR_CREATE, MagicMock())
-    @patch(CORE_MODEL_PROJECT_SYNC_PROJECT, MagicMock(return_value=["token_0", "token_1"]))
-    @patch(CORE_MODEL_USER_DEFAULT_PROJECT_INIT_USER_DEFAULT_PROJECT, MagicMock())
-    @patch(CORE_MODEL_PROJECT_UPDATE_BUSINESS_PROJECT_STATUS, MagicMock())
-    def test_sync_projects_from_cmdb__business_deleted(self):
+    def test_sync_projects_from_cmdb_only_archives_explicitly_disabled_business(self):
+        businesses = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
+        partial = [businesses[0], dict(businesses[1], bk_data_status="disabled")]
+        del partial[1]["bk_supplier_account"]
+        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, side_effect=[businesses, partial, businesses]):
+            project.sync_projects_from_cmdb("user")
+            project.sync_projects_from_cmdb("user")
+            self.assertEqual(
+                dict(Project.objects.values_list("bk_biz_id", "is_disable")), {1: False, 4: True, 5: False}
+            )
 
-        project_values_list_qs = MagicMock()
-        project_values_list_qs.values_list = MagicMock(return_value=[1, 4, 5])
-        biz_list = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
-        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, MagicMock(return_value=biz_list)):
-            with patch(PROJECT_FILTER, MagicMock(return_value=project_values_list_qs)):
-                project.sync_projects_from_cmdb("user")
-
-        # 模拟从 CC 删除最后一个业务
-        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, MagicMock(return_value=biz_list[:-1])):
-            with patch(PROJECT_FILTER, MagicMock(return_value=project_values_list_qs)):
-                project.sync_projects_from_cmdb("user")
-
-        Business.objects.update_or_create.assert_has_calls(
-            self.generate_business_update_or_create_calls(biz_list + biz_list[:-1])
-        )
-
-        Project.objects.update_business_project_status.assert_has_calls(
-            [
-                mock.call(archived_cc_ids=set(), active_cc_ids={1, 4, 5}),
-                # cc_id=5 的业务被删除，需要归档
-                mock.call(archived_cc_ids={5}, active_cc_ids={1, 4}),
-            ]
-        )
+            project.sync_projects_from_cmdb("user")
+            self.assertFalse(Project.objects.filter(is_disable=True).exists())

@@ -18,8 +18,8 @@ import typing
 
 from MySQLdb import Connection
 
+from gcloud.utils.ip import CLOUD_ID_PREFIX, ip_pattern
 from pipeline_plugins.components.collections.sites.open.cc.base import cc_parse_path_text
-from pipeline_plugins.components.utils.sites.open.utils import ip_pattern
 
 logger = logging.getLogger("root")
 
@@ -259,13 +259,13 @@ class CmdbSuite(Suite, abc.ABC):
     def to_new_cloud_id(self, old_cloud_id: int) -> int:
         """
         获得迁移后的管控区域 ID
-        规则：除直连区域（0）外，其他管控区域 ID 按规定量偏移
+        规则：除直连区域（0）和未分配区域（旧版 90000001，新版 -1）外，其他管控区域 ID 按规定量偏移
         :param old_cloud_id:
         :return:
         """
 
-        if old_cloud_id == 0:
-            logger.info("[to_new_cloud_id] skip default area")
+        if old_cloud_id in (-1, 0, 90000001):
+            logger.info("[to_new_cloud_id] skip built-in area")
             return old_cloud_id
 
         new_cloud_id: int = old_cloud_id + self.suite_meta.offset
@@ -274,7 +274,7 @@ class CmdbSuite(Suite, abc.ABC):
 
     def to_new_ip_list_str_or_raise(self, old_ip_list_str: str) -> str:
         # 匹配出所有格式为 管控区域:IP 的输入
-        local_ip_pattern = re.compile(r"(\d+:)?((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)(?!\d)")
+        local_ip_pattern = re.compile(f"(?:{CLOUD_ID_PREFIX})?" + ip_pattern.pattern)
 
         cloud_ip_list: typing.List[typing.List] = [
             match.group().split(":") for match in local_ip_pattern.finditer(old_ip_list_str)
