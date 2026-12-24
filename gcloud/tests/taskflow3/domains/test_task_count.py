@@ -10,92 +10,154 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from threading import Lock
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from django.db.utils import OperationalError
 from django.http import QueryDict
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from fakeredis import FakeRedis
 from redis.exceptions import RedisError
 
-from gcloud.taskflow3.domains.task_count import get_task_count
+from gcloud.taskflow3.domains import task_count as tabs
 
 
+@override_settings(TASK_COUNT_AGGREGATE_PROJECT_IDS=["1", "2"])
 class TaskCountTest(SimpleTestCase):
     def setUp(self):
         self.redis = FakeRedis()
-        # FakeRedis 未安装 Lua 扩展，使用本地锁替代 Redis 的解锁脚本。
-        self.redis.lock = Mock(return_value=Lock())
         self.user = SimpleNamespace(username="user", tenant_id="tenant")
-        self.queryset = Mock()
-        self.queryset.count.return_value = 0
+        self.queryset = Mock(db="default")
+        self.queryset.count.return_value = 11
+        self.queryset.filter.return_value.count.return_value = 3
+        self.values = {"": 10, "app": 2, "api": 7, "periodic": 0, "clocked": 0}
+        self.redis.eval = Mock(side_effect=self.publish)
+        self.redis_settings = self.settings(redis_inst=self.redis)
+        self.redis_settings.enable()
+        self.addCleanup(self.redis_settings.disable)
+        for name, value in [
+            ("connections", {"default": SimpleNamespace(vendor="mysql")}),
+            ("_aggregate", Mock(return_value=self.values)),
+        ]:
+            mock = patch.object(tabs, name, value)
+            setattr(self, name, mock.start())
+            self.addCleanup(mock.stop)
 
-    def result(self, params="project__id=1&count_cache=use"):
-        request = SimpleNamespace(query_params=QueryDict(params), user=self.user)
-        with self.settings(redis_inst=self.redis):
-            return get_task_count(request, self.queryset)
+    def publish(self, script, numkeys, key, token, payload, ttl):
+        if self.redis.get(key) == token.encode():
+            self.redis.set(key, payload, ex=ttl)
 
-    def count(self, params="project__id=1&count_cache=use"):
-        return self.result(params)["count"]
+    def request(self, extra="", project="1"):
+        params = QueryDict("project__id={}&is_child_taskflow=false{}".format(project, extra))
+        return SimpleNamespace(query_params=params, user=self.user)
 
-    def test_only_cache_hits_report_remaining_lifetime(self):
-        self.assertEqual(self.result("project__id=1"), {"count": 0})
-        self.assertEqual(self.result(), {"count": 0})
-        (key,) = self.redis.keys()
-        self.redis.pexpire(key, 4500)
-        hit = self.result()
-        self.assertEqual(hit["count"], 0)
-        self.assertTrue(0 < hit["cache_ttl_ms"] <= 4500)
-        self.assertEqual(self.queryset.count.call_count, 2)
+    def count(self, extra="", project="1", days=180):
+        return tabs.count_task_tabs(self.request(extra, project), self.queryset, days)
 
-    def test_reuse_zero_across_pages_and_refresh(self):
-        self.assertEqual(self.count(), 0)
+    def test_guard(self):
+        self.assertTrue(tabs.use_task_tabs(self.request("&create_method=app&offset=0&limit=15")))
+        self.assertFalse(tabs.use_task_tabs(self.request(project="3")))
+        for extra in [
+            "&id=3",
+            "&task_instance_status=failed",
+            "&create_method=mobile",
+            "&project__id=1",
+            "&create_method=app&create_method=api",
+            "&is_child_taskflow=true",
+        ]:
+            self.assertFalse(tabs.use_task_tabs(self.request(extra)))
+        with self.settings(redis_inst=None):
+            self.assertFalse(tabs.use_task_tabs(self.request()))
+
+    def test_share_across_tabs_and_pages_only(self):
+        del self.user.tenant_id
+        self.assertEqual(self.count("&create_method=app"), 2)
+        self.assertEqual(self.count("&offset=15&limit=30"), 10)
+        self.assertEqual(self.count("&create_method=clocked"), 0)
+        self._aggregate.assert_called_once()
         (key,) = self.redis.keys()
         self.assertIn(self.redis.ttl(key), [29, 30])
-        self.queryset.count.return_value = 8
-        self.assertEqual(self.count("limit=15&offset=15&project__id=1&count_cache=use"), 0)
-        self.assertEqual(self.count("project__id=1&count_cache=refresh"), 8)
-        self.assertEqual(self.count(), 8)
         self.redis.delete(key)
-        self.assertEqual(self.count(), 8)
-        self.assertEqual(self.queryset.count.call_count, 3)
-
-    def test_user_without_tenant_id(self):
-        self.user = SimpleNamespace(username="user")
-        self.assertEqual(self.count(), 0)
-        self.assertEqual(self.count(), 0)
-        self.queryset.count.assert_called_once()
-
-    def test_isolation(self):
         self.count()
-        self.user.username = "another"
+        self.user.tenant_id = "other"
         self.count()
-        self.user.tenant_id = "another"
+        self.user.username = "other"
         self.count()
-        self.count("project__id=2&count_cache=use")
-        self.count("project__id=1&count_cache=use&create_method=app")
-        self.count("project__id=1&count_cache=use&is_child_taskflow=false")
-        self.assertEqual(self.queryset.count.call_count, 6)
+        self.count(project="2")
+        self.count(days=None)
+        self.assertEqual(self._aggregate.call_count, 6)
 
-    def test_recheck_after_waiting_for_lock(self):
-        with patch.object(self.redis, "get", side_effect=[None, b"1531"]):
-            self.assertEqual(self.count(), 1531)
+    def test_waiter_reuses_result(self):
+        with patch.object(self.redis, "get", side_effect=[b"pending:leader", json.dumps(self.values)]):
+            self.assertEqual(self.count("&create_method=api"), 7)
+        self._aggregate.assert_not_called()
+
+    def test_wait_timeout_and_redis_failure_preserve_method(self):
+        with patch.object(tabs, "WAIT_SECONDS", 0), patch.object(self.redis, "get", return_value=b"pending:x"):
+            self.assertEqual(self.count("&create_method=app"), 3)
+        with patch.object(self.redis, "get", side_effect=RedisError), self.assertLogs("root", "WARNING"):
+            self.assertEqual(self.count("&create_method=api"), 3)
+        self.queryset.filter.assert_called_with(create_method="api")
+        self._aggregate.assert_not_called()
+
+    def test_publish_failure_uses_computed_result(self):
+        self.redis.eval.side_effect = RedisError
+        with self.assertLogs("root", "WARNING"):
+            self.assertEqual(self.count(), 10)
         self.queryset.count.assert_not_called()
 
-    def test_uncached_requests(self):
-        for params in [
-            "project__id=1",
-            "count_cache=use",
-            "project__id=1&count_cache=use&task_instance_status=running",
-        ]:
-            self.count(params)
-        self.redis.lock.assert_not_called()
-        self.assertEqual(self.queryset.count.call_count, 3)
+    def test_slow_query_falls_back_and_releases_waiters(self):
+        self._aggregate.side_effect = OperationalError("timeout")
+        with self.assertLogs("root", "WARNING"):
+            self.assertEqual(self.count(), 11)
+        self.assertEqual(self.count("&create_method=app"), 3)
+        self._aggregate.assert_called_once()
 
-    def test_cache_failure_does_not_repeat_count(self):
-        self.queryset.count.return_value = 10
-        for method in ["get", "lock", "set"]:
-            with patch.object(self.redis, method, side_effect=RedisError), self.assertLogs("root", "WARNING"):
-                self.assertEqual(self.count(), 10)
-        self.assertEqual(self.queryset.count.call_count, 3)
+    def test_invalidation_on_commit_prevents_stale_publish(self):
+        def aggregate(queryset):
+            with patch.object(tabs.transaction, "on_commit") as callback:
+                tabs.invalidate_task_tabs(self.user, 1)
+                self.assertTrue(self.redis.keys())
+                callback.call_args[0][0]()
+            return self.values
+
+        self._aggregate.side_effect = aggregate
+        self.assertEqual(self.count(), 10)
+        self.assertFalse(self.redis.keys())
+
+    def test_concurrent_tab_requests_share_one_query(self):
+        started, waited = Event(), Event()
+        read = self.redis.get
+
+        def aggregate(queryset):
+            started.set()
+            self.assertTrue(waited.wait(3))
+            return self.values
+
+        def get(key):
+            value = read(key)
+            if value and value.startswith(b"pending:"):
+                waited.set()
+            return value
+
+        self._aggregate.side_effect = aggregate
+        with patch.object(self.redis, "get", side_effect=get), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.count)
+            self.assertTrue(started.wait(3))
+            second = pool.submit(self.count, "&create_method=api")
+            self.assertEqual((first.result(), second.result()), (10, 7))
+        self._aggregate.assert_called_once()
+
+    def test_bad_cache_does_not_leak_invalid_count(self):
+        with patch.object(self.redis, "get", return_value=b'{"app": -1}'), self.assertLogs("root", "WARNING"):
+            self.assertEqual(self.count("&create_method=app"), 3)
+
+    def test_unlisted_project_never_uses_cache(self):
+        with self.settings(TASK_COUNT_AGGREGATE_PROJECT_IDS=[]):
+            self.assertFalse(tabs.use_task_tabs(self.request()))
+            with patch.object(tabs.transaction, "on_commit") as callback:
+                tabs.invalidate_task_tabs(self.user, 1)
+                callback.assert_not_called()

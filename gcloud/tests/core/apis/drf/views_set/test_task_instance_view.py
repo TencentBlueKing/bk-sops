@@ -12,12 +12,12 @@ specific language governing permissions and limitations under the License.
 """
 import datetime
 from datetime import timedelta
-from threading import Lock
 from types import SimpleNamespace
 
 import factory
 from bamboo_engine import states
 from django.conf import settings
+from django.db import connection
 from django.db.models import signals
 from django.test import SimpleTestCase
 from django_test_toolkit.mixins.account import SuperUserMixin
@@ -31,6 +31,7 @@ from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot
 
 from gcloud.core.apis.drf.viewsets.taskflow import TaskFlowInstanceViewSet
 from gcloud.core.models import Project, ProjectConfig
+from gcloud.taskflow3.domains import task_count
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -78,23 +79,64 @@ class TestTaskInstanceView(
             engine_ver=2,
         )
 
-    def test_task_count_cache_is_opt_in_and_refreshable(self):
-        redis = FakeRedis()
+    def test_task_count_tabs_match_original_filters(self):
+        project_id = self.test_project.id
         url = self.task_url + "task_count/"
-        params = {"project__id": self.test_project.id, "is_child_taskflow": "false"}
+        params = {"project__id": project_id, "is_child_taskflow": "false", "limit": 15, "offset": 0}
+        tasks = [
+            TaskFlowInstance(project_id=project_id, pipeline_instance=self.pipeline_instance, **attrs)
+            for attrs in [
+                {"create_method": "api"},
+                {"create_method": "periodic"},
+                {"create_method": "app_maker"},
+                {"create_method": "mcp"},
+                {"is_child_taskflow": True},
+                {"is_deleted": True},
+            ]
+        ]
+        tasks.append(TaskFlowInstance(pipeline_instance=self.pipeline_instance))
+        tasks.append(TaskFlowInstance(project_id=project_id))
+        TaskFlowInstance.objects.bulk_create(tasks)
+        redis = FakeRedis()
 
-        def count(**extra):
+        def count(expected, **extra):
             response = self.client.get(url, {**params, **extra})
             self.assertTrue(response.data["result"])
-            return response.data["data"]["count"]
+            self.assertEqual(response.data["data"], {"count": expected})
 
-        with self.settings(redis_inst=redis), patch.object(redis, "lock", return_value=Lock()):
-            self.assertEqual(count(count_cache="use", limit=15, offset=0), 1)
-            TaskFlowInstance.objects.filter(pk=self.taskflow_instance.pk).update(is_deleted=True)
-            self.assertEqual(count(count_cache="use", limit=30, offset=30), 1)
-            self.assertEqual(count(), 0)
-            self.assertEqual(count(count_cache="refresh"), 0)
-            self.assertEqual(count(count_cache="use"), 0)
+        # 在 SQLite 上执行相同的参数化聚合 SQL，MySQL 优化提示会被当作注释。
+        with self.settings(redis_inst=redis, TASK_COUNT_AGGREGATE_PROJECT_IDS=[str(project_id)]), patch.object(
+            task_count, "_aggregate", wraps=task_count._aggregate
+        ) as aggregate, patch.object(
+            redis, "eval", side_effect=lambda _, n, key, token, v, ttl: redis.set(key, v, ex=ttl)
+        ):
+            with patch.object(connection, "vendor", "mysql"):
+                count(1, create_method="app")
+                count(5, offset=15, limit=30)
+                count(1, create_method="periodic")
+                count(1, create_method="api")
+                count(0, create_method="clocked")
+                count(1, create_method="app_maker")
+                count(0, create_method="app", id=self.taskflow_instance.id + 1)
+                count(1, is_child_taskflow="true")
+                self.assertEqual(aggregate.call_count, 1)
+                PipelineInstance.objects.filter(pk=self.pipeline_instance.pk).update(is_expired=True)
+                redis.flushdb()
+                count(0)
+                self.assertEqual(aggregate.call_count, 2)
+
+    def test_task_count_respects_project_date_setting_and_fallback(self):
+        project_id = self.test_project.id
+        PipelineInstance.objects.filter(pk=self.pipeline_instance.pk).update(
+            create_time=datetime.datetime.now() - timedelta(days=settings.TASK_LIST_STATUS_FILTER_DAYS + 1)
+        )
+        params = {"project__id": project_id, "is_child_taskflow": "false", "create_method": "app"}
+        url = self.task_url + "task_count/"
+        with self.settings(redis_inst=FakeRedis(), TASK_COUNT_AGGREGATE_PROJECT_IDS=[str(project_id)]):
+            self.assertEqual(self.client.get(url, params).data["data"], {"count": 0})
+            ProjectConfig.objects.create(project_id=project_id, custom_display_configs={"task_list_filter_days": False})
+            self.assertEqual(self.client.get(url, params).data["data"], {"count": 1})
+            self.assertEqual(self.client.get(url, {**params, "create_method": "api"}).data["data"], {"count": 0})
 
     def test_filter_failed_task_list(self):
         query_params = {

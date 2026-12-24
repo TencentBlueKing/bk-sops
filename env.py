@@ -237,6 +237,11 @@ BKPAAS_BK_CRYPTO_TYPE = (
 # 任务列表展示时间，默认六个月
 BKAPP_TASK_LIST_STATUS_FILTER_DAYS = int(os.getenv("BKAPP_TASK_LIST_STATUS_FILTER_DAYS", 180))
 
+# 任务记录页合并统计灰度项目 ID，逗号分隔，默认关闭
+TASK_COUNT_AGGREGATE_PROJECT_IDS = [
+    item.strip() for item in os.getenv("BKAPP_TASK_COUNT_AGGREGATE_PROJECT_IDS", "").split(",") if item.strip()
+]
+
 # 我的动态展示时间，默认六个月
 BKAPP_MY_DYNAMIC_LIST_FILTER_DAYS = int(os.getenv("BKAPP_MY_DYNAMIC_LIST_FILTER_DAYS", 30))
 

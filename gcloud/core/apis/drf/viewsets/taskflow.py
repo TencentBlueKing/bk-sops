@@ -69,7 +69,7 @@ from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
-from gcloud.taskflow3.domains.task_count import get_task_count
+from gcloud.taskflow3.domains.task_count import count_task_tabs, invalidate_task_tabs, use_task_tabs
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance, TaskFlowRelation, TimeoutNodeConfig
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
@@ -207,6 +207,12 @@ class TaskFlowFilterSet(FilterSet):
         }
 
 
+class TaskTabCountFilterSet(TaskFlowFilterSet):
+    # 仅在普通标签聚合时使用，创建方式由条件聚合处理，其他过滤条件沿用原接口。
+    class Meta(TaskFlowFilterSet.Meta):
+        exclude = ["create_method"]
+
+
 class TaskFlowInstancePermission(IamPermission, IAMMixin):
     actions = {
         "retrieve": IamPermissionInfo(
@@ -312,6 +318,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         )
         start_time = datetime.now() - timedelta(days=delta_time)
 
+        self.task_count_days = None if should_skip_date_filter else delta_time
         # 如果未配置跳过日期过滤，则应用日期过滤
         if not should_skip_date_filter:
             queryset = queryset.filter(pipeline_instance__create_time__gte=start_time)
@@ -380,8 +387,12 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     )
     @action(methods=["GET"], detail=False)
     def task_count(self, request, *args, **kwargs):
+        if not use_task_tabs(request):
+            return Response({"count": self._get_queryset(request).count()})
+
+        self.filter_class = TaskTabCountFilterSet
         queryset = self._get_queryset(request)
-        return Response(get_task_count(request, queryset))
+        return Response({"count": count_task_tabs(request, queryset, self.task_count_days)})
 
     @staticmethod
     def _inject_template_related_info(request, data):
@@ -489,6 +500,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         serializer.validated_data["template_id"] = template.id
         # create taskflow
         serializer.save()
+        invalidate_task_tabs(self.request.user, serializer.instance.project_id)
         # crete auto retry strategy
         arn_creator = AutoRetryNodeStrategyCreator(
             taskflow_id=serializer.instance.id, root_pipeline_id=pipeline_instance.instance_id
@@ -533,6 +545,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
                 return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)
         origin_data = get_audit_snapshot(IAMMeta.TASK_RESOURCE, instance)
         self.perform_destroy(instance)
+        invalidate_task_tabs(request.user, instance.project_id)
         # 记录操作流水
         operate_record_signal.send(
             sender=RecordType.task.name,
