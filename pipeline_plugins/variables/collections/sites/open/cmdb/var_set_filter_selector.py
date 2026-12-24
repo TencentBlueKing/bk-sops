@@ -22,6 +22,7 @@ from gcloud.conf import settings
 from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.models import EnvironmentVariables
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
@@ -145,7 +146,7 @@ class VarSetFilterSelector(LazyVariable, SelfExplainVariable):
             set_name: ${var.bk_set_name}
             set_id: ${var.bk_set_id}
         """
-        tenant_id = self.pipeline_data.get("tenant_id", "")
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         operator = self.pipeline_data.get("executor", "")
         bk_biz_id = int(self.pipeline_data.get("biz_cc_id", 0))
         bk_obj_id = self.value.get("bk_obj_id", "")

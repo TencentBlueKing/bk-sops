@@ -23,6 +23,7 @@ from pipeline.core.data.var import LazyVariable
 from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.models import Project
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.utils.cmdb import get_business_host, get_business_host_by_hosts_ids
 from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex, get_plat_ip_by_regex
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
@@ -52,7 +53,7 @@ class VarIpPickerVariable(LazyVariable):
         if "executor" not in self.pipeline_data or "project_id" not in self.pipeline_data:
             raise Exception("ERROR: executor and project_id of pipeline is needed")
         var_ip_picker = self.value
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         username = self.pipeline_data["executor"]
         project_id = self.pipeline_data["project_id"]
         project = Project.objects.get(id=project_id)
@@ -122,7 +123,7 @@ class VarCmdbIpSelector(LazyVariable, SelfExplainVariable):
     def get_value(self):
         if "executor" not in self.pipeline_data or "project_id" not in self.pipeline_data:
             raise Exception("ERROR: executor and project_id of pipeline is needed")
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         username = self.pipeline_data["executor"]
         project_id = self.pipeline_data["project_id"]
         project = Project.objects.get(id=project_id)
@@ -380,7 +381,7 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
             "bk_cpu_module",
         ]
         username = self.pipeline_data["executor"]
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         project_id = self.pipeline_data["project_id"]
         project = Project.objects.get(id=project_id)
         bk_biz_id = project.bk_biz_id if project.from_cmdb else ""
@@ -422,7 +423,7 @@ class VarCmdbIpFilter(LazyVariable, SelfExplainVariable):
         if "executor" not in self.pipeline_data or "project_id" not in self.pipeline_data:
             raise Exception("ERROR: executor and project_id of pipeline is needed")
 
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         origin_ips = self.value.get("origin_ips", "")
         ip_cloud = self.value.get("ip_cloud", True)
         ip_separator = self.value.get("ip_separator", ",")

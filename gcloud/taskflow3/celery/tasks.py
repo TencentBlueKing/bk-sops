@@ -29,6 +29,7 @@ import env
 import metrics
 from api.ai_sops_agent import AgentRequestType, BKSopsAgentClient
 from gcloud.constants import CallbackStatus
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.core.trace import CallFrom, start_trace
 from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED, CmsiSender, send_task_flow_message
 from gcloud.taskflow3.domains.callback import TaskCallBacker
@@ -72,10 +73,7 @@ def send_taskflow_message(task_id, msg_type, node_name="", use_root=False):
 @current_app.task
 def prepare_and_start_task(task_id, project_id, username, tenant_id=None):
     # 7.2 的在途消息不携带租户，只允许在单租户环境消费。
-    if tenant_id is None and not settings.ENABLE_MULTI_TENANT_MODE:
-        tenant_id = "default"
-    if not tenant_id:
-        raise ValueError("prepare_and_start_task requires a tenant")
+    tenant_id = resolve_task_tenant(tenant_id)
     try:
         task = TaskFlowInstance.objects.get(id=task_id, project_id=project_id, project__tenant_id=tenant_id)
     except TaskFlowInstance.DoesNotExist:

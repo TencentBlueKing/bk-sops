@@ -35,6 +35,7 @@ from gcloud import exceptions
 from gcloud.conf import settings
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.project import sync_projects_from_cmdb
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.shortcuts.message.send_msg import CmsiSender
 from packages.bkapi.bk_user.shortcuts import get_client_by_username
@@ -179,10 +180,7 @@ def send_periodic_task_notify(executor, *args, **kwargs):
 
 
 def _send_periodic_task_notify(executor, tenant_id, notify_type, receivers, title, content):
-    if tenant_id is None and not settings.ENABLE_MULTI_TENANT_MODE:
-        tenant_id = "default"
-    if not tenant_id:
-        raise ValueError("send_periodic_task_notify requires a tenant")
+    tenant_id = resolve_task_tenant(tenant_id)
     try:
         CmsiSender().send(executor, tenant_id, notify_type, receivers, title, content)
     except Exception as e:
