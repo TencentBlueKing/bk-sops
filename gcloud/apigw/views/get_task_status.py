@@ -100,9 +100,13 @@ def get_task_status(request, task_id, project_id):
 
     if with_failed_node_info or with_auto_retry_status:
         try:
-            status_tree, root_pipeline_id = result["data"], result["data"]["id"]
-            failed_node_ids = extract_nodes_by_statuses(status_tree, statuses=[bamboo_engine_states.FAILED])
-            failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            status_tree = result["data"]
+            root_pipeline_id = status_tree.get("id")
+            if root_pipeline_id:
+                failed_node_ids = extract_nodes_by_statuses(status_tree, statuses=[bamboo_engine_states.FAILED])
+                failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            else:
+                failed_node_info = {}
             if with_failed_node_info:
                 result["data"]["failed_node_info"] = failed_node_info
             if with_auto_retry_status:

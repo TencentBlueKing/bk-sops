@@ -77,6 +77,10 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         "children": {},
     }
 
+    @classmethod
+    def _created_status(cls) -> dict:
+        return copy.deepcopy(cls.CREATED_STATUS)
+
     TASK_COMMANDS = {
         "start",
         "pause",
@@ -503,7 +507,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         if not self.pipeline_instance.is_started:
             return {
                 "result": True,
-                "data": self.CREATED_STATUS,
+                "data": self._created_status(),
                 "message": "",
                 "code": err_code.SUCCESS.code,
             }
@@ -519,7 +523,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
                 }
             except pipeline_exceptions.InvalidOperationException as e:
                 logger.error(f"node relationship does not exist: {e}")
-                task_status = self.CREATED_STATUS
+                task_status = self._created_status()
             except Exception:
                 message = _("任务数据请求失败: 请重试, 如持续失败可联系管理员处理 | get_task_status_v1")
                 logger.exception(message)
@@ -535,7 +539,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
                 format_pipeline_status(task_status)
             except pipeline_exceptions.InvalidOperationException:
                 # do not raise error when subprocess not exist or has not been executed
-                task_status = self.CREATED_STATUS
+                task_status = self._created_status()
             except Exception:
                 message = _(f"获取任务状态树数据失败: subprocess[ID: {subprocess_id}]请重试, 如持续失败可联系管理员处理 | get_task_status_v1")
                 logger.exception(message)
@@ -570,7 +574,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         if not self.pipeline_instance.is_started:
             return {
                 "result": True,
-                "data": self.CREATED_STATUS,
+                "data": self._created_status(),
                 "message": "",
                 "code": err_code.SUCCESS.code,
             }
@@ -592,7 +596,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         if not task_status:
             return {
                 "result": True,
-                "data": self.CREATED_STATUS,
+                "data": self._created_status(),
                 "message": "",
                 "code": err_code.SUCCESS.code,
             }
@@ -611,7 +615,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             task_status = get_subprocess_status(task_status, subprocess_id)
 
         # subprocess not been executed
-        task_status = task_status or self.CREATED_STATUS
+        task_status = task_status or self._created_status()
 
         if with_new_status:
             # 遍历树，获取需要进行状态优化的节点，标记哪些节点具有独立子流程
