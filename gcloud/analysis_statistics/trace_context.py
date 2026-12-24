@@ -149,6 +149,9 @@ def record_start(task, starter):
             if context["start_source"] != "web" and (starter.get("agent") or not context.get("agent")):
                 context["caller"] = starter.get("caller")
                 if starter.get("agent"):
+                    if not starter.get("upstream") and context.get("agent") != starter["agent"]:
+                        # 可沿用创建链路展示调用树，但不能将其当作另一位启动者的上游凭据。
+                        context.pop("upstream", None)
                     context.update(agent=starter["agent"], executor=starter["executor"])
                 if starter.get("upstream") or not context.get("trace_id"):
                     for key in ("trace_id", "parent_id", "upstream"):

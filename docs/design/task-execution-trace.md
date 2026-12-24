@@ -10,7 +10,7 @@
 
 先执行项目正常迁移流程，依次应用 `analysis_statistics.0009_task_execution_trace`、`0010_trace_delivery` 和 `0011_trace_retry_after`。0010 增加投递进度、启动保护时间和待补偿索引。0011 增加独立的退避截止时间。已应用的迁移无需重跑。
 
-先部署 pipeline 模块的 `trace-worker`、任务启动和归档 Worker，再更新 Web、API 和 Beat。确认 `task_execution_trace` 队列有消费者后，在相关进程统一启用开关。仓库的 `app_desc.yaml` 声明一个专用 Worker，4 个线程，预取倍数为 1。其他部署方式需要单独配置对应消费者。开关只控制任务投递和消费逻辑，关闭后仍需按部署方式管理进程副本。
+先部署 pipeline 模块的 `trace-worker`、任务启动和归档 Worker，再更新 Web、API 和 Beat。确认 `task_execution_trace` 队列有消费者后，在相关进程统一启用开关。仓库的 `app_desc.yaml` 声明一个专用 Worker，2 个线程，预取倍数为 1。其他部署方式需要单独配置对应消费者。开关只控制任务投递和消费逻辑，关闭后仍需按部署方式管理进程副本。
 
 | 环境变量 | 用法 |
 | --- | --- |
@@ -18,6 +18,7 @@
 | `BKAPP_TASK_TRACE_ENDPOINT` | 可选的专用 OTLP gRPC 接收地址。设置后需同时配置专用 `BKAPP_TASK_TRACE_TOKEN` 和 `BKAPP_TASK_TRACE_DATA_ID`，凭证由部署环境注入。留空时使用 Blueapps 默认 OTLP 配置。 |
 | `BKAPP_TASK_TRACE_AGENT_APPS` | 逗号分隔的应用映射，例如 `v_mcp_example=ai-example`。仅在认证应用可唯一标识 Agent 时配置。多个 Agent 共用的虚拟应用不能填写固定映射。 |
 | `BKAPP_TASK_TRACE_AGENT_PLUGINS` | 逗号分隔的智能体插件编码，含第三方插件真实编码。不推断通用 HTTP 请求的目标。 |
+| `BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES` | 仅匹配第三方插件真实编码的前缀，默认 `aidev-`，多个前缀以逗号分隔。如果本环境还有其他插件共用这个前缀，请设为空并用上一项精确配置。 |
 | `MANUAL_WAITING_COMPONENT_CODES` | 复用有效时长接口的人工等待配置，先读系统环境变量表，再读同名进程环境变量。逗号分隔，配置第三方插件时用真实插件编码。内置审批、暂停、计时和子流程仍保留专门分类。 |
 
 网关优先使用合法的 W3C `traceparent`，缺失时尝试使用当前请求 Span，均不可用时按执行实例生成稳定 Trace ID。一键创建并启动和分步启动均使用 Celery 消息头传递启动者，兼容协议 2 异步消费与直接调用，只有启动成功的请求可以更新归属。API 或 MCP 创建的任务由 Web 成功启动时，记录 `async_task.start_source=web`，保留创建时的应用、已识别的 Agent 及上游链路。实际执行人取自任务实例，省略启动应用字段。若创建上下文缺失，任务的 `create_info` 仅用于回填网关应用编码，不据此推断 Agent。
@@ -26,23 +27,35 @@
 
 Web 和网关预约分别保留来源。开关关闭期间创建的预约缺少来源时填 `unknown`。预约后修改执行时间以最终计划为准。绑定失败时，导出进程会核对预约 ID、项目和实际任务 ID，从原预约恢复调用方和计划时间。无法确认时保留未知来源，标记 `async_task.context_complete=false`。网关请求、响应和权限保持原样。
 
+网关按认证应用识别 Agent，不接受客户端自行声明身份。对于 MCP、共享应用 `bkaidev`、`bk-aidev` 和已识别的 Agent，汇总中的 `async_task.agent_identified` 表示是否同时具备智能体编码和执行人。身份不明确或缺失有效上游时，设置 `async_task.context_complete=false`，已有节点明细仍会导出。若新启动者是不同的 Agent 且没有携带 traceparent，保留原调用树，但不把创建者的上游 ID 标为启动者的可信上游。部署前核对网关认证应用、插件真实编码和单次调用实际传入的 traceparent。
+
 ## 统计约定
 
 - 按 `app_code`、`async_task.tenant_id`、`async_task.execution_id` 关联原始明细，按 `node.execution_id` 去重。跨天的上游调用可能已离开 APM 预聚合窗口，不依赖 Trace 列表的汇总。
-- 任务和节点保留真实时间。计划与实际启动时间为毫秒时间戳。耗时字段以后缀 `_ms` 表示毫秒。任务 `execute_time` 暂按整秒向下取整，仅成功任务计入。撤销为 ERROR，工时为零。
+- 任务和节点保留真实时间。计划与实际启动时间为毫秒时间戳。耗时字段以后缀 `_ms` 表示毫秒。任务 `async_task.effective_duration_ms` 保留有效工时的毫秒值，`execute_time` 兼容整秒向下取整，仅成功任务计入。撤销为 ERROR，工时为零。
 - 取有效节点与任务时间范围的交集，再合并重叠区间。排除跳过记录以及 `approval`、`manual`、`timer`、`agent`、`subprocess`、`control`。保留失败尝试的实际执行时间，排除两次执行间空档。未专门分类的插件默认按自动化执行计算。与旧的有效时长接口独立，统计侧可以按插件和分类重算。
 - 历史表无独立状态时，按下一次执行是否同轮推断重试前失败或重入前完成。无法判断时标记 UNKNOWN。节点执行人代理、单个插件内部的等待分段无法仅凭归档表还原。不导出节点输入输出、脚本、回调正文和错误详情。
 - `async_task.data_completeness` 区分三种情况。`complete` 表示未发现缺口，`incomplete` 表示有明确缺失，例如成功调用独立子流程却没有对应子任务、仅剩执行历史而缺少当前状态，或循环与重试次数表明执行记录有缺口。`unknown` 表示无法确认，例如部分节点没有状态，可能是未执行的分支，也可能是记录已清理。只有 `complete` 对应 `async_task.data_complete=true`。
 - V1 按节点累计重试数和实际执行轮次核对记录，V2 按每轮的重试序号核对记录。跳过标记不能代替跳过前的失败执行。相同任务、相同节点的多处缺口只计一次。独立子任务回调指向的父节点缺失时，按父任务和父节点 ID 去重。部分记录丢失且没有计数或状态证据时，无法仅凭剩余记录判断缺口。
-- `async_task.unknown_node_count` 统计没有可用执行区间的节点定义数，不作为已丢失的数量。`async_task.missing_child_count` 和 `async_task.missing_node_count` 反映可识别的缺口。保留可用明细，工时只覆盖已知区间，精确核算建议只使用 `complete`。需在清理根任务执行快照之前导出。
+- `async_task.unknown_node_count` 统计无法确定是否执行的节点定义数，不作为已丢失的数量。`async_task.missing_child_count` 和 `async_task.missing_node_count` 反映可识别的缺口。保留可用明细，工时只覆盖已知区间，精确核算建议只使用 `complete`。需在清理根任务执行快照之前导出。
 - 节点 ID 每 500 个分批查历史，内嵌子流程按时间二分定位父节点，独立子流程按回调版本关联。每批导出至多 256 条 Span，汇总在最后一批。组装内存仍随执行记录总数增长。
+
+- 单次成功的互斥网关只有一条分支存在明确的独占入口执行记录时，统计其他分支直到汇聚前的独占节点和未进入的子流程，记入 `async_task.unvisited_node_count`。这些节点不降低完整性。循环、多次尝试、条件并行、没有分支证据或汇聚后的缺口仍保守处理。
+
+## 跨天核算及去重
+
+- 原始明细和汇总都带任务完成时间 `async_task.finish_time_ms`。按完成日分桶，扫描范围覆盖任务真实起止日期以及补报延迟。不能只查完成日的节点开始时间。原始 Span 已超出保留期时无法仅从汇总恢复明细。
+- 汇总将有效上游请求的 Trace ID 和父 Span ID 另存为 `async_task.upstream_trace_id`、`async_task.upstream_span_id`。按这两个字段回查上游调用。核算不要求 Agent 父 Span 仍在同一预聚合窗口。
+- [对账 SQL](task-execution-trace.sql) 以展开后的原始明细视图 `task_spans` 为输入。列名去除 `async_task.` 前缀，`name` 取 Span 名称，`status` 改名为 `task_status`，`agent.info.code`、`agent.session.executor`、`node.execution_id` 分别映射为 `agent_code`、`executor`、`node_execution_id`，缺失值用 NULL。消费端按实际存储字段建立映射。
+- 每个租户、应用、执行实例只保留一行。相同汇总与重复节点不重复计入，缺汇总、明细数不符、汇总有冲突时分别返回 pending、partial、conflict。仅成功、完整、有明确 Agent 和上游的记录返回 `agent_duration_ms`。补齐后按同一唯一键更新，避免追加累计。部署时应单独监控上述异常状态及 unknown 占比。
+- 这套查询需要原始 Span 已入库。实际 APM 采集、保留期、跨天查询及统计任务需在目标环境验收，标准运维不会改动 APM 预聚合。
 
 ## 上报与故障恢复
 
 - 完成或撤销信号先持久化待上报状态，再发布归档消息。开关关闭时信号不增加数据库访问。开启后按实例查询任务范围，已有上下文的目标任务按唯一键更新一次，未采集过的补建记录。信号不加载快照，不查节点，不调用 APM。写入失败时仍走原有归档，归档 Worker 再尝试补建。正常使用专用队列，发布失败或进程退出后由 Beat 每 30 秒扫描最多 200 条到期记录。投递后的首次回查窗口为 5 分钟。收集节点的时间预算为 300 秒，初始租约 320 秒，查询和组装期间每隔 20 秒在检查点续租。单条阻塞查询无法中途取消，返回后会检查超时和租约。超时后退避重试，失去租约的 Worker 不再发送。未启动的预约不会被扫描。
 - 收集完成后切换到 2 分钟发送租约，批次间按 20 秒间隔续租。每轮组装和发送 Span 另计 45 秒，单次 gRPC 最多等待 5 秒。接收端部分拒收视为本批失败。进程内连续 3 次接收失败后暂停请求 60 秒。失败退避从 60 秒增加到 30 分钟，累计 8 次失败转人工处理。`retry_after` 限制导出时间，`next_attempt_at` 控制回查，队列中残留的重复消息也遵守退避和次数限制。
-- 首次发送前保存人工节点、Agent 插件和工时排除规则。失败时保存已确认的批次进度，补报沿用首次规则并校验已发送节点的 ID、父子关系、时间和属性。内容变化时清零进度，下次从头补报。部分拒收的整批、进程中断后尚未保存进度的批次都可能重复发送，需要按稳定 ID 去重。`reported_at` 只表示所有批次收到成功响应且无拒收，入库和检索仍需在 APM 验证。
-- 观察 Celery Exporter 的 `task_execution_trace` 队列、数据库中过期的 `next_attempt_at` 及日志 `Task trace requires manual replay`。队列积压时先检查专用消费者、接收端和数据库负载。
+- 首次发送前保存人工节点、Agent 插件和工时排除规则。每 8 个已确认的明细批次或续租时持久化进度。失败时保存最新进度，补报沿用首次规则并校验已发送节点的 ID、父子关系、时间和属性。内容变化时清零进度，下次从头补报。部分拒收的整批、进程中断后尚未保存进度的批次都可能重复发送，需要按稳定 ID 去重。`reported_at` 只表示所有批次收到成功响应且无拒收，入库和检索仍需在 APM 验证。
+- 观察 Celery Exporter 的 `task_execution_trace` 队列、数据库中过期的 `next_attempt_at` 及日志 `Task trace retry`、`Task trace acknowledgement lost lease` 及 `Task trace requires manual replay`。队列积压时先检查专用消费者、接收端和数据库负载。
 
 ## 验收与补偿
 
@@ -50,3 +63,13 @@ Web 和网关预约分别保留来源。开关关闭期间创建的预约缺少�
 2. 预约跨天执行并修改预约时间。核对实际调度延迟，确保预约等待不计入。验证周期任务无上报，撤销任务无成功工时。
 3. 在测试环境模拟接收端失败，确认任务回调和原有统计仍可完成。恢复后核对同一实例没有重复入账。若自动补偿耗尽，确认原始数据尚未清理、熔断已恢复且导出占用已过期，按实例重新投递 `gcloud.analysis_statistics.tasks.report_execution_trace`，传入根任务主键并显式指定关键字参数 `force=True`，路由与正常导出一致。手工补报仍会跳过已成功和正在导出的实例。
 4. 关闭开关并重启相关进程即可停用。核对待补报任务，保留上下文表。重新启用后到期记录会继续补偿。
+
+## 可重复的并发压测
+
+仅在隔离的 Django 测试配置下运行。SQLite 的 NAME 和 TEST.NAME 必须是两个不同的临时文件路径，分别指向空库和可销毁的测试库。设置连接 timeout 为 30 秒，使用内存缓存及内存 Broker，禁用外部 IAM 写入。每个线程独立连接，压测在 SQLite 上使用 BEGIN IMMEDIATE 避免并发读事务升级写锁失败。
+
+```bash
+TRACE_BENCH_WORKERS=4 TRACE_BENCH_NODES=50000 python manage.py test gcloud.tests.analysis_statistics.benchmark_execution_trace
+```
+
+压测创建独立 V2 根任务，每个节点并行执行 15 秒，直接并发调用导出任务，并通过本机随机端口的 OTLP gRPC 接收器核对明细数、汇总数、有效工时和成功标记。计时不含夹具准备和 Celery 排队。RSS 峰值包括 Django、夹具及接收器。生产环境还需要验证 MySQL、实际快照大小、循环重试、网络和下游写入能力。观察队列积压和内存后再调整专用 Worker 并发。

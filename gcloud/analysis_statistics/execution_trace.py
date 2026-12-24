@@ -43,6 +43,7 @@ from gcloud.analysis_statistics.trace_context import (
 
 logger = logging.getLogger("celery")
 BATCH_SIZE = 256
+CHECKPOINT_BATCHES = 8
 LEASE = timedelta(minutes=2)
 RENEW_SECONDS = 20
 COLLECT_SECONDS = 300
@@ -110,8 +111,20 @@ def build_spans(task, context, resource, collected=None):
     scope = InstrumentationScope("gcloud.task_execution")
     # 仅网关任务的 create_info 是应用编码，不能据此推断 Agent 或实际启动者。
     gateway_creator = task.create_info if task.create_method in GATEWAY_CREATE_METHODS else None
+    caller = context.get("caller") or gateway_creator
+    # 共享 MCP 应用无法代表某个具体智能体，保留认证应用供核对。
+    agent_expected = (
+        context.get("agent")
+        or "mcp" in (task.create_method, context.get("source"), context.get("start_source"))
+        or any(
+            app in {"bkaidev", "bk-aidev"} or app.startswith("ai-") or app in settings.TASK_TRACE_AGENT_APPS
+            for app in (caller, context.get("creator_app"), context.get("starter_app"))
+            if app
+        )
+    )
     attrs = {
         "app_code": settings.APP_CODE,
+        "async_task.finish_time_ms": int(end.timestamp() * 1000),
         "async_task.id": task.id,
         "async_task.execution_id": execution_id,
         "async_task.root_task_id": task.id,
@@ -125,7 +138,7 @@ def build_spans(task, context, resource, collected=None):
         "async_task.creator_app": context.get("creator_app", context.get("caller")) or gateway_creator,
         "async_task.starter_app": context.get("starter_app"),
         "async_task.start_source": context.get("start_source"),
-        "caller.app_code": context.get("caller") or gateway_creator,
+        "caller.app_code": caller,
         "agent.info.code": context.get("agent"),
         "agent.session.executor": context.get("executor"),
     }
@@ -157,6 +170,11 @@ def build_spans(task, context, resource, collected=None):
     elif task.create_method == "clocked":
         known_source = context.get("source") not in (None, "unknown")
         completeness["async_task.context_complete"] = known_source and context.get("planned_ms") is not None
+    if agent_expected:
+        identified = bool(context.get("agent") and context.get("executor"))
+        completeness["async_task.agent_identified"] = identified
+        if not identified or not context.get("upstream"):
+            completeness["async_task.context_complete"] = False
     if not completeness.get("async_task.context_complete", True) and completeness["async_task.data_complete"]:
         completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
     for attempt in attempts:
@@ -173,8 +191,13 @@ def build_spans(task, context, resource, collected=None):
         )
 
     success = instance.is_finished and not instance.is_revoked
+    duration = effective_ms(attempts, start, end, policy["excluded"]) if success else 0
     fields = {
         **completeness,
+        # 上游父 Span 可能已过预聚合窗口，原始汇总仍可直接回查调用方。
+        "async_task.upstream_trace_id": context.get("trace_id") if context.get("upstream") else None,
+        "async_task.upstream_span_id": context.get("parent_id") if context.get("upstream") else None,
+        "async_task.effective_duration_ms": duration,
         "async_task.name": instance.name,
         "async_task.template_name": instance.template.name if instance.template_id else None,
         "async_task.executor": instance.executor,
@@ -183,7 +206,7 @@ def build_spans(task, context, resource, collected=None):
         "async_task.url": task.task_url(task.project_id, task.id),
         "async_task.status": "FINISHED" if success else "REVOKED",
         "async_task.duration_ms": round((end - start).total_seconds() * 1000),
-        "execute_time": effective_ms(attempts, start, end, policy["excluded"]) // 1000 if success else 0,
+        "execute_time": duration // 1000,
     }
     if context.get("planned_ms") is not None:
         actual = int(start.timestamp() * 1000)
@@ -344,10 +367,10 @@ def report(task, *, force=False):
     started = time.monotonic()
     renew_at = started + RENEW_SECONDS
 
-    def renew(window, **fields):
+    def renew(window, persist=False, **fields):
         nonlocal lease, renew_at
         current = time.monotonic()
-        if current < renew_at:
+        if not persist and current < renew_at:
             return
         now = timezone.now()
         renewed = now + window
@@ -365,7 +388,8 @@ def report(task, *, force=False):
 
     def progress(index, digest):
         record.sent_batches, record.batch_digest = index, digest
-        renew(LEASE, sent_batches=index, batch_digest=digest)
+        # 快速导出也定期持久化已确认前缀，限制进程中断时需要重放的范围。
+        renew(LEASE, persist=index % CHECKPOINT_BATCHES == 0, sent_batches=index, batch_digest=digest)
 
     try:
         if not instance.finish_time or not (instance.is_finished or instance.is_revoked):
@@ -387,6 +411,13 @@ def report(task, *, force=False):
         failures = record.failures + 1
         retry_at = None
         if failures < MAX_FAILURES:
+            logger.warning(
+                "Task trace retry task=%s failures=%s confirmed_batches=%s error=%s",
+                task.pk,
+                failures,
+                record.sent_batches,
+                type(exc).__name__,
+            )
             retry_at = timezone.now() + timedelta(seconds=min(1800, 30 * 2**failures))
         else:
             logger.error("Task trace requires manual replay: %s", task.pk)
@@ -400,7 +431,7 @@ def report(task, *, force=False):
         )
         raise
     breaker.succeeded()
-    pending.filter(lease_until=lease).update(
+    confirmed = pending.filter(lease_until=lease).update(
         lease_until=None,
         next_attempt_at=None,
         retry_after=None,
@@ -408,3 +439,5 @@ def report(task, *, force=False):
         sent_batches=0,
         batch_digest="",
     )
+    if not confirmed:
+        logger.warning("Task trace acknowledgement lost lease task=%s", task.pk)

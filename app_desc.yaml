@@ -257,7 +257,7 @@ modules:
           resQuotaPlan: 4C1G
           replicas: 2
         - name: trace-worker
-          procCommand: bash bin/celery_auto_restart.sh -A blueapps.core.celery worker -P threads -Q task_execution_trace -n trace_worker@%h -c 4 --prefetch-multiplier=1 -l info
+          procCommand: bash bin/celery_auto_restart.sh -A blueapps.core.celery worker -P threads -Q task_execution_trace -n trace_worker@%h -c 2 --prefetch-multiplier=1 -l info
           resQuotaPlan: 4C1G
           replicas: 1
         - name: stats-worker

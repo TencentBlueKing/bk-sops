@@ -1000,9 +1000,19 @@ ENABLE_OTEL_TRACE = env.ENABLE_OTEL_TRACE
 TASK_EXECUTION_TRACE_ENABLED = os.getenv("BKAPP_TASK_EXECUTION_TRACE_ENABLED", "0") == "1"
 TASK_TRACE_ENDPOINT = os.getenv("BKAPP_TASK_TRACE_ENDPOINT", "")
 TASK_TRACE_AGENT_APPS = dict(
-    pair.split("=", 1) for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",") if "=" in pair
+    (app.strip(), agent.strip())
+    for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",")
+    for app, _, agent in [pair.partition("=")]
+    if app.strip() and agent.strip()
 )
-TASK_TRACE_AGENT_PLUGINS = set(filter(None, os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",")))
+TASK_TRACE_AGENT_PLUGINS = {
+    code.strip() for code in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",") if code.strip()
+}
+TASK_TRACE_AGENT_PLUGIN_PREFIXES = tuple(
+    prefix.strip()
+    for prefix in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES", "aidev-").split(",")
+    if prefix.strip()
+)
 CELERYBEAT_SCHEDULE["sweep_execution_traces"] = {
     "task": "gcloud.analysis_statistics.tasks.sweep_execution_traces",
     "schedule": 30.0,

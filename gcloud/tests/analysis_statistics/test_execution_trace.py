@@ -110,6 +110,10 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
     def test_real_worker_split_start_wins_against_combined_start(self):
         self.run_start_race(combined_caller="ai-loser")
 
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_real_worker_accepts_legacy_start_without_tenant(self):
+        self.run_start_race(legacy=True)
+
     @patch.dict(
         "os.environ",
         {
@@ -124,7 +128,7 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
     )
     @override_settings(TASK_TRACE_ENDPOINT="http://127.0.0.1:4317")
     @patch.object(execution_trace, "TaskSpanExporter")
-    def run_start_race(self, factory, *, combined_caller=None):
+    def run_start_race(self, factory, *, combined_caller=None, legacy=False):
         PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
         creator = combined_caller or "creator"
         self.request.app.bk_app_code = creator
@@ -190,8 +194,12 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
                 with start_worker(
                     app, pool="threads", concurrency=1, perform_ping_check=False, queues=[queue], loglevel="ERROR"
                 ), allow_join_result():
-                    for options in messages:
-                        result = worker_task.apply_async(args=args, queue=queue, **options)
+                    for index, options in enumerate(messages):
+                        # 旧版消息不带租户和消息头，新版竞争请求仍须按真实启动结果判断。
+                        if legacy and index == 1:
+                            result = worker_task.apply_async(args=args[:3], queue=queue)
+                        else:
+                            result = worker_task.apply_async(args=args, queue=queue, **options)
                         results.append(result.get(timeout=10, propagate=False))
                     PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_finished=True)
                     result = export.apply_async(args=[self.task.pk], queue=queue)
@@ -223,6 +231,165 @@ class TaskTraceTest(TraceFixtures, TestCase):
     def retry_due(self):
         past = timezone.now() - timedelta(seconds=1)
         TaskExecutionTrace.objects.filter(task=self.task).update(next_attempt_at=past, retry_after=past)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_legacy_message_requires_tenant_in_multi_tenant_mode(self):
+        with patch.object(TaskFlowInstance, "task_action") as start, self.assertRaisesRegex(ValueError, "tenant"):
+            prepare_and_start_task.apply(args=[self.task.pk, self.project.pk, "user"], throw=True)
+        start.assert_not_called()
+
+    @override_settings(TASK_TRACE_AGENT_APPS={})
+    def test_shared_agent_must_be_mapped_and_have_upstream(self):
+        from gcloud.analysis_statistics.trace_context import request_context
+
+        self.state("job", 0, 0.8)
+        self.state("approval", 1, 5)
+        self.request.META["HTTP_X_AGENT_CODE"] = "ai-untrusted"
+        for caller in ("bkaidev", "v_mcp_shared"):
+            self.request.app.bk_app_code = caller
+            attrs = self.spans(request_context(self.request))[-1].attributes
+            self.assertNotIn("agent.info.code", attrs)
+            self.assertFalse(attrs["async_task.agent_identified"])
+            self.assertFalse(attrs["async_task.context_complete"])
+            self.assertEqual(attrs["async_task.data_completeness"], "unknown")
+            self.assertEqual(attrs["async_task.effective_duration_ms"], 800)
+            self.assertEqual(attrs["execute_time"], 0)
+        with self.settings(TASK_TRACE_AGENT_APPS={"v_mcp_shared": "ai-test"}):
+            attrs = self.spans(request_context(self.request))[-1].attributes
+            self.assertTrue(attrs["async_task.agent_identified"])
+            self.assertTrue(attrs["async_task.data_complete"])
+            self.assertEqual(attrs["agent.info.code"], "ai-test")
+            self.request.META.pop("HTTP_TRACEPARENT")
+            attrs = self.spans(request_context(self.request))[-1].attributes
+            self.assertFalse(attrs["async_task.context_complete"])
+            self.assertNotIn("async_task.upstream_trace_id", attrs)
+
+    @override_settings(TASK_TRACE_AGENT_PLUGIN_PREFIXES=("aidev-",))
+    def test_remote_agent_prefix_only_applies_to_remote_plugins(self):
+        remote = activity("remote_plugin")
+        remote["component"]["data"] = {"plugin_code": {"value": "aidev-demo"}}
+        self.task = self.create_task("plugins", {"bot": remote, "local": activity("aidev-demo")})
+        self.state("bot", 0, 4, "plugins")
+        self.state("local", 4, 5.95, "plugins")
+        bot, local, root = self.spans()
+        self.assertTrue(bot.attributes["node.is_agent_call"])
+        self.assertFalse(local.attributes["node.is_agent_call"])
+        self.assertEqual(root.attributes["async_task.effective_duration_ms"], 1950)
+        self.assertEqual(root.attributes["execute_time"], 1)
+        with self.settings(TASK_TRACE_AGENT_PLUGIN_PREFIXES=()):
+            self.assertEqual(self.spans()[-1].attributes["async_task.effective_duration_ms"], 5950)
+        self.task.pipeline_instance.is_revoked = True
+        self.assertEqual(self.spans()[-1].attributes["async_task.effective_duration_ms"], 0)
+
+    def test_exclusive_branch_excludes_only_proven_unvisited_nodes(self):
+        tree = {
+            "gateways": {"choice": {"type": "ExclusiveGateway"}, "join": {"type": "ConvergeGateway"}},
+            "activities": {"a": activity("job"), "b": activity("job"), "c": activity("job"), "after": activity("job")},
+            "flows": {
+                str(i): {"source": src, "target": dst}
+                for i, (src, dst) in enumerate(
+                    [("choice", "a"), ("choice", "b"), ("a", "join"), ("b", "c"), ("c", "join"), ("join", "after")]
+                )
+            },
+        }
+        self.task.pipeline_instance.execution_snapshot = Snapshot.objects.create_snapshot(tree)
+        choice = self.state("choice", 0, 1)
+        self.state("a", 1, 10)
+        self.state("join", 10, 11)
+        attrs = self.spans()[-1].attributes
+        self.assertEqual(attrs["async_task.unvisited_node_count"], 2)
+        self.assertEqual(attrs["async_task.unknown_node_count"], 1)
+        self.assertEqual(attrs["async_task.data_completeness"], "unknown")
+        self.state("after", 11, 12)
+        attrs = self.spans()[-1].attributes
+        self.assertTrue(attrs["async_task.data_complete"])
+        self.assertEqual(attrs["async_task.effective_duration_ms"], 10000)
+        choice.loop = 2
+        choice.save()
+        attrs = self.spans()[-1].attributes
+        self.assertEqual(attrs["async_task.unvisited_node_count"], 0)
+        self.assertEqual(attrs["async_task.unknown_node_count"], 2)
+        self.assertEqual(attrs["async_task.data_completeness"], "incomplete")
+
+    def test_raw_span_reconciliation_across_days(self):
+        import sqlite3
+        from pathlib import Path
+
+        from gcloud.analysis_statistics.trace_context import request_context
+
+        self.state("job", 0, 5)
+        self.state("approval", 5, 86450)
+        job, approval, root = self.spans(request_context(self.request))
+        sql = (Path(__file__).resolve().parents[3] / "docs/design/task-execution-trace.sql").read_text()
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute(
+            """CREATE TABLE task_spans (name, app_code, tenant_id, execution_id, finish_time_ms,
+            upstream_trace_id, upstream_span_id, agent_code, executor, task_status, data_completeness,
+            effective_duration_ms, node_count, node_execution_id)"""
+        )
+
+        def receive(span):
+            a = span.attributes
+            db.execute(
+                "INSERT INTO task_spans VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    span.name,
+                    a["app_code"],
+                    a["async_task.tenant_id"],
+                    a["async_task.execution_id"],
+                    a["async_task.finish_time_ms"],
+                    a.get("async_task.upstream_trace_id"),
+                    a.get("async_task.upstream_span_id"),
+                    a["agent.info.code"],
+                    a["agent.session.executor"],
+                    a.get("async_task.status"),
+                    a.get("async_task.data_completeness"),
+                    a.get("async_task.effective_duration_ms"),
+                    a.get("async_task.node_count"),
+                    a.get("node.execution_id"),
+                ),
+            )
+
+        def result():
+            rows = db.execute(sql).fetchall()
+            self.assertEqual(len(rows), 1)
+            return rows[0][-2:]
+
+        receive(job)
+        self.assertEqual(result(), ("pending", None))
+        receive(root)
+        self.assertEqual(result(), ("partial", None))
+        for span in (approval, job, root, approval):
+            receive(span)
+        self.assertEqual(result(), ("complete", 5000))
+        db.execute("UPDATE task_spans SET effective_duration_ms=42 WHERE rowid=2")
+        self.assertEqual(result(), ("conflict", None))
+
+    @override_settings(TASK_TRACE_ENDPOINT="http://localhost:4317")
+    @patch.dict("os.environ", {"BKAPP_TASK_TRACE_TOKEN": "dummy", "BKAPP_TASK_TRACE_DATA_ID": "1"})
+    @patch.object(execution_trace, "BATCH_SIZE", 1)
+    @patch.object(execution_trace, "CHECKPOINT_BATCHES", 2)
+    @patch.object(execution_trace, "TaskSpanExporter")
+    def test_crash_after_confirmed_prefix_replays_only_remaining_summary(self, factory):
+        self.state("job", 0, 20)
+        self.state("approval", 20, 60)
+        send = factory.return_value.send_batch
+        send.side_effect = [None, None, SystemExit(), None]
+        with self.assertRaises(SystemExit):
+            report_execution_trace(self.task.pk)
+        record = TaskExecutionTrace.objects.get(task=self.task)
+        self.assertEqual(record.sent_batches, 2)
+        self.assertIsNone(record.reported_at)
+        record.lease_until = timezone.now() - timedelta(seconds=1)
+        record.save(update_fields=["lease_until"])
+        report_execution_trace(self.task.pk)
+        spans = [call.args[0][0] for call in send.call_args_list]
+        self.assertEqual(len(spans), 4)
+        self.assertEqual(spans[2].name, "async_task.execution")
+        self.assertEqual(spans[2].context.span_id, spans[3].context.span_id)
+        record.refresh_from_db()
+        self.assertIsNotNone(record.reported_at)
 
     def test_scope(self):
         for method, source, expected in [
@@ -257,6 +424,11 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(root.attributes["agent.info.code"], "ai-test")
         self.assertEqual(root.attributes["agent.session.executor"], "user")
         self.assertEqual(root.attributes["async_task.schedule_delay_ms"], 5000)
+        self.assertEqual(root.attributes["async_task.upstream_trace_id"], "a" * 32)
+        self.assertEqual(root.attributes["async_task.upstream_span_id"], "b" * 16)
+        self.assertEqual(root.attributes["async_task.effective_duration_ms"], 10000)
+        for span in (job, approval, root):
+            self.assertEqual(span.attributes["async_task.finish_time_ms"], root.end_time // 10**6)
         self.assertEqual(root.attributes["execute_time"], 10)
         self.assertEqual(root.end_time - root.start_time, 259200 * 10**9)
         self.assertEqual(job.parent.span_id, root.context.span_id)
@@ -424,6 +596,8 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.start_request(False)
         ctx = TaskExecutionTrace.objects.get(task=self.task).context
         self.assertEqual(ctx["agent"], "ai-winner")
+        self.assertNotIn("upstream", ctx)
+        self.assertFalse(self.spans(ctx)[-1].attributes["async_task.context_complete"])
         self.assertEqual(ctx["creator_app"], "creator")
         self.assertEqual(ctx["trace_id"], "a" * 32)
         self.assertEqual(ctx["starter_app"], "ai-winner")
@@ -1395,7 +1569,9 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.assertEqual(span.attributes["async_task.start_source"], "web")
             self.assertNotIn("async_task.starter_app", span.attributes)
             self.assertNotIn("agent.info.code", span.attributes)
-        self.assertTrue(spans[-1].attributes["async_task.data_complete"])
+        self.assertFalse(spans[-1].attributes["async_task.agent_identified"])
+        self.assertFalse(spans[-1].attributes["async_task.context_complete"])
+        self.assertEqual(spans[-1].attributes["async_task.data_completeness"], "unknown")
 
     def test_captured_creator_takes_precedence_over_create_info(self):
         self.task.create_info = "legacy"

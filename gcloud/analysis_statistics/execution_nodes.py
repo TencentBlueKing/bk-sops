@@ -39,7 +39,7 @@ CATEGORIES = {
 EXCLUDED = {"approval", "manual", "timer", "agent", "subprocess", "control"}
 
 
-@dataclass
+@dataclass(slots=True)
 class Attempt:
     key: str
     start: datetime
@@ -52,7 +52,8 @@ def classification_policy():
     from gcloud.analysis_statistics.service import _get_excluded_component_codes
 
     return {
-        "version": 1,
+        "version": 2,
+        "agent_prefixes": list(settings.TASK_TRACE_AGENT_PLUGIN_PREFIXES),
         "manual": sorted(set(_get_excluded_component_codes())),
         "agent": sorted(settings.TASK_TRACE_AGENT_PLUGINS),
         "categories": dict(CATEGORIES),
@@ -103,7 +104,7 @@ def definitions(tree, policy, parent="", depth=0):
             category = "subprocess"
         elif code in policy["manual"] and policy["categories"].get(code) not in policy["excluded"]:
             category = "manual"
-        elif code in policy["agent"]:
+        elif code in policy["agent"] or (remote and code.startswith(tuple(policy.get("agent_prefixes", ())))):
             category = "agent"
         else:
             category = policy["categories"].get(code, "automation")
@@ -129,6 +130,63 @@ def definitions(tree, policy, parent="", depth=0):
         }
         if node["type"] == "SubProcess":
             yield from definitions(node["pipeline"], policy, node_id, depth + 1)
+
+
+def exclusive_paths(tree):
+    """仅保留互斥网关所在层的连线，普通流程无需复制拓扑。"""
+    for node in tree.get("activities", {}).values():
+        if node.get("type") == "SubProcess":
+            yield from exclusive_paths(node["pipeline"])
+    exclusive = {key for key, node in tree.get("gateways", {}).items() if node.get("type") == "ExclusiveGateway"}
+    if not exclusive:
+        return
+    successors = defaultdict(list)
+    incoming = defaultdict(int)
+    flows = tree.get("flows")
+    if not isinstance(flows, dict):
+        return
+    for flow in flows.values():
+        if not isinstance(flow, dict) or not all(isinstance(flow.get(k), str) for k in ("source", "target")):
+            return
+        source, target = flow["source"], flow["target"]
+        successors[source].append(target)
+        incoming[target] += 1
+    yield exclusive, successors, incoming
+
+
+def unvisited_nodes(paths, nodes, executions):
+    """单次互斥选择且能唯一确认已走分支时，排除其他分支到汇聚前的独占节点。"""
+    skipped = set()
+    for exclusive, successors, incoming in paths:
+        pending = []
+        for gateway in exclusive:
+            attempts = executions.get(gateway, ())
+            if len(attempts) != 1:
+                continue
+            attrs = attempts[0].attrs
+            if (
+                attrs["node.status"] != "FINISHED"
+                or attrs["node.loop"] != 1
+                or attrs["node.retry"]
+                or attrs["node.skipped"]
+            ):
+                continue
+            targets = successors[gateway]
+            visited = [target for target in targets if target in executions]
+            if len(visited) == 1 and incoming[visited[0]] == 1:
+                pending.extend(targets)
+        while pending:
+            key = pending.pop()
+            if key in executions or key in skipped or key not in nodes or incoming[key] != 1:
+                continue
+            skipped.add(key)
+            pending.extend(successors[key])
+    # definitions 按父容器在前的顺序生成，未进入的子流程内也不会执行。
+    if skipped:
+        for key, attrs in nodes.items():
+            if key not in executions and attrs.get("node.parent_id") in skipped:
+                skipped.add(key)
+    return skipped
 
 
 def batches(keys):
@@ -225,19 +283,22 @@ def task_attempts(task, nodes, grouped, gaps, checkpoint):
                 following = rows[i + 1] if i + 1 < len(rows) else None
                 status = "UNKNOWN" if not following else ("FAILED" if following["loop"] == row["loop"] else "FINISHED")
             key = f"{task.id}:{node_id}:{row.get('id', 'current')}"
-            attrs = {
-                **nodes[node_id],
-                "node.execution_id": key,
-                "node.task_id": task.id,
-                "node.status": status,
-                "node.loop": row["loop"],
-                "node.inner_loop": row.get("inner_loop"),
-                "node.retry": row.get("retry"),
-                "node.version": row.get("version"),
-                "node.skipped": row["skip"],
-                "node.error_ignored": row.get("error_ignored"),
-                "node.duration_ms": round((end - start).total_seconds() * 1000),
-            }
+            # 最后一次执行直接复用定义，避免每个节点同时保留两份属性字典。
+            attrs = nodes[node_id] if i == len(rows) - 1 else nodes[node_id].copy()
+            attrs.update(
+                {
+                    "node.execution_id": key,
+                    "node.task_id": task.id,
+                    "node.status": status,
+                    "node.loop": row["loop"],
+                    "node.inner_loop": row.get("inner_loop"),
+                    "node.retry": row.get("retry"),
+                    "node.version": row.get("version"),
+                    "node.skipped": row["skip"],
+                    "node.error_ignored": row.get("error_ignored"),
+                    "node.duration_ms": round((end - start).total_seconds() * 1000),
+                }
+            )
             attempts[node_id].append(Attempt(key, start, end, attrs))
     return attempts
 
@@ -281,13 +342,20 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
     missing_children = relations.keys() - tasks.keys()
     missing_nodes = set()
     nodes_by_task = {}
+    paths = {}
     for pk, task in tasks.items():
         instance = task.pipeline_instance
         if instance.is_expired or not instance.execution_snapshot_id:
             missing_children.add(pk)
             continue
         try:
+            snapshot = instance._meta.get_field("execution_snapshot")
+            release = pk != root.pk or not snapshot.is_cached(instance)
             nodes_by_task[pk] = dict(definitions(instance.execution_data, policy))
+            paths[pk] = list(exclusive_paths(instance.execution_data))
+            # 执行快照含完整插件参数，后续只需节点定义和状态。
+            if release:
+                snapshot.delete_cached_value(instance)
         except (KeyError, TypeError, ValueError, AttributeError):
             if pk == root.pk:
                 raise
@@ -301,12 +369,14 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
         if row["started_time"] or row["archived_time"]:
             grouped[row["node_id"]].append(row)
     executions = {}
-    unknown_nodes = 0
+    unknown_nodes = unvisited = 0
     empty_root = False
-    for pk, definitions_for_task in nodes_by_task.items():
+    for pk in list(nodes_by_task):
+        definitions_for_task = nodes_by_task.pop(pk)
         executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes, checkpoint)
-        # 快照包含条件分支，仅凭状态表无法区分未执行与被清理的节点。
-        unknown_nodes += len(definitions_for_task.keys() - executions[pk].keys())
+        skipped = unvisited_nodes(paths.pop(pk), definitions_for_task, executions[pk])
+        unvisited += len(skipped)
+        unknown_nodes += len(definitions_for_task) - len(executions[pk]) - len(skipped)
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
             if pk != root.pk:
                 missing_children.add(pk)
@@ -384,6 +454,7 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
                 "async_task.data_complete": quality == "complete",
                 "async_task.data_completeness": quality,
                 "async_task.unknown_node_count": unknown_nodes,
+                "async_task.unvisited_node_count": unvisited,
                 "async_task.missing_child_count": missing_count,
                 "async_task.missing_node_count": len(missing_nodes),
             }
