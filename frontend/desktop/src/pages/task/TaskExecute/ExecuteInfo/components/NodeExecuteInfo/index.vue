@@ -99,7 +99,7 @@
 </template>
 
 <script>
-    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
+    import { OUTPUT_STREAM_PROTOCOL, previewOutputConfig } from '@/utils/outputStream.js'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import { executePluginForm } from '@/utils/pluginForm.js'
@@ -428,16 +428,13 @@
                 } else {
                     failInfo = this.transformFailInfo(record.ex_data)
                 }
-                const outputMediaTypes = {}
-                if (outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) {
-                    for (const { key, mediaType } of this.pluginOutputs) {
-                        if (mediaType) outputMediaTypes[key] = mediaType
-                    }
-                }
+                const preview = outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL
+                    ? previewOutputConfig(this.pluginOutputs, this.pipelineTree.constants, this.nodeDetailConfig.node_id)
+                    : {}
                 return {
                     ...record,
                     outputStreamCapability,
-                    outputMediaTypes,
+                    ...preview,
                     renderData,
                     renderConfig: this.renderConfig,
                     constants,
@@ -651,6 +648,7 @@
             },
             onSelectExecuteTime (time) {
                 this.theExecuteTime = time
+                if (this.executeRecord.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) this.executeRecord = {}
                 this.$emit('onSelectExecuteTime', time)
                 this.randomKey = new Date().getTime()
             },

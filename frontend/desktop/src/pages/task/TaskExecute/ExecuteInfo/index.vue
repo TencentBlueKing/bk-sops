@@ -100,7 +100,7 @@
     </div>
 </template>
 <script>
-    import { OUTPUT_STREAM_PROTOCOL, previewRefreshDelay } from '@/utils/outputStream.js'
+    import { OUTPUT_STREAM_PROTOCOL, previewExecutionChanged, previewRefreshDelay } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapActions } from 'vuex'
     import axios from 'axios'
@@ -357,13 +357,11 @@
                 handler (val, oldVal) {
                     if (val.id !== oldVal.id || val.id !== this.nodeDetailConfig.node_id) return
                     // 节点状态没变，重试次数变了，需要重新获取节点状态
-                    const { state, retry, loop } = val
-                    const { state: oldState, retry: oldRetry, loop: oldLoop } = oldVal
+                    const { state, retry } = val
+                    const { state: oldState, retry: oldRetry } = oldVal
                     const stateChanged = state !== oldState
                     const retryChanged = retry !== oldRetry
-                    const skipped = val.skip !== oldVal.skip || val.error_ignored !== oldVal.error_ignored
-                    const followPreview = this.followLatestLoop && this.canRefreshPreview
-                        && (skipped || ([state, oldState].includes('RUNNING') && (stateChanged || retryChanged || loop !== oldLoop)))
+                    const followPreview = this.followLatestLoop && this.canRefreshPreview && previewExecutionChanged(val, oldVal)
                     if (followPreview) {
                         this.loadNodeInfo(true)
                     } else if ((state === 'FAILED' && !stateChanged && retryChanged) || (oldState === 'READY' && stateChanged)) {

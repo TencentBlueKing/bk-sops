@@ -65,6 +65,7 @@ export default {
                 if (this.executeInfo.state === 'RUNNING') {
                     this.outputStream = new OutputStream({
                         url,
+                        outputAliases: this.executeInfo.outputAliases,
                         onChange: state => {
                             this.streamingOutput = state.key && state.status !== 'unsupported' ? state : null
                         }
@@ -92,8 +93,9 @@ export default {
                     const { result, data, reason } = response.data
                     if (!result && RETRYABLE_END_REASONS.includes(reason)) continue
                     if (result && Array.isArray(data?.messages) && data.messages.length) {
+                        const key = this.executeInfo.outputStreamCapability?.output_key || 'output'
                         this.executionReasoning = {
-                            key: this.executeInfo.outputStreamCapability?.output_key || 'output',
+                            key: this.executeInfo.outputAliases?.[key] || key,
                             messages: data.messages
                         }
                     }
