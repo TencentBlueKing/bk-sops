@@ -30,6 +30,7 @@ from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.taskflow3.utils import add_node_name_to_status_tree, extract_nodes_by_statuses, get_failed_nodes_info
+from gcloud.utils.strings import string_to_boolean
 
 
 def cache_decisioner(key, value):
@@ -59,8 +60,8 @@ def get_task_status(request, task_id, project_id):
     tenant_id = request.user.tenant_id
     subprocess_id = request.GET.get("subprocess_id")
     with_ex_data = request.GET.get("with_ex_data")
-    with_failed_node_info = request.GET.get("with_failed_node_info")
-    with_auto_retry_status = request.GET.get("with_auto_retry_status")
+    with_failed_node_info = string_to_boolean(request.GET.get("with_failed_node_info"))
+    with_auto_retry_status = string_to_boolean(request.GET.get("with_auto_retry_status"))
 
     try:
         task = TaskFlowInstance.objects.get(
@@ -86,23 +87,28 @@ def get_task_status(request, task_id, project_id):
         return result
 
     # add node name
-    if "name" not in result["data"]:
-        try:
-            add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"].get("children", {}))
-        except Exception as e:
-            message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
-            logger.exception(message)
-            return {
-                "result": False,
-                "message": message,
-                "code": err_code.UNKNOWN_ERROR.code,
-            }
+    if "name" not in result["data"] and result["data"].get("children"):
+        if task.pipeline_instance.execution_snapshot_id is not None:
+            try:
+                add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"]["children"])
+            except Exception as e:
+                message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
+                logger.exception(message)
+                return {
+                    "result": False,
+                    "message": message,
+                    "code": err_code.UNKNOWN_ERROR.code,
+                }
 
     if with_failed_node_info or with_auto_retry_status:
         try:
-            status_tree, root_pipeline_id = result["data"], result["data"]["id"]
-            failed_node_ids = extract_nodes_by_statuses(status_tree, statuses=[bamboo_engine_states.FAILED])
-            failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            status_tree = result["data"]
+            root_pipeline_id = status_tree.get("id")
+            if root_pipeline_id:
+                failed_node_ids = extract_nodes_by_statuses(status_tree, statuses=[bamboo_engine_states.FAILED])
+                failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            else:
+                failed_node_info = {}
             if with_failed_node_info:
                 result["data"]["failed_node_info"] = failed_node_info
             if with_auto_retry_status:

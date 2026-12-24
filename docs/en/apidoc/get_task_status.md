@@ -13,6 +13,7 @@ Query a task or task node execution status
 |   subprocess_id |   string   |   NO   |  the subprocess ID   |
 |   with_ex_data     |   bool   |   NO   |  with exception data of failed nodes or not|
 |   with_failed_node_info | bool | NO | whether to include detailed information of failed nodes, default false |
+| with_auto_retry_status | bool | NO | Include failed nodes awaiting an automatic retry. Defaults to false. |
 | scope | string | NO | bk_biz_id scope. default value is 'cmdb_biz' and bk_sops will find a project which relate cmdb business id equal to bk_biz_id. otherwise, bk_sops will find a project which id equal to bk_biz_id when scope value is 'project'|
 
 ### Request Parameters Example
@@ -27,6 +28,8 @@ Query a task or task node execution status
     "task_id": "10",
     "subprocess_id": "xxx",
     "with_ex_data": true,
+    "with_failed_node_info": true,
+    "with_auto_retry_status": true,
     "scope": "cmdb_biz"
 }
 ```
@@ -81,6 +84,13 @@ Query a task or task node execution status
         },
         "start_time": "2020-08-17 20:13:53 +0800",
         "finish_time": "",
+        "failed_node_info": {
+            "nb346e202d17387082189f95dd3f80ca": {}
+        },
+        "auto_retry_status": {
+            "exist_auto_retry_nodes": false,
+            "auto_retry_nodes": []
+        },
         "ex_data": {
             "nb346e202d17387082189f95dd3f80ca": "Timing time needs to be later than current time"
         }
@@ -104,7 +114,7 @@ Query a task or task node execution status
 | Field      | Type      | Description      |
 |-----------|----------|-----------|
 |  state      |    string    |      status of the task or a task node, details are described below    |
-|  id         |    string    |      the unique ID of task or a task node       |
+|  id         |    string    |      execution ID of the task or node, distinct from task_id       |
 |  skip       |    bool      |      skipped or not when the task node is failed    |
 |  retry      |    int       |      retry or skip times of a task node   |
 |  start_time |    string    |      start time   |
@@ -112,12 +122,17 @@ Query a task or task node execution status
 |  children   |    dict      |      task detail of children nodes, details are described below   |
 |  name   |    string      |      node name   |
 |  ex_data  |  dict  | key is the failed node ID，value is the corresponding exception data |
+| failed_node_info | dict | Returned only when with_failed_node_info is true. Maps each failed node ID to its retry information, or `{}` if automatic retries are not configured. |
+| auto_retry_status | dict | Returned only when with_auto_retry_status is true. `exist_auto_retry_nodes` indicates whether any nodes await an automatic retry. `auto_retry_nodes` lists their IDs. |
+
+A task or subprocess that has not started (`CREATED`) or an expired task (`EXPIRED`) may have no execution `id`. The query still succeeds and returns `failed_node_info: {}` and `auto_retry_status: {"exist_auto_retry_nodes": false, "auto_retry_nodes": []}` when requested. If the execution snapshot is missing, node states are preserved but node names are not filled in.
 
 #### data.state
 
 | value    | Description      |
 |----------|-----------|
-| CREATED   | cerated but not executed   |
+| CREATED   | created but not started   |
+| EXPIRED   | expired   |
 | RUNNING   | running   |
 | FAILED    | failed    |
 | SUSPENDED | suspended |
