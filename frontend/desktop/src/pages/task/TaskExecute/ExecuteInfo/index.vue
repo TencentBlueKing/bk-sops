@@ -51,9 +51,10 @@
                     </NodeCanvas>
                     <NodeExecuteInfo
                         v-if="nodeActivity"
-                        v-bkloading="{ isLoading: loading || executeInfoLoading, opacity: 1, zIndex: 100 }"
+                        v-bkloading="{ isLoading: (loading || executeInfoLoading) && !refreshingPreview, opacity: 1, zIndex: 100 }"
                         :key="executeInfoRandomKey"
                         :loading="loading"
+                        :refreshing-preview="refreshingPreview"
                         :condition-data="conditionData"
                         :node-activity="nodeActivity"
                         :node-detail-config="nodeDetailConfig"
@@ -68,7 +69,7 @@
                         :follow-latest-loop="followLatestLoop"
                         :execution-preview-enabled="!adminView"
                         @updateOutputStreamCapability="outputStreamCapability = $event"
-                        @updateExecuteInfoLoading="executeInfoLoading = $event"
+                        @updateExecuteInfoLoading="onExecuteInfoLoading"
                         @onSelectExecuteTime="onSelectExecuteTime">
                     </NodeExecuteInfo>
                 </div>
@@ -176,6 +177,7 @@
                 timer: null,
                 subprocessLoading: true,
                 executeInfoLoading: true,
+                refreshingPreview: false,
                 subprocessTasks: {},
                 subprocessNodesState: {},
                 notPerformedSubNode: false // 是否为未执行的独立子流程节点
@@ -191,7 +193,7 @@
                 if (node_id in this.nodeStateMapping) {
                     return this.nodeStateMapping[node_id]
                 }
-                return { state: 'READY' }
+                return { id: node_id, state: 'READY' }
             },
             // 子任务状态
             subprocessState () {
@@ -324,6 +326,8 @@
             nodeDetailConfig: {
                 handler (val) {
                     if (val.node_id !== undefined) {
+                        this.executeInfo = {}
+                        this.refreshingPreview = false
                         this.theExecuteTime = undefined
                         this.followLatestLoop = true
                         this.outputStreamCapability = undefined
@@ -336,7 +340,6 @@
                             this.subprocessLoading = false
                             this.executeInfoLoading = false
                         } else {
-                            this.executeInfo.state = ''
                             this.loadNodeInfo()
                         }
                     }
@@ -345,16 +348,17 @@
             },
             realTimeState: {
                 handler (val, oldVal) {
+                    if (val.id !== oldVal.id || val.id !== this.nodeDetailConfig.node_id) return
                     // 节点状态没变，重试次数变了，需要重新获取节点状态
                     const { state, retry, loop } = val
                     const { state: oldState, retry: oldRetry, loop: oldLoop } = oldVal
                     const capability = this.outputStreamCapability
                     const stateChanged = state !== oldState
                     const retryChanged = retry !== oldRetry
+                    const skipped = val.skip !== oldVal.skip || val.error_ignored !== oldVal.error_ignored
                     const followPreview = this.followLatestLoop && !this.adminView && this.executeInfo.output_stream_enabled
                         && (capability === undefined || capability?.protocol === OUTPUT_STREAM_PROTOCOL)
-                        && [state, oldState].includes('RUNNING')
-                        && (stateChanged || retryChanged || loop !== oldLoop)
+                        && (skipped || ([state, oldState].includes('RUNNING') && (stateChanged || retryChanged || loop !== oldLoop)))
                     if (followPreview) {
                         this.loadNodeInfo(true)
                     } else if ((state === 'FAILED' && !stateChanged && retryChanged) || (oldState === 'READY' && stateChanged)) {
@@ -390,12 +394,13 @@
             async loadNodeInfo (followLatest = false) {
                 const request = ++this.nodeDetailRequest
                 this.loading = true
+                this.refreshingPreview = followLatest
                 try {
                     const loop = followLatest ? undefined : this.theExecuteTime
                     const respData = await this.getTaskNodeDetail(this.nodeDetailConfig, loop)
                     if (request !== this.nodeDetailRequest) return
                     if (!respData) {
-                        this.executeInfo = {}
+                        if (!followLatest) this.executeInfo = {}
                         return
                     }
                     if (followLatest) this.theExecuteTime = respData.loop
@@ -404,7 +409,7 @@
                         ? { ...respData, ...respData.execution_info }
                         : respData
                 } catch (e) {
-                    if (request === this.nodeDetailRequest) this.executeInfo = {}
+                    if (request === this.nodeDetailRequest && !followLatest) this.executeInfo = {}
                     console.warn(e)
                 } finally {
                     if (request === this.nodeDetailRequest) {
@@ -437,6 +442,10 @@
                 } catch (e) {
                     console.log(e)
                 }
+            },
+            onExecuteInfoLoading (loading) {
+                this.executeInfoLoading = loading
+                if (!loading && !this.loading) this.refreshingPreview = false
             },
             // 子流程画布节点点击
             handleSubCanvasNodeClick (node) {

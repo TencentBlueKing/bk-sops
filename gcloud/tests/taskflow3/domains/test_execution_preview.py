@@ -26,6 +26,8 @@ from gcloud.taskflow3.domains import execution_preview
 
 class ExecutionPreviewTestCase(TestCase):
     def setUp(self):
+        execution_preview.clear_preview_detail_cache()
+        self.addCleanup(execution_preview.clear_preview_detail_cache)
         activities = {"n1": {"type": "ServiceActivity", "component": {"code": "remote_plugin"}}}
         self.task = SimpleNamespace(
             engine_ver=2,
@@ -242,3 +244,81 @@ class ExecutionPreviewTestCase(TestCase):
                     timeout=(5, read_timeout),
                     allow_redirects=False,
                 )
+
+    def test_plugin_client_forwards_after_sequence_for_stream_resume(self):
+        client = object.__new__(execution_preview.PluginServiceApiClient)
+        client.plugin_apigw_name = "ai"
+        client.tenant_id = "tenant-a"
+        with mock.patch.multiple(
+            "plugin_service.plugin_client.env",
+            PLUGIN_APIGW_API_HOST_FORMAT="https://{}.gateway.test",
+            APIGW_ENVIRONMENT="stage",
+            PLUGIN_SERVICE_APIGW_APP_CODE="sops",
+            PLUGIN_SERVICE_APIGW_APP_SECRET="unit-test",
+        ), mock.patch("plugin_service.plugin_client.requests.get") as request:
+            client.get_execution_output_stream("trace", "n1:next:1", after_sequence=42)
+        request.assert_called_once_with(
+            "https://ai.gateway.test/stage/bk_plugin/stream/trace",
+            headers={
+                "X-Bkapi-Authorization": json.dumps({"bk_app_code": "sops", "bk_app_secret": "unit-test"}),
+                "Content-Type": "application/json",
+                "X-Bk-Tenant-Id": "tenant-a",
+                "Accept": "text/event-stream",
+                "Last-Event-ID": "42",
+            },
+            params={"node_execution_id": "n1:next:1", "after_sequence": "42"},
+            stream=True,
+            timeout=(5, 60),
+            allow_redirects=False,
+        )
+
+    def test_output_stream_forwards_last_event_id_and_releases_db_connections(self):
+        ready = mock.MagicMock(status_code=200, headers={"Content-Type": "text/event-stream; charset=utf-8"})
+        ready.__enter__.return_value = ready
+        ready.iter_content.return_value = iter([b"event: ready\ndata: {}\n\n"])
+        req = SimpleNamespace(
+            GET={"instance_id": "1", "node_id": "n1"},
+            META={"HTTP_LAST_EVENT_ID": "17"},
+            user=SimpleNamespace(tenant_id="tenant-a"),
+        )
+        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+            execution_preview, "_resolve_request", return_value=(self.task, "n1", [], "1", "next")
+        ), mock.patch.object(
+            execution_preview, "_request_execution_preview", return_value=ready
+        ) as upstream, mock.patch.object(
+            execution_preview, "_close_idle_connections"
+        ) as close_idle:
+            response = unwrap(api.output_stream)(req, 3)
+            self.assertEqual(list(response.streaming_content), [b"event: ready\ndata: {}\n\n"])
+        upstream.assert_called_once_with(
+            ("ai", "2.0", "trace", "n1:next:1"), stream=True, tenant_id="tenant-a", after_sequence=17
+        )
+        self.assertGreaterEqual(close_idle.call_count, 2)
+
+    def test_preview_detail_capability_is_short_cached_per_tenant(self):
+        now = 100.0
+        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client_cls:
+            instance = client_cls.return_value
+            instance.plugin_apigw_name = "ai-gw"
+            detail = instance.get_detail_response.return_value.__enter__.return_value
+            detail.status_code = 200
+            detail.json.return_value = {"result": True, "data": {"output_stream": {"protocol": "agui-sse-v1"}}}
+
+            first = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now)
+            self.assertIs(first, instance)
+            second = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now + 30)
+            self.assertIs(second, client_cls.from_apigw.return_value)
+            client_cls.assert_called_once_with(
+                "ai", tenant_id="tenant-a", request_options=execution_preview.PREVIEW_REQUEST_OPTIONS
+            )
+            client_cls.from_apigw.assert_called_once_with("ai", "ai-gw", tenant_id="tenant-a")
+
+            # Different tenant does not share cache entry.
+            third = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-b", clock=lambda: now + 30)
+            self.assertIs(third, instance)
+            self.assertEqual(client_cls.call_count, 2)
+
+            # After TTL expires, fetches again.
+            fourth = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now + 61)
+            self.assertIs(fourth, instance)
+            self.assertEqual(client_cls.call_count, 3)

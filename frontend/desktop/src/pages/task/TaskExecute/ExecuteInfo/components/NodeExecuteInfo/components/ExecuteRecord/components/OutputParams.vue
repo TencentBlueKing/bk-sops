@@ -37,7 +37,7 @@
                         <tr :key="`${output.key}-text`" class="long-text-row">
                             <td colspan="3">
                                 <LongTextViewer
-                                    :text="output.streaming ? streamingOutput.text : output.value"
+                                    :text="getOutputText(output)"
                                     :events="getOutputEvents(output)"
                                     :format="getTextFormat(output)"
                                     :follow="!!output.streaming">
@@ -112,18 +112,14 @@
         watch: {
             outputs: {
                 handler (val) {
-                    this.outputsInfo = tools.deepClone(val)
+                    this.outputsInfo = this.isShowOutputOrigin ? JSON.stringify(val, null, 4) : tools.deepClone(val)
                 },
                 immediate: true
             }
         },
         methods: {
             outputSwitcher () {
-                if (!this.isShowOutputOrigin) {
-                    this.outputsInfo = JSON.parse(this.outputsInfo)
-                } else {
-                    this.outputsInfo = JSON.stringify(this.outputsInfo, null, 4)
-                }
+                this.outputsInfo = this.isShowOutputOrigin ? JSON.stringify(this.outputs, null, 4) : tools.deepClone(this.outputs)
             },
             getOutputName (output) {
                 if (this.nodeDetailConfig.component_code === 'job_execute_task' && output.perset) {

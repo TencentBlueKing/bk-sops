@@ -20,6 +20,8 @@ export default class OutputStream {
         this.source = null
         this.retryTimer = null
         this.retries = 0
+        this.lastSequence = ''
+        this.highestSequence = 0
         this.closed = false
         // 新连接或新一轮回放出第一段内容前，不清空已显示的文本
         this.pendingClear = false
@@ -28,36 +30,49 @@ export default class OutputStream {
 
     open () {
         if (this.closed) return
-        const source = new EventSource(`${window.SITE_URL}${this.url}`)
+        const streamUrl = this.lastSequence
+            ? `${this.url}${this.url.includes('?') ? '&' : '?'}after_sequence=${encodeURIComponent(this.lastSequence)}`
+            : this.url
+        const source = new EventSource(`${window.SITE_URL}${streamUrl}`)
         this.source = source
         const on = (name, handler) => {
             source.addEventListener(name, (event) => {
                 // 旧连接的迟到事件直接丢弃
                 if (this.source !== source) return
                 try {
-                    handler(event.data ? JSON.parse(event.data) : {})
+                    handler(event.data ? JSON.parse(event.data) : {}, event)
                 } catch {
                     this.finish('broken')
                 }
             })
         }
-        on('ready', ({ output_key: key }) => {
-            this.pendingClear = true
+        on('ready', ({ output_key: key, resumed }) => {
+            if (!resumed) this.lastSequence = ''
+            this.pendingClear = !resumed
             this.update({ key: key || 'output', status: 'streaming' })
         })
         // 新一轮开始（RUN_STARTED）：同样等第一段内容到达再清空，避免画面闪空
         on('reset', () => {
+            this.lastSequence = ''
             this.pendingClear = true
         })
-        on('agui', event => this.append(event))
+        on('agui', (data, event) => {
+            if (event.lastEventId && /^\d+$/.test(event.lastEventId)) {
+                const sequence = Number(event.lastEventId)
+                // 全量回放和旧插件的无序号事件不能刷新重试次数。
+                if (sequence > this.highestSequence) {
+                    this.highestSequence = sequence
+                    this.retries = 0
+                }
+                this.lastSequence = event.lastEventId
+            }
+            this.append(data)
+        })
         on('end', ({ reason }) => {
             if (RETRYABLE_END_REASONS.includes(reason)) {
                 this.reconnect()
                 return
             }
-            // 回放没有新内容时保留已收到的内容；结束正在生成的消息（如思考中、正文中断开）
-            this.pendingClear = false
-            if (this.state.events.length) this.append({ type: 'RUN_FINISHED' })
             this.finish(['completed', 'finished'].includes(reason) ? 'done' : 'broken')
         })
         on('unsupported', () => this.finish('unsupported'))
@@ -70,7 +85,7 @@ export default class OutputStream {
     reconnect () {
         this.closeSource()
         if (this.retries >= RETRY_DELAYS.length) {
-            this.update({ status: 'broken' })
+            this.finish('broken')
             return
         }
         this.update({ status: 'reconnecting' })
@@ -97,6 +112,9 @@ export default class OutputStream {
 
     finish (status) {
         this.closeSource()
+        // 重连尚未收到新内容时，保留上一条连接已经展示的内容。
+        this.pendingClear = false
+        if (status !== 'unsupported' && this.state.events.length) this.append({ type: 'RUN_FINISHED' })
         this.update({ status })
     }
 
