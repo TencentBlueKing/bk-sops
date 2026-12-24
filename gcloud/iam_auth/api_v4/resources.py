@@ -93,15 +93,16 @@ class IAMV4BaseResource(BkApiResource, abc.ABC):
             response.raise_for_status()
         except HTTPError as error:
             error_data = result_json.get("error", {}) if isinstance(result_json, dict) else {}
+            if not isinstance(error_data, dict):
+                error_data = {}
             raise APIRequestError(
                 module_name=self.module_name,
                 url=self.action,
                 status_code=response.status_code,
                 result={
-                    "code": error_data.get("code") if isinstance(error_data, dict) else None,
-                    "message": error_data.get("message", "IAM V4 request failed")
-                    if isinstance(error_data, dict)
-                    else "IAM V4 request failed",
+                    "code": error_data.get("code"),
+                    "message": error_data.get("message", "IAM V4 request failed"),
+                    "has_error_message": bool(error_data.get("message")),
                     "request_id": request_id,
                     "status_code": response.status_code,
                 },
