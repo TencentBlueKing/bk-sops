@@ -60,6 +60,10 @@ def get_all_users(request):
 
 def get_bk_username_by_tenant(tenant_id):
     """按租户和登录名缓存反查结果，避免配置变更后继续使用原管理员。"""
+    if not tenant_id:
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            raise ValueError("A tenant is required to resolve the CMDB administrator")
+        tenant_id = "default"
     cache_key = f"cmdb:virtual_admin:{len(tenant_id)}:{tenant_id}:{settings.SYSTEM_USE_API_ACCOUNT}"
     bk_username = cache.get(cache_key)
     if bk_username:

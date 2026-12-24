@@ -223,3 +223,22 @@ class ProjectModelTestCase(TestCase):
         self.addCleanup(cache.delete, "cmdb:virtual_admin:3:biz:login")
         self.assertEqual(get_bk_username_by_tenant("biz"), "login")
         self.assertEqual(get_bk_username_by_tenant("biz"), "recovered")
+
+    @patch("gcloud.core.api_adapter.user_info.get_client_by_username")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False, SYSTEM_USE_API_ACCOUNT="legacy")
+    def test_legacy_admin_lookup_uses_default_tenant(self, get_client):
+        self.addCleanup(cache.delete, "cmdb:virtual_admin:7:default:legacy")
+        lookup = get_client.return_value.api.batch_lookup_virtual_user
+        lookup.return_value = {"data": [{"bk_username": "resolved"}]}
+        for tenant in (None, "", "default"):
+            self.assertEqual(get_bk_username_by_tenant(tenant), "resolved")
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(lookup.call_args.kwargs["headers"], {"X-Bk-Tenant-Id": "default"})
+
+    @patch("gcloud.core.api_adapter.user_info.get_client_by_username")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_missing_tenant_cannot_use_default_admin_in_multi_tenant_mode(self, get_client):
+        for tenant in (None, ""):
+            with self.assertRaisesRegex(ValueError, "tenant"):
+                get_bk_username_by_tenant(tenant)
+        get_client.assert_not_called()
