@@ -37,9 +37,12 @@ from pipeline.contrib.statistics.models import (
 from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot, TemplateVersion
 
 from gcloud.analysis_statistics import tasks
+from gcloud.analysis_statistics.data_migrate.models import MigrateLog
 from gcloud.analysis_statistics.data_migrate.tasks import migrate_schedule
-from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
-from gcloud.contrib.cleaner.tasks import clear_statistics_info
+from gcloud.analysis_statistics.models import TaskExecutionTrace, TaskflowExecutedNodeStatistics, TaskflowStatistics
+from gcloud.contrib.cleaner.tasks import clear_statistics_info, filter_clean_task_instances
+from gcloud.taskflow3.models import TaskFlowRelation
+from gcloud.tests.analysis_statistics.test_execution_trace import TraceFixtures
 
 
 @override_settings(TASK_EXECUTION_TRACE_ENABLED=False)
@@ -121,6 +124,10 @@ class StatisticsWorkerTest(TestCase):
         monitored = next(
             item["value"] for item in pipeline["configuration"]["env"] if item["name"] == "CELERY_EXPORTER_QUEUE"
         )
+        self.assertIn("pipeline_statistics_priority", monitored.split())
+        stats = next(p for p in pipeline["processes"] if p["name"] == "stats-worker")
+        self.assertEqual(stats["resQuotaPlan"], "4C2G")
+        self.assertEqual(stats["replicas"], 2)
         self.assertIn(settings.ANALYSIS_STATISTICS_QUEUE, monitored.split())
         self.assertIn(settings.TASK_TRACE_QUEUE, monitored.split())
         supervisor = (root / "support-files/supervisord.conf").read_text()
@@ -146,11 +153,11 @@ class StatisticsWorkerTest(TestCase):
             "CELERY_RESULT_BACKEND": "cache+memory://",
         },
     )
-    @patch.object(TaskflowStatistics.objects, "create")
-    @patch.object(tasks.TaskTemplate.objects, "get")
+    @patch.object(tasks, "_save_task_statistics")
+    @patch.object(TaskExecutionTrace.objects, "filter")
     @patch("gcloud.analysis_statistics.tasks.TaskFlowInstance")
     @patch("gcloud.analysis_statistics.execution_trace.report")
-    def test_two_slow_exports_leave_room_for_statistics(self, report, model, template, save_stat):
+    def test_two_slow_exports_leave_room_for_statistics(self, report, model, pending, save_stat):
         # 真实线程 Worker 和内存 Broker，替换外部 I/O 以便精确控制两条慢导出。
         started = Barrier(3, timeout=10)
         release = Event()
@@ -178,7 +185,8 @@ class StatisticsWorkerTest(TestCase):
         with setup_default_app(app), start_worker(
             app,
             pool="threads",
-            concurrency=4,
+            concurrency=6,
+            prefetch_multiplier=1,
             perform_ping_check=False,
             queues=[stats_queue, trace_queue],
             loglevel="ERROR",
@@ -188,13 +196,81 @@ class StatisticsWorkerTest(TestCase):
             running = [export.apply_async(args=[pk], queue=trace_queue) for pk in (1, 2)]
             try:
                 started.wait()
+                queued = [export.apply_async(args=[pk], queue=trace_queue) for pk in range(4, 44)]
                 self.assertTrue(save.apply_async(args=[3, True], queue=stats_queue).get(timeout=5))
-                template.assert_called_once_with(id=7)
-                save_stat.assert_called_once()
-                self.assertEqual(save_stat.call_args.kwargs["task_instance_id"], 3)
-                self.assertIsNone(export.apply_async(args=[4], queue=trace_queue).get(timeout=5))
+                save_stat.assert_called_once_with(task, created=True)
+                for result in queued:
+                    self.assertIsNone(result.get(timeout=5, interval=0.01))
+                self.assertEqual(pending.call_count, 40)
                 self.assertEqual(report.call_count, 2)
             finally:
                 release.set()
             for result in running:
                 result.get(timeout=5)
+
+    def test_migration_requires_explicit_enable_and_finishes_empty_tables(self):
+        with self.assertNumQueries(1):
+            migrate_schedule()
+        self.assertFalse(MigrateLog.objects.exists())
+        log = MigrateLog.objects.create(pk=1)
+        self.assertFalse(log.migrate_switch)
+        with self.assertNumQueries(1):
+            migrate_schedule()
+        log.migrate_switch = True
+        log.save()
+        migrate_schedule()
+        log.refresh_from_db()
+        self.assertTrue(log.component_execute_data_finished)
+        self.assertFalse(log.migrate_switch)
+
+    @patch("gcloud.analysis_statistics.data_migrate.tasks.migrate_template", return_value=True)
+    def test_running_migration_keeps_cursor_and_handles_sparse_keys(self, migrate):
+        log = MigrateLog.objects.create(
+            pk=1,
+            migrate_switch=True,
+            template_in_pipeline_start=500,
+            template_in_pipeline_end=1000,
+            template_in_pipeline_count=2,
+        )
+        for pk in (501, 1000):
+            TemplateInPipeline.objects.create(
+                pk=pk, template_id=str(pk), atom_total=1, subprocess_total=0, gateways_total=0
+            )
+        migrate_schedule()
+        migrate.assert_called_once_with(500, 1000)
+        log.refresh_from_db()
+        self.assertTrue(log.migrate_switch)
+        self.assertTrue(log.component_in_template_finished)
+        migrate_schedule()
+        migrate.assert_called_with(1000, 1500)
+        log.refresh_from_db()
+        self.assertFalse(log.migrate_switch)
+
+
+@override_settings(TASK_EXECUTION_TRACE_ENABLED=True)
+class TraceRetentionTest(TraceFixtures, TestCase):
+    def candidates(self):
+        config = {
+            "V2_TASK_VALIDITY_DAY": 7,
+            "CLEAN_EXPIRED_V2_TASK_BATCH_NUM": 1,
+            "CLEAN_EXPIRED_V2_TASK_CREATE_METHODS": ["api"],
+        }
+        return [row["id"] for row in filter_clean_task_instances(config)]
+
+    def test_pending_root_protects_children_before_pagination_for_one_day(self):
+        child = self.create_task("child", {}, child=True)
+        other = self.create_task("other", {})
+        TaskFlowRelation.objects.create(task_id=child.pk, root_task_id=self.task.pk, parent_task_id=self.task.pk)
+        now = timezone.now()
+        PipelineInstance.objects.update(create_time=now - timedelta(days=8), finish_time=now - timedelta(days=2))
+        root = PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id)
+        root.update(finish_time=now)
+        row = TaskExecutionTrace.objects.create(task=self.task, next_attempt_at=now)
+        self.assertEqual(self.candidates(), [other.pk])
+        row.reported_at = now
+        row.save()
+        self.assertEqual(self.candidates(), [self.task.pk])
+        row.reported_at = None
+        row.save()
+        root.update(finish_time=now - timedelta(hours=25))
+        self.assertEqual(self.candidates(), [self.task.pk])

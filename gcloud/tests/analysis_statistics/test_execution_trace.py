@@ -1259,16 +1259,40 @@ class TaskTraceTest(TraceFixtures, TestCase):
     def test_busy_worker_keeps_export_pending_for_beat(self, publish):
         tasks.mark_trace_pending(self.task)
         publish.assert_called_once()
-        with tasks._trace_slots, tasks._trace_slots, self.assertNumQueries(0):
+        with tasks._trace_slots, tasks._trace_slots, self.assertNumQueries(1):
             report_execution_trace.apply(args=[self.task.pk], throw=True)
         record = TaskExecutionTrace.objects.get(task=self.task)
-        self.assertIsNotNone(record.next_attempt_at)
+        self.assertLessEqual(record.next_attempt_at, timezone.now() + timedelta(seconds=90))
+        self.assertGreater(record.next_attempt_at, timezone.now() + timedelta(seconds=25))
         self.assertEqual(record.failures, 0)
         self.assertIsNone(record.lease_until)
         record.next_attempt_at = self.start
         record.save()
         tasks.sweep_execution_traces()
         self.assertEqual(publish.call_count, 2)
+
+    def test_busy_worker_does_not_shorten_failure_backoff(self):
+        later = timezone.now() + timedelta(minutes=15)
+        row = TaskExecutionTrace.objects.create(task=self.task, next_attempt_at=later, retry_after=later, failures=4)
+        with tasks._trace_slots, tasks._trace_slots:
+            report_execution_trace.apply(args=[self.task.pk], throw=True)
+        row.refresh_from_db()
+        self.assertEqual(row.next_attempt_at, later)
+
+    def test_manual_replay_during_outage_does_not_acknowledge_success(self):
+        row = TaskExecutionTrace.objects.create(task=self.task, failures=execution_trace.MAX_FAILURES)
+        with patch.object(execution_trace.breaker, "is_open", return_value=True), patch.object(
+            report_execution_trace, "retry", side_effect=Retry()
+        ) as retry, self.assertRaises(Retry):
+            report_execution_trace.apply(args=[self.task.pk], kwargs={"force": True}, throw=True)
+        retry.assert_called_once_with(countdown=60)
+        with patch.object(execution_trace.breaker, "is_open", side_effect=[False, True]), self.assertRaises(
+            execution_trace.CollectorUnavailable
+        ):
+            report_execution_trace(self.task.pk, force=True)
+        row.refresh_from_db()
+        self.assertIsNone(row.reported_at)
+        self.assertEqual(row.failures, execution_trace.MAX_FAILURES)
 
     def test_busy_worker_retries_forced_replay_outside_beat_limit(self):
         with tasks._trace_slots, tasks._trace_slots, patch.object(

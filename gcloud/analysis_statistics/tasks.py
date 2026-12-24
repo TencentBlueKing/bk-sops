@@ -15,6 +15,7 @@ specific language governing permissions and limitations under the License.
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
+from random import randint
 from threading import BoundedSemaphore
 
 import ujson as json
@@ -24,6 +25,7 @@ from celery import current_app
 from celery.schedules import crontab
 from django.conf import settings
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
@@ -171,49 +173,59 @@ def recursive_collect_components_execution(activities, status_tree, task_instanc
     return component_list
 
 
+def _save_task_statistics(task, archive=False, created=False):
+    instance = task.pipeline_instance
+    stats = TaskflowStatistics.objects.filter(task_instance_id=task.id)
+    times = {
+        "start_time": instance.start_time,
+        "finish_time": instance.finish_time,
+        "elapsed_time": calculate_elapsed_time(instance.start_time, instance.finish_time),
+    }
+    # 常规归档只需更新耗时。归档早于创建消息时，按同一规则补建汇总。
+    if archive and instance.finish_time and stats.update(**times):
+        return
+    template = TaskTemplate.objects.get(id=task.template_id)
+    atoms, subprocesses, gateways = count_pipeline_tree_nodes(instance.execution_data)
+    values = {
+        "instance_id": instance.id,
+        "project_id": task.project.id,
+        "category": template.category,
+        "template_id": template.pipeline_template.id,
+        "task_template_id": template.id,
+        "creator": instance.creator,
+        "create_time": instance.create_time,
+        "create_method": task.create_method,
+        "atom_total": atoms,
+        "subprocess_total": subprocesses,
+        "gateways_total": gateways,
+    }
+    # 更新消息不能以早期状态覆盖已归档的耗时；常规更新不锁业务表。
+    if not created and not archive:
+        targets = stats if instance.finish_time else stats.filter(finish_time=None)
+        if targets.update(**values, **times):
+            return
+    # 历史表没有唯一约束。仅在快照解析后短暂锁定同一任务，串行化首次插入。
+    with transaction.atomic():
+        TaskFlowInstance.objects.select_for_update().only("id").get(pk=task.id)
+        current = stats.select_for_update().only("finish_time").first()
+        if current is None:
+            TaskflowStatistics.objects.create(task_instance_id=task.id, **values, **times)
+        else:
+            if not current.finish_time or instance.finish_time:
+                values.update(times)
+            stats.update(**values)
+
+
 @current_app.task
 def taskflowinstance_post_save_statistics_task(task_instance_id, created):
     try:
-        taskflow_instance = TaskFlowInstance.objects.get(id=task_instance_id)
-        if (
-            settings.TASK_EXECUTION_TRACE_ENABLED
-            and taskflow_instance.template_source == ONETIME
-            and not taskflow_instance.template_id
-        ):
+        task = TaskFlowInstance.objects.get(id=task_instance_id)
+        if settings.TASK_EXECUTION_TRACE_ENABLED and task.template_source == ONETIME and not task.template_id:
             return True
-        # pipeline数据
-        pipeline_instance = taskflow_instance.pipeline_instance
-        # template数据
-        task_template = TaskTemplate.objects.get(id=taskflow_instance.template_id)
-        # 统计流程标准插件个数，子流程个数，网关个数
-        kwargs = {
-            "instance_id": pipeline_instance.id,
-            "project_id": taskflow_instance.project.id,
-            "category": task_template.category,
-            "template_id": task_template.pipeline_template.id,
-            "task_template_id": task_template.id,
-            "creator": pipeline_instance.creator,
-            "create_time": pipeline_instance.create_time,
-            "start_time": pipeline_instance.start_time,
-            "finish_time": pipeline_instance.finish_time,
-            "elapsed_time": calculate_elapsed_time(pipeline_instance.start_time, pipeline_instance.finish_time),
-            "create_method": taskflow_instance.create_method,
-        }
-        kwargs["atom_total"], kwargs["subprocess_total"], kwargs["gateways_total"] = count_pipeline_tree_nodes(
-            pipeline_instance.execution_data
-        )
-        if created:
-            kwargs["task_instance_id"] = taskflow_instance.id
-            TaskflowStatistics.objects.create(**kwargs)
-        else:
-            TaskflowStatistics.objects.filter(task_instance_id=taskflow_instance.id).update(**kwargs)
+        _save_task_statistics(task, created=created)
         return True
-    except Exception as e:
-        logger.exception(
-            (
-                "task_flow_post_handler save TaskflowStatistics[instance_id={instance_id}] " "raise error: {error}"
-            ).format(instance_id=task_instance_id, error=e)
-        )
+    except Exception:
+        logger.exception("Failed to save task statistics for %s", task_instance_id)
         return False
 
 
@@ -326,17 +338,24 @@ _trace_slots = BoundedSemaphore(2)
 @current_app.task(bind=True)
 def report_execution_trace(self, task_id, *, force=False):
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
+        if force:
+            raise RuntimeError("Task trace reporting is disabled")
         return
     from gcloud.analysis_statistics.execution_trace import breaker, report
 
+    # 只有同步压测调用可以等待。队列消息不在共享线程池内排队抢占导出名额。
     if breaker.is_open():
-        # 待补偿时间已在投递前落库。熔断期间不再加载任务和快照。
+        if force:
+            raise self.retry(countdown=60)
         return
-    # 短任务允许短暂交接，Worker 不长时间排队等待槽位。同步调用没有 Broker 补投。
-    if not _trace_slots.acquire(timeout=None if self.request.called_directly else 0.25):
-        # 普通消息发布前已持久化，交给 Beat 重投。人工补报可能已超过自动补偿上限。
+    if not _trace_slots.acquire(blocking=self.request.called_directly and not force):
         if force:
             raise self.retry(countdown=30)
+        # 缩短消息丢失的五分钟回查窗口，随机错开重投。保留失败退避和在途租约。
+        retry_at = timezone.now() + timedelta(seconds=randint(30, 90))
+        TaskExecutionTrace.objects.filter(
+            task_id=task_id, reported_at=None, lease_until=None, next_attempt_at__gt=retry_at
+        ).filter(Q(retry_after=None) | Q(retry_after__lte=retry_at)).update(next_attempt_at=retry_at)
         return
     try:
         task = (
@@ -344,6 +363,8 @@ def report_execution_trace(self, task_id, *, force=False):
         )
         if task is not None:
             report(task, force=force)
+        elif force:
+            raise TaskFlowInstance.DoesNotExist(task_id)
     finally:
         _trace_slots.release()
 
@@ -418,15 +439,12 @@ def pipeline_archive_statistics_task(instance_id):
         and not taskflow_instance.template_id
     ):
         return True
-    # 更新taskflowinstance统计数据start_time finish_time elapsed_time
-    taskflow_statistic = TaskflowStatistics.objects.filter(task_instance_id=taskflow_instance.id).first()
-    if taskflow_statistic:
-        start_time = taskflow_instance.pipeline_instance.start_time
-        finish_time = taskflow_instance.pipeline_instance.finish_time
-        taskflow_statistic.start_time = start_time
-        taskflow_statistic.finish_time = finish_time
-        taskflow_statistic.elapsed_time = calculate_elapsed_time(start_time, finish_time)
-        taskflow_statistic.save()
+    if taskflow_instance.template_id:
+        try:
+            _save_task_statistics(taskflow_instance, archive=True)
+        except Exception:
+            # 模板已删除等异常不影响可恢复的节点明细。
+            logger.exception("Failed to archive task statistics for %s", instance_id)
     engine_ver = taskflow_instance.engine_ver
     # 获取任务实例执行树
     cmd_dispatcher = TaskCommandDispatcher(
@@ -436,8 +454,6 @@ def pipeline_archive_statistics_task(instance_id):
     if not status_tree_result["result"]:
         logger.exception("get task_status_result fail, taskflow_instace = {id}.".format(id=taskflow_instance.id))
         return False
-    # 删除原有标准插件执行数据
-    TaskflowExecutedNodeStatistics.objects.filter(instance_id=taskflow_instance.pipeline_instance.id).delete()
     data = taskflow_instance.pipeline_instance.execution_data
     try:
         component_list = recursive_collect_components_execution(
@@ -446,7 +462,11 @@ def pipeline_archive_statistics_task(instance_id):
             task_instance=taskflow_instance,
             engine_ver=engine_ver,
         )
-        TaskflowExecutedNodeStatistics.objects.bulk_create(component_list)
+        # 同一实例的重复归档串行替换明细，构造或写入失败时保留上一份数据。
+        with transaction.atomic():
+            TaskflowStatistics.objects.select_for_update().filter(task_instance_id=taskflow_instance.id).first()
+            TaskflowExecutedNodeStatistics.objects.filter(instance_id=taskflow_instance.pipeline_instance.id).delete()
+            TaskflowExecutedNodeStatistics.objects.bulk_create(component_list)
     except Exception:
         logger.exception(
             (

@@ -337,6 +337,8 @@ def report(task, *, force=False):
         or (not instance.start_time and (instance.is_finished or instance.is_revoked))
     ):
         TaskExecutionTrace.objects.filter(task=task).update(next_attempt_at=None)
+        if force:
+            raise ValueError("No execution data available for manual replay")
         logger.warning("No execution data available for task trace %s", task.pk)
         return
     record, _ = TaskExecutionTrace.objects.get_or_create(task=task)
@@ -356,6 +358,8 @@ def report(task, *, force=False):
         available.update(next_attempt_at=now + timedelta(seconds=15))
         return
     if breaker.is_open():
+        if force:
+            raise CollectorUnavailable("Task trace circuit open during manual replay")
         available.update(next_attempt_at=now + timedelta(minutes=1))
         return
     # 单条 SQL 阻塞期间无法执行检查点，首次占用覆盖整个收集预算并预留一次续租间隔。
