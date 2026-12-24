@@ -30,6 +30,7 @@ from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.taskflow3.utils import add_node_name_to_status_tree, extract_nodes_by_statuses, get_failed_nodes_info
+from gcloud.utils.strings import string_to_boolean
 
 
 def cache_decisioner(key, value):
@@ -59,8 +60,8 @@ def get_task_status(request, task_id, project_id):
     tenant_id = request.user.tenant_id
     subprocess_id = request.GET.get("subprocess_id")
     with_ex_data = request.GET.get("with_ex_data")
-    with_failed_node_info = request.GET.get("with_failed_node_info")
-    with_auto_retry_status = request.GET.get("with_auto_retry_status")
+    with_failed_node_info = string_to_boolean(request.GET.get("with_failed_node_info"))
+    with_auto_retry_status = string_to_boolean(request.GET.get("with_auto_retry_status"))
 
     try:
         task = TaskFlowInstance.objects.get(

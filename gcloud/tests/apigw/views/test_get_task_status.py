@@ -273,6 +273,26 @@ class GetTaskStatusAPITest(APITest):
         self.assertEqual(data["data"]["name"], task.name)
         self.assertEqual(data["data"]["children"]["node_1"], {"state": "FINISHED", "name": "step_1"})
 
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch(GET_TASK_STATUS_TASK_COMMAND_DISPATCHER)
+    @mock.patch(GET_TASK_STATUS_FAILED_NODES_INFO)
+    def test_explicit_false_skips_failure_and_retry_queries(self, failed_info, dispatcher, get_task, get_project):
+        get_task.return_value.name = "running"
+        dispatcher.return_value.get_task_status.return_value = {
+            "result": True,
+            "data": {"id": "root", "state": "RUNNING", "children": {}},
+        }
+        response = self.client.get(
+            self.url().format(task_id="8", project_id=TEST_PROJECT_ID),
+            {"with_failed_node_info": "false", "with_auto_retry_status": "0"},
+        )
+        result = response.json()
+        self.assertTrue(result["result"], result)
+        self.assertNotIn("failed_node_info", result["data"])
+        self.assertNotIn("auto_retry_status", result["data"])
+        failed_info.assert_not_called()
+
     def test_get_task_status__raise(self):
         task = MockTaskFlowInstance(get_status_raise=Exception())
 
