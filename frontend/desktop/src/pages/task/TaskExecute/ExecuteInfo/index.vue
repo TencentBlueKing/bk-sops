@@ -100,7 +100,7 @@
     </div>
 </template>
 <script>
-    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
+    import { OUTPUT_STREAM_PROTOCOL, previewRefreshDelay } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapActions } from 'vuex'
     import axios from 'axios'
@@ -174,6 +174,7 @@
                 followLatestLoop: true,
                 outputStreamCapability: undefined,
                 nodeDetailRequest: 0,
+                previewRefreshTimer: null,
                 timer: null,
                 subprocessLoading: true,
                 executeInfoLoading: true,
@@ -372,6 +373,7 @@
             this.loadNodeInfo()
         },
         beforeDestroy () {
+            clearTimeout(this.previewRefreshTimer)
             this.nodeDetailRequest += 1
             if (source) {
                 source.cancel('cancelled')
@@ -391,7 +393,8 @@
             ...mapActions('admin/', [
                 'taskflowNodeDetail'
             ]),
-            async loadNodeInfo (followLatest = false) {
+            async loadNodeInfo (followLatest = false, retry = 0) {
+                clearTimeout(this.previewRefreshTimer)
                 const request = ++this.nodeDetailRequest
                 this.loading = true
                 this.refreshingPreview = followLatest
@@ -415,8 +418,24 @@
                     if (request === this.nodeDetailRequest) {
                         this.loading = false
                         this.subprocessLoading = false
+                        this.schedulePreviewRefresh(request, retry)
                     }
                 }
+            },
+            // 首次详情晚于终态返回，或终态刷新失败时，状态监听不会再次触发。
+            schedulePreviewRefresh (request, retry) {
+                const { id } = this.executeInfo
+                if (this.adminView || !this.followLatestLoop || id !== this.nodeDetailConfig.node_id) return
+                const delay = previewRefreshDelay(this.executeInfo, this.realTimeState, retry)
+                if (!delay) return
+                this.previewRefreshTimer = setTimeout(() => {
+                    const capability = this.outputStreamCapability
+                    if (capability !== undefined && capability?.protocol !== OUTPUT_STREAM_PROTOCOL) return
+                    if (request === this.nodeDetailRequest && this.followLatestLoop
+                        && previewRefreshDelay(this.executeInfo, this.realTimeState, retry)) {
+                        this.loadNodeInfo(true, retry + 1)
+                    }
+                }, delay)
             },
             async getTaskNodeDetail (nodeConfig, loop) {
                 try {
