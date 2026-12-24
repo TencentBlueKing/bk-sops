@@ -247,41 +247,36 @@
                     const ipNotExistList = []
                     const ipPattern = /^((2(5[0-5]|[0-4]\d))|[0-1]?\d{1,2})(\.((2(5[0-5]|[0-4]\d))|[0-1]?\d{1,2})){3}$/ // ip 地址正则规则
                     const ipv6Regexp = tools.getIpv6Regexp() // ipv6 地址正则规则
-                    const arr = this.ipString.split(/[\,|\n|\uff0c]/) // 按照中英文逗号、换行符分割
-                    arr.forEach(item => {
-                        let str = item.trim()
-                        let cloud = ''
-                        if (str.indexOf(':') > -1) { // 云区域:IP
-                            cloud = str.split(':')[0]
-                            str = str.split(':')[1]
+                    const selectedIds = new Set(selectedIp.map(host => host.bk_host_id))
+                    const normalizeIpv6 = ip => tools.tranSimIpv6ToFullIpv6(ip.trim().toLowerCase())
+                    this.ipString.split(/[,|\n，]/).forEach(item => {
+                        const input = item.trim()
+                        if (!input) return
+
+                        // 仅识别 管控区:IPv4 和 管控区:[IPv6]，保留裸 IPv6 的完整地址。
+                        const [, cloud, ipv6, ipv4] = input.match(/^(-1|\d+):(?:\[([^\]]+)\]|([\d.]+))$/) || []
+                        const ip = ipv6 || ipv4 || input
+                        const isIpv6 = ipv6Regexp.test(ip)
+                        if (!isIpv6 && (ipv6 || !ipPattern.test(ip))) {
+                            ipInvalidList.push(item)
+                            return
                         }
-                        if (str) {
-                            if (!ipPattern.test(str) && !ipv6Regexp.test(str)) { // 字符串不是合法 ip 地址
-                                ipInvalidList.push(item)
-                            } else {
-                                let text = str
-                                if (ipv6Regexp.test(str)) { // 判断是否为ipv6地址
-                                    text = tools.tranSimIpv6ToFullIpv6(str) // 将缩写的ipv6转换为全写
-                                }
-                                const ipInList = this.list.filter(i => { // 过滤出所有符合的可选列表
-                                    const cloudMatch = cloud ? i.bk_cloud_id === Number(cloud) : true
-                                    return cloudMatch && [i.bk_host_innerip, i.bk_host_innerip_v6].includes(text)
-                                })
-                                if (!ipInList.length) { // ip 地址/ipv6地址不在可选列表里
-                                    ipNotExistList.push(item)
-                                } else {
-                                    ipInList.forEach(item => {
-                                        const ipInSelected = this.selectedIp.find(i => {
-                                            const cloudMatch = cloud ? i.bk_cloud_id === Number(cloud) : true
-                                            return cloudMatch && [i.bk_host_innerip, i.bk_host_innerip_v6].includes(text)
-                                        })
-                                        if (!ipInSelected) { // ip 地址/ipv6地址在可选列表并且不在已选列表
-                                            selectedIp.push(item)
-                                        }
-                                    })
-                                }
+                        const address = isIpv6 ? normalizeIpv6(ip) : ip
+                        const matches = this.list.filter(host => {
+                            if (cloud && host.bk_cloud_id !== Number(cloud)) return false
+                            if (!isIpv6) return host.bk_host_innerip === address
+                            return host.bk_host_innerip_v6 && normalizeIpv6(host.bk_host_innerip_v6) === address
+                        })
+                        if (!matches.length) {
+                            ipNotExistList.push(item)
+                            return
+                        }
+                        matches.forEach(host => {
+                            if (!selectedIds.has(host.bk_host_id)) {
+                                selectedIds.add(host.bk_host_id)
+                                selectedIp.push(host)
                             }
-                        }
+                        })
                     })
                     if (ipInvalidList.length > 0) {
                         this.errorStr = ` ${this.$t('个')} ${this.$t('IP地址不合法，')}`

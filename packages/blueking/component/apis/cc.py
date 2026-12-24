@@ -12,8 +12,54 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.conf import settings
+from django.utils.translation import gettext as _
 
 from .. import base
+
+SUPPLIER = "bk_supplier_account"
+
+
+def _filters_by_supplier(condition):
+    # 兼容 condition 字典和 property_filter 的嵌套规则。普通字符串值不作为字段名处理。
+    if isinstance(condition, (list, tuple)):
+        return any(_filters_by_supplier(item) for item in condition if isinstance(item, dict))
+    if not isinstance(condition, dict):
+        return False
+    if SUPPLIER in condition or condition.get("field") == SUPPLIER or condition.get("key") == SUPPLIER:
+        return True
+    return any(_filters_by_supplier(value) for key, value in condition.items() if key != "value")
+
+
+def _prepare_community_request(params):
+    params.pop(SUPPLIER, None)
+    for key, value in params.items():
+        if (key in ("condition", "filter") or key.endswith("_filter")) and _filters_by_supplier(value):
+            return _("配置平台已移除 bk_supplier_account，请修改筛选条件后重试")
+
+    fields = params.get("fields")
+    if isinstance(fields, (list, tuple)) and SUPPLIER in fields:
+        params["fields"] = [field for field in fields if field != SUPPLIER]
+        if not params["fields"]:
+            return _("配置平台已移除 bk_supplier_account，请选择其他查询字段")
+
+    # 只处理 CC 属性字典，保留其他属性的原始值，不改写调用方复用的对象。
+    data = params.get("data")
+    if isinstance(data, dict) and SUPPLIER in data:
+        params["data"] = {key: value for key, value in data.items() if key != SUPPLIER}
+        if not params["data"]:
+            return _("配置平台已移除 bk_supplier_account，请选择其他写入属性")
+
+    if isinstance(params.get("update"), list):
+        updates = []
+        for item in params["update"]:
+            properties = item.get("properties") if isinstance(item, dict) else None
+            if isinstance(properties, dict) and SUPPLIER in properties:
+                properties = {key: value for key, value in properties.items() if key != SUPPLIER}
+                if not properties:
+                    return _("配置平台已移除 bk_supplier_account，请选择其他写入属性")
+                item = dict(item, properties=properties)
+            updates.append(item)
+        params["update"] = updates
 
 
 class ComponentAPI(base.ComponentAPI):
@@ -23,7 +69,9 @@ class ComponentAPI(base.ComponentAPI):
         params = dict(args[0]) if args and isinstance(args[0], dict) else {}
         params.update(kwargs)
         if settings.OPEN_VER == "community":
-            params.pop("bk_supplier_account", None)
+            error = _prepare_community_request(params)
+            if error:
+                return {"result": False, "message": error, "data": None}
         return super()._call(params)
 
 
