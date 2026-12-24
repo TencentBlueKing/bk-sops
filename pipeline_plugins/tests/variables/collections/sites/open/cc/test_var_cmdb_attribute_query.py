@@ -31,7 +31,7 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.bk_biz_id = "bk_biz_id_token"
         self.supplier_account = "supplier_account_token"
         self.get_business_host_return = [
-            {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1},
+            {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1, "bk_supplier_account": "legacy"},
             {"bk_host_innerip": "1.1.1.2", "bk_cloud_id": 2, "bk_attr": 2},
             {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
         ]
@@ -62,9 +62,9 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.assertEqual(
             value,
             {
-                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1},
-                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2},
-                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
+                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1, "bk_supplier_account": "legacy"},
+                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2, "bk_supplier_account": self.supplier_account},
+                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3, "bk_supplier_account": self.supplier_account},
             },
         )
         mock_get_business_host.assert_called_once_with(
@@ -96,7 +96,6 @@ class VarCmdbAttributeQueryTestCase(TestCase):
                 "bk_os_type",
                 "bk_mac",
                 "bk_bak_operator",
-                "bk_supplier_account",
                 "bk_sn",
                 "bk_cpu_module",
             ],

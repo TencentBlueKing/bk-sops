@@ -59,6 +59,22 @@ class CaseData(object):
 
 
 class ProjectModelTestCase(TestCase):
+    def test_sync_projects_from_cmdb_with_mixed_supplier_accounts(self):
+        businesses = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
+        del businesses[1]["bk_supplier_account"]
+        businesses[2]["bk_supplier_account"] = None
+        with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, return_value=businesses), patch(
+            "gcloud.core.models.EnvironmentVariables.objects.get_var", return_value="default-owner"
+        ) as get_var:
+            project.sync_projects_from_cmdb("user")
+
+        get_var.assert_called_once_with("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
+        self.assertEqual(
+            dict(Business.objects.values_list("cc_id", "cc_owner")),
+            {1: "supplier_account", 4: "default-owner", 5: "default-owner"},
+        )
+        self.assertSetEqual(set(Project.objects.values_list("bk_biz_id", flat=True)), {1, 4, 5})
+
     def tearDown(self):
         Business.objects.all().delete()
         Project.objects.all().delete()

@@ -371,7 +371,6 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
             "bk_os_type",
             "bk_mac",
             "bk_bak_operator",
-            "bk_supplier_account",
             "bk_sn",
             "bk_cpu_module",
         ]
@@ -392,6 +391,8 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
         hosts = {}
         for host in hosts_list:
             ip = host["bk_host_innerip_v6"] if host.get("bk_host_innerip_v6") in ipv6_list else host["bk_host_innerip"]
+            # 已有流程可能引用此属性，CC 不再提供时沿用项目的开发商账号。
+            host.setdefault("bk_supplier_account", bk_supplier_account)
             # bk_cloud_id as a dict is not needed
             if "bk_cloud_id" in host:
                 host.pop("bk_cloud_id")
