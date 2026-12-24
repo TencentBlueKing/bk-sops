@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 import hashlib
 import json
 import logging
+import re
 import time
 from uuid import uuid4
 
@@ -30,7 +31,8 @@ METHODS = tuple(
 )
 PARAMS = {"project__id", "is_child_taskflow", "limit", "offset", "create_method"}
 REDIS_ERRORS = (RedisError, RedisClusterException, RedisClusterError, ClusterDownException)
-CACHE_TTL = 30
+CACHE_TTL = 5 * 60
+FALLBACK_TTL = 30
 WAIT_SECONDS = 10
 # 同一个 key 先保存计算者标记，再原子替换为统计结果。锁过期或增删后不能回写旧结果。
 PUBLISH = """
@@ -44,7 +46,7 @@ return 0
 def use_task_tabs(request):
     params = request.query_params
     return (
-        params.get("project__id") in settings.TASK_COUNT_AGGREGATE_PROJECT_IDS
+        re.fullmatch(r"[1-9][0-9]*", params.get("project__id", "")) is not None
         and params.get("is_child_taskflow") == "false"
         and params.get("create_method", "") in ("",) + METHODS
         and set(params) <= PARAMS
@@ -59,10 +61,8 @@ def _key(user, project_id, days):
 
 
 def invalidate_task_tabs(user, project_id):
-    if str(project_id) not in settings.TASK_COUNT_AGGREGATE_PROJECT_IDS:
-        return
     redis = getattr(settings, "redis_inst", None)
-    if redis is None:
+    if redis is None or not project_id:
         return
 
     def clear():
@@ -144,7 +144,7 @@ def count_task_tabs(request, queryset, days):
         # 慢查询超时后让等待者立即走原统计，短时间内不再重复尝试聚合。
         payload = json.dumps(counts) if counts is not None else "fallback"
         try:
-            redis.eval(PUBLISH, 1, key, token, payload, CACHE_TTL)
+            redis.eval(PUBLISH, 1, key, token, payload, CACHE_TTL if counts is not None else FALLBACK_TTL)
         except REDIS_ERRORS:
             logger.warning("Failed to publish task tab counts", exc_info=True)
     return counts[method] if counts is not None else original_count()

@@ -18,14 +18,13 @@ from unittest.mock import Mock, patch
 
 from django.db.utils import OperationalError
 from django.http import QueryDict
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 from fakeredis import FakeRedis
 from redis.exceptions import RedisError
 
 from gcloud.taskflow3.domains import task_count as tabs
 
 
-@override_settings(TASK_COUNT_AGGREGATE_PROJECT_IDS=["1", "2"])
 class TaskCountTest(SimpleTestCase):
     def setUp(self):
         self.redis = FakeRedis()
@@ -59,7 +58,10 @@ class TaskCountTest(SimpleTestCase):
 
     def test_guard(self):
         self.assertTrue(tabs.use_task_tabs(self.request("&create_method=app&offset=0&limit=15")))
-        self.assertFalse(tabs.use_task_tabs(self.request(project="3")))
+        self.assertTrue(tabs.use_task_tabs(self.request(project="1234567")))
+        for project in ("", "invalid", "01", "-1"):
+            self.assertFalse(tabs.use_task_tabs(self.request(project=project)))
+        self.assertFalse(tabs.use_task_tabs(SimpleNamespace(query_params=QueryDict("is_child_taskflow=false"))))
         for extra in [
             "&id=3",
             "&task_instance_status=failed",
@@ -79,7 +81,7 @@ class TaskCountTest(SimpleTestCase):
         self.assertEqual(self.count("&create_method=clocked"), 0)
         self._aggregate.assert_called_once()
         (key,) = self.redis.keys()
-        self.assertIn(self.redis.ttl(key), [29, 30])
+        self.assertIn(self.redis.ttl(key), [299, 300])
         self.redis.delete(key)
         self.count()
         self.user.tenant_id = "other"
@@ -114,6 +116,8 @@ class TaskCountTest(SimpleTestCase):
         with self.assertLogs("root", "WARNING"):
             self.assertEqual(self.count(), 11)
         self.assertEqual(self.count("&create_method=app"), 3)
+        (key,) = self.redis.keys()
+        self.assertIn(self.redis.ttl(key), [29, 30])
         self._aggregate.assert_called_once()
 
     def test_invalidation_on_commit_prevents_stale_publish(self):
@@ -155,9 +159,25 @@ class TaskCountTest(SimpleTestCase):
         with patch.object(self.redis, "get", return_value=b'{"app": -1}'), self.assertLogs("root", "WARNING"):
             self.assertEqual(self.count("&create_method=app"), 3)
 
-    def test_unlisted_project_never_uses_cache(self):
-        with self.settings(TASK_COUNT_AGGREGATE_PROJECT_IDS=[]):
-            self.assertFalse(tabs.use_task_tabs(self.request()))
-            with patch.object(tabs.transaction, "on_commit") as callback:
-                tabs.invalidate_task_tabs(self.user, 1)
-                callback.assert_not_called()
+    def test_cache_expires_five_minutes_after_publish(self):
+        with patch("time.time", return_value=1700000000) as clock:
+            self.assertEqual(self.count(project="123"), 10)
+            clock.return_value += 299
+            self.assertEqual(self.count("&create_method=app", project="123"), 2)
+            self._aggregate.assert_called_once()
+            self._aggregate.return_value = dict(self.values, app=3)
+            clock.return_value += 2
+            self.assertEqual(self.count("&create_method=app", project="123"), 3)
+            self.assertEqual(self._aggregate.call_count, 2)
+
+    def test_invalidate_only_current_project_and_both_date_scopes(self):
+        self.count(project="123")
+        self.count(project="123", days=None)
+        self.count(project="456")
+        with patch.object(tabs.transaction, "on_commit", side_effect=lambda callback: callback()):
+            tabs.invalidate_task_tabs(self.user, 123)
+        self.count(project="456")
+        self.assertEqual(self._aggregate.call_count, 3)
+        self.count(project="123")
+        self.count(project="123", days=None)
+        self.assertEqual(self._aggregate.call_count, 5)

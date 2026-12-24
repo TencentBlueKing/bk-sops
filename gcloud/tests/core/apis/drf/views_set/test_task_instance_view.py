@@ -105,7 +105,7 @@ class TestTaskInstanceView(
             self.assertEqual(response.data["data"], {"count": expected})
 
         # 在 SQLite 上执行相同的参数化聚合 SQL，MySQL 优化提示会被当作注释。
-        with self.settings(redis_inst=redis, TASK_COUNT_AGGREGATE_PROJECT_IDS=[str(project_id)]), patch.object(
+        with self.settings(redis_inst=redis), patch.object(
             task_count, "_aggregate", wraps=task_count._aggregate
         ) as aggregate, patch.object(
             redis, "eval", side_effect=lambda _, n, key, token, v, ttl: redis.set(key, v, ex=ttl)
@@ -132,7 +132,7 @@ class TestTaskInstanceView(
         )
         params = {"project__id": project_id, "is_child_taskflow": "false", "create_method": "app"}
         url = self.task_url + "task_count/"
-        with self.settings(redis_inst=FakeRedis(), TASK_COUNT_AGGREGATE_PROJECT_IDS=[str(project_id)]):
+        with self.settings(redis_inst=FakeRedis()):
             self.assertEqual(self.client.get(url, params).data["data"], {"count": 0})
             ProjectConfig.objects.create(project_id=project_id, custom_display_configs={"task_list_filter_days": False})
             self.assertEqual(self.client.get(url, params).data["data"], {"count": 1})
