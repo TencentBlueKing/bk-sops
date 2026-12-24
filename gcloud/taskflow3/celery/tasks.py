@@ -60,8 +60,8 @@ def send_taskflow_message(task_id, msg_type, node_name=""):
         logger.info("send_taskflow_message[taskflow_id=%s] task finished" % task_id)
 
 
-@task
-def prepare_and_start_task(task_id, project_id, username):
+@task(bind=True)
+def prepare_and_start_task(self, task_id, project_id, username):
     try:
         task = TaskFlowInstance.objects.get(id=task_id, project_id=project_id)
     except TaskFlowInstance.DoesNotExist:
@@ -76,7 +76,15 @@ def prepare_and_start_task(task_id, project_id, username):
         project_id=task.project.id,
         call_from=CallFrom.BACKEND.value,
     ):
+        # Celery 4.4 协议 2 在 Worker 中将自定义消息头展开到 request，直接 apply 则保留 headers。
+        starter = self.request.get("sops_start_context") or (self.request.headers or {}).get("sops_start_context")
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED:
+            from gcloud.analysis_statistics.trace_context import mark_starting, record_start
+
+            mark_starting(task, starter)
         result = task.task_action("start", username)
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
+            record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(
                 task_id, project_id, result

@@ -17,6 +17,7 @@ from celery import task
 from django.db import transaction
 from pipeline.models import MAX_LEN_OF_NAME
 
+from gcloud.analysis_statistics.trace_context import bind_clocked_task
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.constants import CLOCKED_TASK_START_FAILED, CLOCKED_TASK_STARTED, TaskCreateMethod
 from gcloud.core.models import EngineConfig, Project
@@ -113,6 +114,8 @@ def clocked_task_start(clocked_task_id, *args, **kwargs):
                     taskflow_id=taskflow_instance.id, root_pipeline_id=taskflow_instance.pipeline_instance.instance_id
                 )
                 arn_creator.batch_create_strategy(taskflow_instance.pipeline_instance.execution_data)
+
+                bind_clocked_task(clocked_task, taskflow_instance)
 
                 # create timeout config
                 TimeoutNodeConfig.objects.batch_create_node_timeout_config(

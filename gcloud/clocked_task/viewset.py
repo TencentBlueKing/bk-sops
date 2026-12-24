@@ -96,7 +96,10 @@ class ClockedTaskViewSet(ApiMixin, IAMMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
         validated_data["creator"] = request.user.username
+        from gcloud.analysis_statistics.trace_context import capture
+
         task = ClockedTask.objects.create_task(**validated_data)
+        capture(clocked=task)
         response_serializer = self.serializer_class(instance=task)
         bk_audit_add_event_on_commit(
             username=request.user.username,

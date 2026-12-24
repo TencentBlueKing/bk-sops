@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture, start_options
 from gcloud.apigw.decorators import (
     compact_apigw_response,
     mark_request_whether_is_trust,
@@ -195,6 +196,8 @@ def create_and_start_task(request, template_id, project_id):
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
 
+    capture(request, task=task)
+
     # create callback url record
     if callback_url:
         TaskCallBackRecord.objects.create(task_id=task.id, url=callback_url)
@@ -221,6 +224,7 @@ def create_and_start_task(request, template_id, project_id):
         kwargs=dict(task_id=task.id, project_id=project.id, username=request.user.username),
         queue=queue,
         routing_key=routing_key,
+        **start_options(request),
     )
     bk_audit_add_event_on_commit(
         username=request.user.username,

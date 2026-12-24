@@ -89,7 +89,7 @@ INSTALLED_APPS += (
     "pipeline.variable_framework",
     "pipeline.engine",
     "pipeline.log",
-    "pipeline.contrib.statistics",
+    "gcloud.analysis_statistics.apps.HistoricalStatisticsConfig",
     "pipeline.contrib.periodic_task",
     "pipeline.contrib.external_plugins",
     "pipeline.contrib.engine_admin",
@@ -673,6 +673,33 @@ from gcloud.contrib.cleaner import settings as cleaner_settings  # noqa
 from gcloud.taskflow3.celery import settings as taskflow3_celery_settings  # noqa
 from gcloud.taskflow3.domains.queues import PrepareAndStartTaskQueueResolver  # noqa
 
+# 新统计与导出分别排队，由同一组 stats-worker 消费。保留引擎原路由供旧版本排空在途消息。
+ANALYSIS_STATISTICS_QUEUE = "analysis_statistics"
+CELERY_QUEUES.append(Queue(ANALYSIS_STATISTICS_QUEUE, default_exchange, routing_key=ANALYSIS_STATISTICS_QUEUE))
+CELERY_ROUTES.update(
+    {
+        f"gcloud.analysis_statistics.{name}": {
+            "queue": ANALYSIS_STATISTICS_QUEUE,
+            "routing_key": ANALYSIS_STATISTICS_QUEUE,
+        }
+        for name in (
+            "tasks.taskflowinstance_post_save_statistics_task",
+            "tasks.tasktemplate_post_save_statistics_task",
+            "tasks.pipeline_archive_statistics_task",
+            "tasks.backfill_template_variable_statistics_task",
+            "data_migrate.tasks.migrate_schedule",
+        )
+    }
+)
+TASK_TRACE_QUEUE = "task_execution_trace"
+CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
+CELERY_ROUTES.update(
+    {
+        "gcloud.analysis_statistics.tasks." + name: {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE}
+        for name in ("report_execution_trace", "sweep_execution_traces")
+    }
+)
+
 API_TASK_QUEUE_NAME_V2 = "api"
 PERIODIC_TASK_QUEUE_NAME_V2 = "periodic_task"
 CELERY_QUEUES.extend(eri_queues.CELERY_QUEUES)
@@ -924,6 +951,31 @@ if env.BK_MONITOR_REPORT_ENABLE:
 CELERY_SEND_EVENTS = env.CELERY_SEND_EVENTS
 
 ENABLE_OTEL_TRACE = env.ENABLE_OTEL_TRACE
+
+# 独立于技术诊断 Trace，可指定工时统计专用的 OTLP gRPC 应用。
+TASK_EXECUTION_TRACE_ENABLED = os.getenv("BKAPP_TASK_EXECUTION_TRACE_ENABLED", "0") == "1"
+TASK_TRACE_ENDPOINT = os.getenv("BKAPP_TASK_TRACE_ENDPOINT", "")
+TASK_TRACE_AGENT_APPS = dict(
+    (app.strip(), agent.strip())
+    for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",")
+    for app, _, agent in [pair.partition("=")]
+    if app.strip() and agent.strip()
+)
+TASK_TRACE_AGENT_PLUGINS = {
+    code.strip() for code in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",") if code.strip()
+}
+TASK_TRACE_AGENT_PLUGIN_PREFIXES = tuple(
+    prefix.strip()
+    for prefix in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES", "aidev-").split(",")
+    if prefix.strip()
+)
+CELERYBEAT_SCHEDULE["sweep_execution_traces"] = {
+    "task": "gcloud.analysis_statistics.tasks.sweep_execution_traces",
+    "schedule": 30.0,
+    "options": {"queue": TASK_TRACE_QUEUE, "routing_key": TASK_TRACE_QUEUE, "expire_seconds": 30},
+    "enabled": TASK_EXECUTION_TRACE_ENABLED,
+}
+
 
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API
 

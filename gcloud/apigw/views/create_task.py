@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import (
     compact_apigw_response,
     mark_request_whether_is_trust,
@@ -255,6 +256,8 @@ def create_task(request, template_id, project_id):
         ),
         extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
     )
+
+    capture(request, task=task)
 
     # create callback url record
     if callback_url:

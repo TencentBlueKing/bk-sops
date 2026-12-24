@@ -17,18 +17,17 @@ from celery.schedules import crontab
 from celery.task import periodic_task
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from pipeline.contrib.periodic_task.models import PeriodicTaskHistory
-from pipeline.contrib.statistics.models import ComponentExecuteData
 from pipeline.models import PipelineInstance
 
-from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
+from gcloud.analysis_statistics.models import TaskExecutionTrace, TaskflowExecutedNodeStatistics, TaskflowStatistics
 from gcloud.contrib.cleaner.models import ArchivedTaskInstance
 from gcloud.contrib.cleaner.pipeline.bamboo_engine_tasks import get_clean_pipeline_instance_data
 from gcloud.contrib.cleaner.signals import pre_delete_pipeline_instance_data
 from gcloud.core.models import ProjectConfig
-from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.taskflow3.models import TaskFlowInstance, TaskFlowRelation
 from gcloud.utils.decorators import time_record
 
 logger = logging.getLogger("root")
@@ -113,11 +112,15 @@ def filter_clean_task_instances():
 
     # 执行单次查询，按创建时间排序确保公平性
     # 使用 id 排序而不是创建时间，因为 id 有索引，性能更好
-    qs = (
-        TaskFlowInstance.objects.filter(base_q & query_conditions)
-        .order_by("id")
-        .values("id", "pipeline_instance__instance_id", "project_id")[:batch_num]
-    )
+    qs = TaskFlowInstance.objects.filter(base_q & query_conditions)
+    if settings.TASK_EXECUTION_TRACE_ENABLED:
+        # 先过滤再分页。跨天任务刚结束就可能超过创建时间保留期，根任务补报还依赖独立子流程。
+        pending = TaskExecutionTrace.objects.filter(
+            reported_at=None, task__pipeline_instance__finish_time__gte=timezone.now() - timezone.timedelta(hours=24)
+        )
+        children = TaskFlowRelation.objects.filter(task_id=OuterRef("pk"), root_task_id__in=pending.values("task_id"))
+        qs = qs.filter(~Exists(pending.filter(task_id=OuterRef("pk"))), ~Exists(children))
+    qs = qs.order_by("id").values("id", "pipeline_instance__instance_id", "project_id")[:batch_num]
 
     ids = list(qs)
 
@@ -381,7 +384,6 @@ def clear_statistics_info():
                 "time_field": "instance_create_time",
                 "order_field": "instance_create_time",
             },
-            {"model": ComponentExecuteData, "time_field": "archived_time", "order_field": "id"},
         ]
         for data in data_to_clean:
             model = data["model"]

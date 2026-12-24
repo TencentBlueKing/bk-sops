@@ -330,126 +330,45 @@ def migrate_component_execute_data(start, end):
     return True
 
 
-def format_process(process_num):
-    if process_num > 100:
-        return 100
-    return process_num
-
-
 @periodic_task(run_every=TzAwareCrontab(minute="*/10"))
 def migrate_schedule():
-    logger.info("[migrate_schedule] start the statistics migrate schedule ·········")
-
-    migrate_log = MigrateLog.objects.filter(id=1).first()
-    # 判断是否允许迁移
-    if migrate_log and not migrate_log.migrate_switch:
-        logger.info("[migrate_schedule] the migrate_switch is closed!")
+    # 不自动创建迁移记录。仅延续已有迁移或管理员明确开启的迁移。
+    log = MigrateLog.objects.filter(pk=1, migrate_switch=True).first()
+    if not log:
         return
-
-    # 获取迁移上下文
-    migrate_log, created = MigrateLog.objects.get_or_create(
-        id=1,
-        defaults={
-            "template_in_pipeline_count": TemplateInPipeline.objects.count(),
-            "component_in_template_count": ComponentInTemplate.objects.count(),
-            "instance_in_pipeline_count": InstanceInPipeline.objects.count(),
-            "component_execute_data_count": ComponentExecuteData.objects.count(),
-        },
-    )
-    if created:
-        logger.info("[migrate_schedule] start the statistics migrate ··········")
-    else:
-        logger.info("[migrate_schedule] continue the statistics migrate ·········")
-
-    # 打印开始迁移日志
-    logger.info("[migrate_schedule] migrate process have started.")
-
-    # TemplateInPipeline迁移并更新上下文
-    if not migrate_log.template_in_pipeline_finished:
-        if migrate_template(migrate_log.template_in_pipeline_start, migrate_log.template_in_pipeline_end):
-            migrate_log.template_in_pipeline_start = migrate_log.template_in_pipeline_end
-            migrate_log.template_in_pipeline_end += migrate_log.migrate_num_once
-            migrate_log.template_in_pipeline_migrated += migrate_log.migrate_num_once
-            migrate_log.save()
-            # 如果起点大于总量就标记完成
-            if migrate_log.template_in_pipeline_start > migrate_log.template_in_pipeline_count:
-                migrate_log.template_in_pipeline_finished = True
-                migrate_log.save()
-
-    # ComponentInTemplate迁移并更新上下文
-    if not migrate_log.component_in_template_finished:
-        if migrate_component(migrate_log.component_in_template_start, migrate_log.component_in_template_end):
-            migrate_log.component_in_template_start = migrate_log.component_in_template_end
-            migrate_log.component_in_template_end += migrate_log.migrate_num_once
-            migrate_log.component_in_template_migrated += migrate_log.migrate_num_once
-            migrate_log.save()
-            # 如果起点大于总量就标记完成
-            if migrate_log.component_in_template_start > migrate_log.component_in_template_count:
-                migrate_log.component_in_template_finished = True
-                migrate_log.save()
-
-    # InstanceInPipeline迁移并更新上下文
-    if not migrate_log.instance_in_pipeline_finished:
-        if migrate_instance(migrate_log.instance_in_pipeline_start, migrate_log.instance_in_pipeline_end):
-            migrate_log.instance_in_pipeline_start = migrate_log.instance_in_pipeline_end
-            migrate_log.instance_in_pipeline_end += migrate_log.migrate_num_once
-            migrate_log.instance_in_pipeline_migrated += migrate_log.migrate_num_once
-            migrate_log.save()
-            # 如果起点大于总量就标记完成
-            if migrate_log.instance_in_pipeline_start > migrate_log.instance_in_pipeline_count:
-                migrate_log.instance_in_pipeline_finished = True
-                migrate_log.save()
-
-    # ComponentExecuteData迁移并更新上下文
-    if not migrate_log.component_execute_data_finished:
-        if migrate_component_execute_data(
-            migrate_log.component_execute_data_start, migrate_log.component_execute_data_end
-        ):
-            migrate_log.component_execute_data_start = migrate_log.component_execute_data_end
-            migrate_log.component_execute_data_end += migrate_log.migrate_num_once
-            migrate_log.component_execute_data_migrated += migrate_log.migrate_num_once
-            migrate_log.save()
-            # 如果起点大于总量就标记完成
-            if migrate_log.component_execute_data_start > migrate_log.component_execute_data_count:
-                migrate_log.component_execute_data_finished = True
-                migrate_log.save()
-
-    # 如果所有表都迁移完成就关掉迁移任务
-    finished = all(
-        (
-            migrate_log.template_in_pipeline_finished,
-            migrate_log.component_in_template_finished,
-            migrate_log.instance_in_pipeline_finished,
-            migrate_log.component_execute_data_finished,
-        )
-    )
-
-    # 计算各表迁移进度百分比
-    template_migrate_process = format_process(
-        round(migrate_log.template_in_pipeline_migrated / migrate_log.template_in_pipeline_count, 2) * 100
-    )
-    component_migrate_process = format_process(
-        round(migrate_log.component_in_template_migrated / migrate_log.component_in_template_count, 2) * 100
-    )
-    instance_migrate_process = format_process(
-        round(migrate_log.instance_in_pipeline_migrated / migrate_log.instance_in_pipeline_count, 2) * 100
-    )
-    component_execute_migrate_process = format_process(
-        round(migrate_log.component_execute_data_migrated / migrate_log.component_execute_data_count, 2) * 100
-    )
-    logger.info(
-        f"""
-        [statistics_migrate_process] migrated templateInPipeline({template_migrate_process}%)
-        ComponentInTemplate({component_migrate_process}%)
-        InstanceInPipeline({instance_migrate_process}%)
-        ComponentExecuteData({component_execute_migrate_process}%)
-        """
-    )
-
-    if finished:
-        migrate_log.migrate_switch = False
-        migrate_log.save()
-        logger.info("[migrate_schedule] migrate process has finished ! ")
+    if log.migrate_num_once <= 0:
+        logger.error("Invalid statistics migration batch size")
         return
-
-    logger.info("[migrate_schedule] waiting next migrate process·····")
+    sources = (
+        ("template_in_pipeline", TemplateInPipeline, migrate_template),
+        ("component_in_template", ComponentInTemplate, migrate_component),
+        ("instance_in_pipeline", InstanceInPipeline, migrate_instance),
+        ("component_execute_data", ComponentExecuteData, migrate_component_execute_data),
+    )
+    for name, model, migrate in sources:
+        if getattr(log, name + "_finished"):
+            continue
+        start = getattr(log, name + "_start")
+        end = getattr(log, name + "_end")
+        # 原迁移使用主键半开区间，删除后的稀疏主键不能用行数判断结束。
+        if start == 1:
+            setattr(log, name + "_count", model.objects.count())
+        # 跳过已删除的大段主键，避免空转多个调度周期。
+        next_pk = model.objects.filter(pk__gte=start).order_by("pk").values_list("pk", flat=True).first()
+        if next_pk is None:
+            setattr(log, name + "_finished", True)
+            log.save(update_fields=[name + "_count", name + "_finished"])
+            continue
+        if next_pk >= end:
+            start, end = next_pk, next_pk + log.migrate_num_once
+        rows = model.objects.filter(pk__gte=start, pk__lt=end).count()
+        if migrate(start, end):
+            setattr(log, name + "_start", end)
+            setattr(log, name + "_end", end + log.migrate_num_once)
+            setattr(log, name + "_migrated", getattr(log, name + "_migrated") + rows)
+            setattr(log, name + "_finished", not model.objects.filter(pk__gte=end).exists())
+            log.save(update_fields=[name + suffix for suffix in ("_count", "_start", "_end", "_migrated", "_finished")])
+    if all(getattr(log, name + "_finished") for name, _, _ in sources):
+        log.migrate_switch = False
+        log.save(update_fields=["migrate_switch"])
+        logger.info("[migrate_schedule] migration completed")

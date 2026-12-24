@@ -13,38 +13,38 @@ specific language governing permissions and limitations under the License.
 
 import logging
 
+from django.conf import settings
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
-
-from pipeline.signals import post_pipeline_finish, post_pipeline_revoke
 from pipeline.models import PipelineInstance
+from pipeline.signals import post_pipeline_finish, post_pipeline_revoke
 
-from gcloud.taskflow3.models import TaskFlowInstance
-from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.tasktmpl3 import signals as task_template_signals
 from gcloud.analysis_statistics.tasks import (
+    mark_trace_pending,
+    pipeline_archive_statistics_task,
     taskflowinstance_post_save_statistics_task,
     tasktemplate_post_save_statistics_task,
-    pipeline_archive_statistics_task,
 )
+from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.tasktmpl3 import signals as task_template_signals
+from gcloud.tasktmpl3.models import TaskTemplate
 
 logger = logging.getLogger("root")
 
 
 @receiver(post_save, sender=TaskFlowInstance)
 def task_flow_post_save_handler(sender, instance, created, **kwargs):
-    """
-    @summary:TemplateNodeStatistics和TemplateStatistics的更新
-    """
-    try:
-        task_instance_id = instance.id
-        taskflowinstance_post_save_statistics_task.delay(task_instance_id, created)
-    except Exception:
-        logger.exception(
-            ("[task_flow_post_save_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance.id
-            )
-        )
+    # 独立统计队列可能在外层事务提交前被消费。回滚时取消投递，发布失败不影响业务提交。
+    task_instance_id = instance.id
+
+    def publish():
+        try:
+            taskflowinstance_post_save_statistics_task.delay(task_instance_id, created)
+        except Exception:
+            logger.exception("Failed to publish task statistics for %s", task_instance_id)
+
+    transaction.on_commit(publish, using=kwargs.get("using"))
 
 
 @receiver(task_template_signals.post_template_save_commit, sender=TaskTemplate)
@@ -64,31 +64,29 @@ def task_template_post_save_commit_handler(sender, project_id, template_id, is_d
         )
 
 
-@receiver(post_pipeline_finish, sender=PipelineInstance)
-def pipeline_instance_finish_handler(sender, instance_id, **kwargs):
-    """
-    @summary:TaskflowExecutedNodeStatistics执行状态更新为已完成
-    """
+def _archive(instance_id):
+    # 先保存补偿入口。即使归档消息已被 Broker 接受但未消费，Beat 仍能找到任务。
+    if settings.TASK_EXECUTION_TRACE_ENABLED:
+        try:
+            with transaction.atomic():
+                task = TaskFlowInstance.objects.only("id", "is_child_taskflow", "template_source", "create_method").get(
+                    pipeline_instance__instance_id=instance_id
+                )
+                mark_trace_pending(task, publish=False)
+        except Exception:
+            # 不阻断原有归档，归档 Worker 仍会尝试补建记录。
+            logger.exception("Failed to persist task trace for %s", instance_id)
     try:
         pipeline_archive_statistics_task.delay(instance_id=instance_id)
     except Exception:
-        logger.exception(
-            ("[pipeline_instance_finish_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance_id
-            )
-        )
+        logger.exception("Failed to enqueue archive for %s", instance_id)
+
+
+@receiver(post_pipeline_finish, sender=PipelineInstance)
+def pipeline_instance_finish_handler(sender, instance_id, **kwargs):
+    _archive(instance_id)
 
 
 @receiver(post_pipeline_revoke, sender=PipelineInstance)
 def pipeline_instance_revoke_handler(sender, instance_id, **kwargs):
-    """
-    @summary:TaskflowExecutedNodeStatistics执行状态更新为已撤销
-    """
-    try:
-        pipeline_archive_statistics_task.delay(instance_id=instance_id)
-    except Exception:
-        logger.exception(
-            ("[pipeline_instance_revoke_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance_id
-            )
-        )
+    _archive(instance_id)

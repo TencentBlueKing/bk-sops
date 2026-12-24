@@ -30,6 +30,7 @@ from rest_framework.decorators import api_view
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import GATEWAY_CREATE_METHODS, record_start
 from gcloud.conf import settings
 from gcloud.constants import PROJECT, TASK_CREATE_METHOD, JobBizScopeType
 from gcloud.contrib.analysis.analyse_items import task_flow_instance
@@ -274,6 +275,8 @@ def task_action(request, action, project_id):
 
     ctx = task.task_action(action, username)
     if ctx.get("result") is True:
+        if action == "start" and task.create_method in GATEWAY_CREATE_METHODS:
+            record_start(task, {"source": "web"})
         bk_audit_add_event_on_commit(
             username=request.user.username,
             action_id=IAMMeta.TASK_OPERATE_ACTION,

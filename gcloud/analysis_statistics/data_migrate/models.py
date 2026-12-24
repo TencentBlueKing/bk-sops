@@ -22,7 +22,7 @@ class MigrateLog(models.Model):
         max_length=128,
         default="migrate_switch=1是启动迁移，0为停止迁移；migrate_num_once控制单次迁移量，默认为{num}。".format(num=DEFAULT_MIGRATE_NUM),
     )
-    migrate_switch = models.BooleanField(verbose_name="迁移任务开关,默认为打开状态", default=True)
+    migrate_switch = models.BooleanField(verbose_name="迁移任务开关,默认为关闭状态", default=False)
     migrate_num_once = models.IntegerField(verbose_name="单次数据迁移量", default=DEFAULT_MIGRATE_NUM)
 
     template_in_pipeline_start = models.IntegerField(verbose_name="当前轮次template迁移起点", default=1)
