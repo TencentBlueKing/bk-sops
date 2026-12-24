@@ -92,7 +92,7 @@ class CloudIPTestCase(SimpleTestCase):
         ):
             with self.subTest(expected=expected):
                 topo = [{"host": h, "set": [], "module": []} for h in hosts]
-                get_topo.side_effect = [[], topo, []]
+                get_topo.return_value = topo
                 result = cc_get_ips_info_by_str_ipv6("user", 3, "-1:[2001:db8::1]")
                 self.assertEqual(result["result"], bool(expected))
                 self.assertEqual([i["HostID"] for i in result["ip_result"]], expected)

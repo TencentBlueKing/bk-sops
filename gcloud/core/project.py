@@ -37,7 +37,6 @@ def get_business_cc_owner(biz, default_supplier):
 def sync_projects_from_cmdb(username, use_cache=True):
     biz_list = get_user_business_list(username=username, use_cache=use_cache)
     business_dict = {}
-    all_biz_cc_ids = set()
     archived_biz_cc_ids = set()
     active_biz_cc_ids = set()
 
@@ -48,8 +47,6 @@ def sync_projects_from_cmdb(username, use_cache=True):
 
         biz_cc_id = biz["bk_biz_id"]
         biz_status = biz.get("bk_data_status", "enable")
-
-        all_biz_cc_ids.add(biz_cc_id)
 
         if biz_status == "disabled":
             archived_biz_cc_ids.add(biz_cc_id)
@@ -81,7 +78,7 @@ def sync_projects_from_cmdb(username, use_cache=True):
         }
 
     # 账号失权时可能查不到业务，或只能看到资源池。
-    if not all_biz_cc_ids:
+    if not active_biz_cc_ids and not archived_biz_cc_ids:
         logger.warning("CMDB returned no businesses, skipping project sync")
         return
 
@@ -92,10 +89,6 @@ def sync_projects_from_cmdb(username, use_cache=True):
         logger.warning("[sync_project_from_cmdb_business] create projects failed due to: {}".format(e))
 
     # search_business 只返回账号可见的业务，不能把未返回的业务当作已归档。
-    missing = Project.objects.filter(from_cmdb=True, is_disable=False).exclude(bk_biz_id__in=all_biz_cc_ids).count()
-    if missing:
-        logger.warning("CMDB omitted %s active projects, keeping their status", missing)
-
     Project.objects.update_business_project_status(archived_cc_ids=archived_biz_cc_ids, active_cc_ids=active_biz_cc_ids)
 
 

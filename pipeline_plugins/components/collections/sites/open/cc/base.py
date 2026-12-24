@@ -549,6 +549,18 @@ class CCPluginIPMixin:
             return cc_get_ips_info_by_str_ipv6(executor, biz_cc_id, ip_str, supplier_account)
         return cc_get_ips_info_by_str(executor, biz_cc_id, ip_str, supplier_account)
 
+    def get_transfer_host_ids(self, executor, biz_cc_id, ip_str, supplier_account):
+        """转移前确认所有目标均已匹配，避免仅转移部分主机。"""
+        if not ip_str or not ip_str.strip():
+            return {"result": False, "message": _("请填写要转移的主机")}
+        result = self.get_ip_info_list(executor, biz_cc_id, ip_str, supplier_account)
+        invalid = result.get("invalid_ip")
+        if not result["result"] or invalid or not result["ip_result"]:
+            targets = ", ".join(map(str, invalid)) if invalid else ip_str
+            message = result.get("message") or _("无法匹配全部目标主机，已取消转移，请检查管控区域和 IP：{}").format(targets)
+            return {"result": False, "message": message}
+        return {"result": True, "data": [int(host["HostID"]) for host in result["ip_result"]]}
+
     def get_host_topo(self, executor, biz_cc_id, supplier_account, host_attrs, ip_str):
         """获取主机拓扑"""
         # 故障机替换每次只查一台主机，必须同时限定管控区和 IP。

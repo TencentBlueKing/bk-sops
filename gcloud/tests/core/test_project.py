@@ -164,8 +164,7 @@ class ProjectModelTestCase(TestCase):
         del partial[1]["bk_supplier_account"]
         with patch(CORE_PROJECT_GET_USER_BUSINESS_LIST, side_effect=[businesses, partial, businesses]):
             project.sync_projects_from_cmdb("user")
-            with self.assertLogs("root", level="WARNING"):
-                project.sync_projects_from_cmdb("user")
+            project.sync_projects_from_cmdb("user")
             self.assertEqual(
                 dict(Project.objects.values_list("bk_biz_id", "is_disable")), {1: False, 4: True, 5: False}
             )

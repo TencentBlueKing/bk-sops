@@ -52,9 +52,7 @@ class CCTransferHostModuleService(BasePluginService, CCPluginIPMixin):
                 name=_("填参方式"),
                 key="cc_module_select_method",
                 type="string",
-                schema=StringItemSchema(
-                    description=_("模块填入方式，拓扑(topo)，层级文本(text)"), enum=["topo", "text"]
-                ),
+                schema=StringItemSchema(description=_("模块填入方式，拓扑(topo)，层级文本(text)"), enum=["topo", "text"]),
             ),
             self.InputItem(
                 name=_("主机内网 IP"),
@@ -74,9 +72,7 @@ class CCTransferHostModuleService(BasePluginService, CCPluginIPMixin):
                 name=_("文本路径-模块"),
                 key="cc_module_select_text",
                 type="string",
-                schema=StringItemSchema(
-                    description=_("请输入完整路径，从业务拓扑开始，如`业务A>集群B>模块C`，多个目标模块用换行分隔")
-                ),
+                schema=StringItemSchema(description=_("请输入完整路径，从业务拓扑开始，如`业务A>集群B>模块C`，多个目标模块用换行分隔")),
             ),
             self.InputItem(
                 name=_("转移方式"),
@@ -100,10 +96,8 @@ class CCTransferHostModuleService(BasePluginService, CCPluginIPMixin):
         biz_cc_id = data.get_one_of_inputs("biz_cc_id", parent_data.inputs.biz_cc_id)
         supplier_account = supplier_account_for_business(biz_cc_id)
 
-        # 查询主机id
         ip_str = data.get_one_of_inputs("cc_host_ip")
-        # 获取主机id列表
-        host_result = self.get_ip_info_list(executor, biz_cc_id, ip_str, supplier_account)
+        host_result = self.get_transfer_host_ids(executor, biz_cc_id, ip_str, supplier_account)
         if not host_result["result"]:
             data.set_outputs("ex_data", host_result["message"])
             return False
@@ -130,7 +124,7 @@ class CCTransferHostModuleService(BasePluginService, CCPluginIPMixin):
         cc_kwargs = {
             "bk_biz_id": biz_cc_id,
             "bk_supplier_account": supplier_account,
-            "bk_host_id": [int(host["HostID"]) for host in host_result["ip_result"]],
+            "bk_host_id": host_result["data"],
             "bk_module_id": cc_module_select,
             "is_increment": True if cc_is_increment == "true" else False,
         }
