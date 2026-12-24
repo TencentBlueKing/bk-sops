@@ -11,17 +11,18 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from ..base import ComponentAPI
+from django.conf import settings
+
+from .. import base
 
 
-class CCOptionalSupplierAPI(ComponentAPI):
-    """仅用于不依赖开发商账号拼接路径的 CC 接口。"""
+class ComponentAPI(base.ComponentAPI):
+    """社区版 CC 7.3 不再接受开发商账号，旧版 ESB 在未传时使用默认账号。"""
 
     def _call(self, *args, **kwargs):
-        # 旧 ESB 默认使用 "0"，新版 CC 不接受多余的账号字段。保留旧环境显式指定的非默认账号。
         params = dict(args[0]) if args and isinstance(args[0], dict) else {}
         params.update(kwargs)
-        if params.get("bk_supplier_account") in (None, "", 0, "0"):
+        if settings.OPEN_VER == "community":
             params.pop("bk_supplier_account", None)
         return super()._call(params)
 
@@ -44,7 +45,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/batch_delete_inst/",
             description="批量删除实例",
         )
-        self.batch_delete_set = CCOptionalSupplierAPI(
+        self.batch_delete_set = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/batch_delete_set/",
@@ -92,7 +93,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/create_object_attribute/",
             description="创建模型属性",
         )
-        self.create_set = CCOptionalSupplierAPI(
+        self.create_set = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/create_set/", description="创建集群"
         )
         self.create_user_group = ComponentAPI(
@@ -173,7 +174,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/get_user_privilege/",
             description="查询用户权限",
         )
-        self.search_biz_inst_topo = CCOptionalSupplierAPI(
+        self.search_biz_inst_topo = ComponentAPI(
             client=self.client,
             method="GET",
             path="/api/c/compapi{bk_api_ver}/cc/search_biz_inst_topo/",
@@ -221,7 +222,7 @@ class CollectionsCC(object):
         self.search_module = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/search_module/", description="查询模块"
         )
-        self.search_object_attribute = CCOptionalSupplierAPI(
+        self.search_object_attribute = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/search_object_attribute/",
@@ -266,25 +267,25 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/testing_connection/",
             description="测试推送（只测试连通性）",
         )
-        self.transfer_host_module = CCOptionalSupplierAPI(
+        self.transfer_host_module = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_host_module/",
             description="业务内主机转移模块",
         )
-        self.transfer_host_to_faultmodule = CCOptionalSupplierAPI(
+        self.transfer_host_to_faultmodule = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_host_to_faultmodule/",
             description="上交主机到业务的故障机模块",
         )
-        self.transfer_host_to_idlemodule = CCOptionalSupplierAPI(
+        self.transfer_host_to_idlemodule = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_host_to_idlemodule/",
             description="上交主机到业务的空闲机模块",
         )
-        self.transfer_host_to_resourcemodule = CCOptionalSupplierAPI(
+        self.transfer_host_to_resourcemodule = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_host_to_resourcemodule/",
@@ -296,7 +297,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/transfer_resourcehost_to_idlemodule/",
             description="资源池主机分配至业务的空闲机模块",
         )
-        self.transfer_sethost_to_idle_module = CCOptionalSupplierAPI(
+        self.transfer_sethost_to_idle_module = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_sethost_to_idle_module/",
@@ -335,13 +336,13 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/update_event_subscribe/",
             description="修改订阅",
         )
-        self.update_host = CCOptionalSupplierAPI(
+        self.update_host = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/update_host/", description="更新主机属性"
         )
         self.update_inst = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/update_inst/", description="更新对象实例"
         )
-        self.update_module = CCOptionalSupplierAPI(
+        self.update_module = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/update_module/", description="更新模块"
         )
         self.update_object = ComponentAPI(
@@ -359,7 +360,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/update_object_topo_graphics/",
             description="更新拓扑图",
         )
-        self.update_set = CCOptionalSupplierAPI(
+        self.update_set = ComponentAPI(
             client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/update_set/", description="更新集群"
         )
         self.update_user_group = ComponentAPI(
@@ -612,43 +613,43 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/get_biz_internal_module/",
             description="获取业务空闲机和故障机模块",
         )
-        self.get_mainline_object_topo = CCOptionalSupplierAPI(
+        self.get_mainline_object_topo = ComponentAPI(
             client=self.client,
             method="GET",
             path="/api/c/compapi{bk_api_ver}/cc/get_mainline_object_topo/",
             description="获取主线模型的业务拓扑",
         )
-        self.batch_update_host = CCOptionalSupplierAPI(
+        self.batch_update_host = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/batch_update_host/",
             description="批量更新主机属性",
         )
-        self.list_biz_hosts = CCOptionalSupplierAPI(
+        self.list_biz_hosts = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_biz_hosts/",
             description="查询业务下的主机",
         )
-        self.list_service_category = CCOptionalSupplierAPI(
+        self.list_service_category = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_service_category/",
             description="查询服务分类列表",
         )
-        self.list_service_template = CCOptionalSupplierAPI(
+        self.list_service_template = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_service_template/",
             description="查询服务模板列表",
         )
-        self.list_biz_hosts_topo = CCOptionalSupplierAPI(
+        self.list_biz_hosts_topo = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_biz_hosts_topo/",
             description="查询业务下的主机和拓扑信息",
         )
-        self.list_biz_hosts = CCOptionalSupplierAPI(
+        self.list_biz_hosts = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_biz_hosts/",
@@ -660,14 +661,17 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/search_cloud_area/",
             description="查询管控区域",
         )
-        self.list_set_template = CCOptionalSupplierAPI(
+        self.list_set_template = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_set_template/",
             description="查询集群模板",
         )
         self.add_host_lock = ComponentAPI(
-            client=self.client, method="POST", path="/api/c/compapi{bk_api_ver}/cc/add_host_lock/", description="新加主机锁",
+            client=self.client,
+            method="POST",
+            path="/api/c/compapi{bk_api_ver}/cc/add_host_lock/",
+            description="新加主机锁",
         )
         self.delete_host_lock = ComponentAPI(
             client=self.client,
@@ -675,13 +679,13 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/delete_host_lock/",
             description="删除主机锁",
         )
-        self.search_dynamic_group = CCOptionalSupplierAPI(
+        self.search_dynamic_group = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/search_dynamic_group/",
             description="搜索动态分组",
         )
-        self.execute_dynamic_group = CCOptionalSupplierAPI(
+        self.execute_dynamic_group = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/execute_dynamic_group/",
@@ -735,7 +739,7 @@ class CollectionsCC(object):
             path="/api/c/compapi{bk_api_ver}/cc/search_host_lock/",
             description="根据主机id列表查询主机锁",
         )
-        self.transfer_host_to_recyclemodule = CCOptionalSupplierAPI(
+        self.transfer_host_to_recyclemodule = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/transfer_host_to_recyclemodule/",
@@ -748,7 +752,7 @@ class CollectionsCC(object):
             description="查询业务集",
         )
 
-        self.list_hosts_without_biz = CCOptionalSupplierAPI(
+        self.list_hosts_without_biz = ComponentAPI(
             client=self.client,
             method="POST",
             path="/api/c/compapi{bk_api_ver}/cc/list_hosts_without_biz/",

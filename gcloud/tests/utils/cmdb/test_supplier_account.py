@@ -11,56 +11,75 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from unittest import TestCase
-from unittest.mock import Mock
+import json
+from unittest.mock import patch
 
-from packages.blueking.component.apis.cc import CollectionsCC
+from django.test import SimpleTestCase, override_settings
+
+from packages.blueking.component.base import ComponentAPI
+from packages.blueking.component.client import ComponentClient
 
 
-class CCSupplierAccountTest(TestCase):
+@override_settings(OPEN_VER="community")
+class CCSupplierAccountTest(SimpleTestCase):
     def setUp(self):
-        self.client = Mock()
-        self.client.get_bk_api_ver.return_value = "v2"
-        response = self.client.request.return_value
-        response.status_code = 200
-        response.json.return_value = {"result": True, "message": "", "data": {}}
-        self.cc = CollectionsCC(self.client)
+        request = patch("packages.blueking.component.client.requests.request")
+        self.send = request.start()
+        self.addCleanup(request.stop)
+        self.send.return_value.status_code = 200
+        self.send.return_value.json.return_value = {"result": True, "message": "", "data": {}}
+        self.client = ComponentClient()
+        self.cc = self.client.cc
 
-    def test_default_account_is_omitted_without_changing_caller_data(self):
-        for api in [self.cc.search_object_attribute, self.cc.search_dynamic_group, self.cc.list_biz_hosts]:
-            with self.subTest(api=api.path):
-                params = {"bk_biz_id": 3, "bk_supplier_account": "0"}
-                api(params)
-                self.assertEqual(self.client.request.call_args.kwargs["data"], {"bk_biz_id": 3})
-                self.assertEqual(params["bk_supplier_account"], "0")
+    def payload(self):
+        request = self.send.call_args.kwargs
+        return json.loads(request["data"]) if self.send.call_args.args[0] == "POST" else request["params"]
 
-    def test_get_query_and_keyword_arguments(self):
-        self.cc.get_mainline_object_topo(bk_biz_id=3, bk_supplier_account=0)
-        self.assertEqual(self.client.request.call_args.kwargs["params"], {"bk_biz_id": 3})
+    def test_all_community_cc_requests_omit_supplier(self):
+        apis = {name: api for name, api in vars(self.cc).items() if isinstance(api, ComponentAPI)}
+        self.assertIn("search_business", apis)
+        self.assertIn("get_biz_internal_module", apis)
+        for name, api in apis.items():
+            with self.subTest(api=name):
+                self.send.reset_mock()
+                api(bk_biz_id=3, bk_supplier_account="legacy")
+                self.send.assert_called_once()
+                self.assertEqual(self.payload(), {"bk_biz_id": 3})
+
+    def test_default_and_explicit_accounts_are_omitted_without_mutating_input(self):
+        for account in [None, "", 0, "0", "legacy"]:
+            for api in [self.cc.search_set, self.cc.search_module, self.cc.get_biz_internal_module]:
+                with self.subTest(api=api.path, account=account):
+                    params = {"bk_supplier_account": account, "bk_biz_id": 3}
+                    api(params, bk_biz_id=4)
+                    self.assertEqual(self.payload(), {"bk_biz_id": 4})
+                    self.assertEqual(params, {"bk_supplier_account": account, "bk_biz_id": 3})
+
+    def test_business_query_with_only_supplier_sends_empty_object(self):
+        self.cc.search_business({"bk_supplier_account": 0})
+        self.assertEqual(self.payload(), {})
 
     def test_no_retry_or_recursive_deletion_on_write_failure(self):
-        self.client.request.return_value.json.return_value = {"result": False, "message": "error"}
+        self.send.return_value.json.return_value = {"result": False, "message": "error"}
         data = {"bk_supplier_account": "nested"}
-        result = self.cc.update_set({"bk_supplier_account": "0", "data": data})
+        result = self.cc.update_set({"bk_supplier_account": "0", "data": data}, bk_supplier_account="legacy")
         self.assertFalse(result["result"])
-        self.client.request.assert_called_once()
-        self.assertEqual(self.client.request.call_args.kwargs["data"], {"data": data})
+        self.send.assert_called_once()
+        self.assertEqual(self.payload(), {"data": {"bk_supplier_account": "nested"}})
 
-    def test_explicit_supplier_is_kept_for_legacy_esb_headers(self):
-        self.cc.search_object_attribute({"bk_obj_id": "set"}, bk_supplier_account="legacy")
-        self.assertEqual(
-            self.client.request.call_args.kwargs["data"], {"bk_obj_id": "set", "bk_supplier_account": "legacy"}
-        )
-
-    def test_legacy_supplier_for_routing(self):
+    @override_settings(OPEN_VER="enterprise")
+    def test_non_community_cc_keeps_supplier(self):
         for api in [
             self.cc.search_business,
-            self.cc.search_set,
-            self.cc.search_module,
+            self.cc.search_object_attribute,
             self.cc.get_biz_internal_module,
+            self.cc.create_set,
         ]:
-            with self.subTest(api=api.path):
-                for account in ["0", "legacy"]:
+            for account in [0, "0", "legacy"]:
+                with self.subTest(api=api.path, account=account):
                     api(bk_supplier_account=account)
-                    sent = self.client.request.call_args.kwargs
-                    self.assertEqual(sent["params"] or sent["data"], {"bk_supplier_account": account})
+                    self.assertEqual(self.payload(), {"bk_supplier_account": account})
+
+    def test_other_components_keep_supplier(self):
+        self.client.jobv3.execute_job_plan(bk_supplier_account="legacy")
+        self.assertEqual(self.payload(), {"bk_supplier_account": "legacy"})
