@@ -13,6 +13,12 @@ export const OUTPUT_STREAM_PROTOCOL = 'agui-sse-v1'
 export const RETRY_DELAYS = [1000, 2000, 4000]
 export const RETRYABLE_END_REASONS = ['not_ready', 'busy', 'upstream_error']
 
+// 仅在实时状态已结束、同一节点的详情仍在运行时补查，避免重复拉取正式输出。
+export function previewRefreshDelay (detail, current, retry) {
+    if (!detail.output_stream_enabled || detail.id !== current.id || detail.state !== 'RUNNING') return
+    if (['FINISHED', 'FAILED', 'SKIP'].includes(current.state)) return RETRY_DELAYS[retry]
+}
+
 export default class OutputStream {
     constructor ({ url, onChange }) {
         this.url = url
@@ -21,9 +27,9 @@ export default class OutputStream {
         this.retryTimer = null
         this.retries = 0
         this.lastSequence = ''
+        this.highestSequence = 0
         this.closed = false
-        // 新连接或新一轮回放出第一段内容前，不清空已显示的文本
-        this.pendingClear = false
+        this.replay = null
         this.state = { key: '', events: [], text: '', status: 'connecting' }
     }
 
@@ -46,20 +52,28 @@ export default class OutputStream {
             })
         }
         on('ready', ({ output_key: key, resumed }) => {
-            this.pendingClear = !resumed
+            if (!resumed) this.lastSequence = ''
+            // 续传退回全量回放时，追上已显示的内容后再切换。
+            this.replay = !resumed && this.state.events.length ? { events: [], text: '' } : null
             this.update({ key: key || 'output', status: 'streaming' })
         })
         // 新一轮开始（RUN_STARTED）：同样等第一段内容到达再清空，避免画面闪空
         on('reset', () => {
             this.lastSequence = ''
-            this.pendingClear = true
+            this.replay = { events: [], text: '', newTurn: true }
         })
         on('agui', (data, event) => {
-            this.retries = 0
-            if (event.lastEventId && /^\d+$/.test(event.lastEventId)) {
+            this.append(data)
+            // 回放中途断开时，不能拿尚未展示的游标续接旧正文。
+            if (!this.replay && event.lastEventId && /^\d+$/.test(event.lastEventId)) {
+                const sequence = Number(event.lastEventId)
+                // 全量回放和旧插件的无序号事件不能刷新重试次数。
+                if (sequence > this.highestSequence) {
+                    this.highestSequence = sequence
+                    this.retries = 0
+                }
                 this.lastSequence = event.lastEventId
             }
-            this.append(data)
         })
         on('end', ({ reason }) => {
             if (RETRYABLE_END_REASONS.includes(reason)) {
@@ -86,15 +100,21 @@ export default class OutputStream {
     }
 
     append (event) {
-        let { events, text } = this.state
-        if (this.pendingClear) {
-            this.pendingClear = false
-            events = []
-            text = ''
-        }
+        const target = this.replay || this.state
+        const { events } = target
         // 冻结后 Vue 不再深度监听每个事件
         events.push(Object.freeze(event))
-        if (['TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_CHUNK'].includes(event.type)) text += event.delta || ''
+        const isText = ['TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_CHUNK'].includes(event.type)
+        const text = target.text + (isText ? event.delta || '' : '')
+        if (this.replay) {
+            this.replay.text = text
+            if (this.replay.newTurn) {
+                if (!text && !(event.type === 'THINKING_TEXT_MESSAGE_CONTENT' && event.delta)) return
+            } else if (this.state.text ? text.length < this.state.text.length : events.length < this.state.events.length) {
+                return
+            }
+            this.replay = null
+        }
         this.update({ events, text })
     }
 
@@ -106,7 +126,7 @@ export default class OutputStream {
     finish (status) {
         this.closeSource()
         // 重连尚未收到新内容时，保留上一条连接已经展示的内容。
-        this.pendingClear = false
+        this.replay = null
         if (status !== 'unsupported' && this.state.events.length) this.append({ type: 'RUN_FINISHED' })
         this.update({ status })
     }
@@ -120,6 +140,7 @@ export default class OutputStream {
 
     close () {
         this.closed = true
+        this.replay = null
         clearTimeout(this.retryTimer)
         this.closeSource()
     }

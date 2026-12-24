@@ -100,7 +100,7 @@
     </div>
 </template>
 <script>
-    import { OUTPUT_STREAM_PROTOCOL } from '@/utils/outputStream.js'
+    import { OUTPUT_STREAM_PROTOCOL, previewRefreshDelay } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapActions } from 'vuex'
     import axios from 'axios'
@@ -174,6 +174,7 @@
                 followLatestLoop: true,
                 outputStreamCapability: undefined,
                 nodeDetailRequest: 0,
+                previewRefreshTimer: null,
                 timer: null,
                 subprocessLoading: true,
                 executeInfoLoading: true,
@@ -184,6 +185,12 @@
             }
         },
         computed: {
+            canRefreshPreview () {
+                // 插件详情尚未返回时仍需跟进终态，明确不支持时停止补查。
+                const capability = this.outputStreamCapability
+                return !this.adminView && this.executeInfo.output_stream_enabled
+                    && (capability === undefined || capability?.protocol === OUTPUT_STREAM_PROTOCOL)
+            },
             ...mapState('project', {
                 project_id: state => state.project_id
             }),
@@ -352,12 +359,10 @@
                     // 节点状态没变，重试次数变了，需要重新获取节点状态
                     const { state, retry, loop } = val
                     const { state: oldState, retry: oldRetry, loop: oldLoop } = oldVal
-                    const capability = this.outputStreamCapability
                     const stateChanged = state !== oldState
                     const retryChanged = retry !== oldRetry
                     const skipped = val.skip !== oldVal.skip || val.error_ignored !== oldVal.error_ignored
-                    const followPreview = this.followLatestLoop && !this.adminView && this.executeInfo.output_stream_enabled
-                        && (capability === undefined || capability?.protocol === OUTPUT_STREAM_PROTOCOL)
+                    const followPreview = this.followLatestLoop && this.canRefreshPreview
                         && (skipped || ([state, oldState].includes('RUNNING') && (stateChanged || retryChanged || loop !== oldLoop)))
                     if (followPreview) {
                         this.loadNodeInfo(true)
@@ -372,6 +377,7 @@
             this.loadNodeInfo()
         },
         beforeDestroy () {
+            clearTimeout(this.previewRefreshTimer)
             this.nodeDetailRequest += 1
             if (source) {
                 source.cancel('cancelled')
@@ -391,7 +397,8 @@
             ...mapActions('admin/', [
                 'taskflowNodeDetail'
             ]),
-            async loadNodeInfo (followLatest = false) {
+            async loadNodeInfo (followLatest = false, retry = 0) {
+                clearTimeout(this.previewRefreshTimer)
                 const request = ++this.nodeDetailRequest
                 this.loading = true
                 this.refreshingPreview = followLatest
@@ -415,8 +422,22 @@
                     if (request === this.nodeDetailRequest) {
                         this.loading = false
                         this.subprocessLoading = false
+                        this.schedulePreviewRefresh(request, retry)
                     }
                 }
+            },
+            // 首次详情晚于终态返回，或终态刷新失败时，状态监听不会再次触发。
+            schedulePreviewRefresh (request, retry) {
+                const { id } = this.executeInfo
+                if (!this.canRefreshPreview || !this.followLatestLoop || id !== this.nodeDetailConfig.node_id) return
+                const delay = previewRefreshDelay(this.executeInfo, this.realTimeState, retry)
+                if (!delay) return
+                this.previewRefreshTimer = setTimeout(() => {
+                    if (request === this.nodeDetailRequest && this.followLatestLoop && this.canRefreshPreview
+                        && previewRefreshDelay(this.executeInfo, this.realTimeState, retry)) {
+                        this.loadNodeInfo(true, retry + 1)
+                    }
+                }, delay)
             },
             async getTaskNodeDetail (nodeConfig, loop) {
                 try {

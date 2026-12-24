@@ -44,17 +44,6 @@ class PluginServiceApiClient:
         self.plugin_host = plugin_host or os.path.join(result["data"]["url"], "bk_plugin/")
         self.plugin_apigw_name = result["data"]["apigw_name"] or plugin_code
 
-    @classmethod
-    def from_apigw(cls, plugin_code, plugin_apigw_name, tenant_id=None):
-        if not env.USE_PLUGIN_SERVICE == "1":
-            raise PluginServiceNotUse("插件服务未启用，请联系管理员进行配置")
-        client = cls.__new__(cls)
-        client.plugin_code = plugin_code
-        client.tenant_id = tenant_id
-        client.plugin_host = ""
-        client.plugin_apigw_name = plugin_apigw_name or plugin_code
-        return client
-
     @data_parser
     @json_response_decoder
     def invoke(self, version, data):
@@ -131,7 +120,6 @@ class PluginServiceApiClient:
         params = {"node_execution_id": node_execution_id}
         if stream and after_sequence:
             params["after_sequence"] = str(after_sequence)
-            headers["Last-Event-ID"] = str(after_sequence)
         return requests.get(
             url,
             headers=headers,
