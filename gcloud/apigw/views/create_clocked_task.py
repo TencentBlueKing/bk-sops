@@ -14,7 +14,6 @@ specific language governing permissions and limitations under the License.
 import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
-from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from rest_framework.exceptions import ValidationError
@@ -92,9 +91,7 @@ def create_clocked_task(request, template_id, project_id):
         }
         return result
 
-    with transaction.atomic():
-        task = ClockedTask.objects.create_task(**validated_data, creator=request.user.username)
-        capture(request, clocked=task)
+    task = ClockedTask.objects.create_task(**validated_data, creator=request.user.username, **capture(request))
     bk_audit_add_event_on_commit(
         username=request.user.username,
         action_id=IAMMeta.FLOW_CREATE_CLOCKED_TASK_ACTION,

@@ -254,10 +254,8 @@ def create_task(request, template_id, project_id):
         engine_ver=EngineConfig.objects.get_engine_ver(
             project_id=project.id, template_id=template_id, template_source=template_source
         ),
-        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
+        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys()), **capture(request)}),
     )
-
-    capture(request, task=task)
 
     # create callback url record
     if callback_url:

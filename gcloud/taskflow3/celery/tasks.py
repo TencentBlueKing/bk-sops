@@ -78,12 +78,10 @@ def prepare_and_start_task(self, task_id, project_id, username):
     ):
         # Celery 4.4 协议 2 在 Worker 中将自定义消息头展开到 request，直接 apply 则保留 headers。
         starter = self.request.get("sops_start_context") or (self.request.headers or {}).get("sops_start_context")
-        if starter and settings.TASK_EXECUTION_TRACE_ENABLED:
-            from gcloud.analysis_statistics.trace_context import mark_starting, record_start
-
-            mark_starting(task, starter)
         result = task.task_action("start", username)
         if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
+            from gcloud.analysis_statistics.trace_context import record_start
+
             record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(

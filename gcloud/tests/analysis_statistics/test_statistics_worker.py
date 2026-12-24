@@ -39,7 +39,7 @@ from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot, Templa
 from gcloud.analysis_statistics import tasks
 from gcloud.analysis_statistics.data_migrate.models import MigrateLog
 from gcloud.analysis_statistics.data_migrate.tasks import migrate_schedule
-from gcloud.analysis_statistics.models import TaskExecutionTrace, TaskflowExecutedNodeStatistics, TaskflowStatistics
+from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
 from gcloud.contrib.cleaner.tasks import clear_statistics_info, filter_clean_task_instances
 from gcloud.taskflow3.models import TaskFlowRelation
 from gcloud.tests.analysis_statistics.test_execution_trace import TraceFixtures
@@ -103,8 +103,8 @@ class StatisticsWorkerTest(TestCase):
         for task in (tasks.backfill_template_variable_statistics_task, migrate_schedule):
             entry = current_app.conf.beat_schedule[task.name]
             self.assertEqual(routes.route(dict(entry["options"]), entry["task"])["queue"].name, "analysis_statistics")
-        for task in (tasks.report_execution_trace, tasks.sweep_execution_traces):
-            self.assertEqual(routes.route({}, task.name)["queue"].name, "task_execution_trace")
+        self.assertEqual(routes.route({}, tasks.report_execution_trace.name)["queue"].name, "task_execution_trace")
+        self.assertNotIn("sweep_execution_traces", current_app.conf.beat_schedule)
         self.assertEqual(routes.route({}, "unrelated.task")["queue"].name, "default")
 
     def test_deployments_share_one_worker_for_both_queues(self):
@@ -144,10 +144,9 @@ class StatisticsWorkerTest(TestCase):
         },
     )
     @patch.object(tasks, "_save_task_statistics")
-    @patch.object(TaskExecutionTrace.objects, "filter")
     @patch("gcloud.analysis_statistics.tasks.TaskFlowInstance")
     @patch("gcloud.analysis_statistics.execution_trace.report")
-    def test_two_slow_exports_leave_room_for_statistics(self, report, model, pending, save_stat):
+    def test_two_slow_exports_leave_room_for_statistics(self, report, model, save_stat):
         # 真实线程 Worker 和内存 Broker，替换外部 I/O 以便精确控制两条慢导出。
         started = Barrier(3, timeout=10)
         release = Event()
@@ -191,7 +190,7 @@ class StatisticsWorkerTest(TestCase):
                 save_stat.assert_called_once_with(task, created=True)
                 for result in queued:
                     self.assertIsNone(result.get(timeout=5, interval=0.01))
-                self.assertEqual(pending.call_count, 40)
+                self.assertEqual(model.objects.select_related.call_count, 2)
                 self.assertEqual(report.call_count, 2)
             finally:
                 release.set()
@@ -248,20 +247,14 @@ class TraceRetentionTest(TraceFixtures, TestCase):
         with self.settings(**config):
             return [row["id"] for row in filter_clean_task_instances()]
 
-    def test_pending_root_protects_children_before_pagination_for_one_day(self):
+    def test_trace_does_not_delay_normal_cleanup(self):
         child = self.create_task("child", {}, child=True)
-        other = self.create_task("other", {})
+        self.create_task("other", {})
         TaskFlowRelation.objects.create(task_id=child.pk, root_task_id=self.task.pk, parent_task_id=self.task.pk)
         now = timezone.now()
         PipelineInstance.objects.update(create_time=now - timedelta(days=8), finish_time=now - timedelta(days=2))
         root = PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id)
         root.update(finish_time=now)
-        row = TaskExecutionTrace.objects.create(task=self.task, next_attempt_at=now)
-        self.assertEqual(self.candidates(), [other.pk])
-        row.reported_at = now
-        row.save()
         self.assertEqual(self.candidates(), [self.task.pk])
-        row.reported_at = None
-        row.save()
-        root.update(finish_time=now - timedelta(hours=25))
-        self.assertEqual(self.candidates(), [self.task.pk])
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=False):
+            self.assertEqual(self.candidates(), [self.task.pk])

@@ -164,19 +164,3 @@ class TemplateCustomVariableSummary(models.Model):
     class Meta:
         verbose_name = _("流程模板变量统计数据总览")
         verbose_name_plural = _("流程模板变量统计数据总览")
-
-
-class TaskExecutionTrace(models.Model):
-    """预约时关联计划，触发后转给实际任务。独立子流程由根任务统一归档。"""
-
-    task = models.OneToOneField("taskflow3.TaskFlowInstance", null=True, on_delete=models.CASCADE, related_name="+")
-    clocked = models.OneToOneField("clocked_task.ClockedTask", null=True, on_delete=models.CASCADE, related_name="+")
-    context = models.JSONField(default=dict)
-    starting_until = models.DateTimeField(null=True)
-    next_attempt_at = models.DateTimeField(null=True, db_index=True)
-    retry_after = models.DateTimeField(null=True)
-    failures = models.PositiveIntegerField(default=0)
-    sent_batches = models.PositiveIntegerField(default=0)
-    batch_digest = models.CharField(max_length=64, blank=True, default="")
-    lease_until = models.DateTimeField(null=True)
-    reported_at = models.DateTimeField(null=True)

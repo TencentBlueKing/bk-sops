@@ -23,7 +23,7 @@ from django_test_toolkit.mixins.blueking import LoginExemptMixin, StandardRespon
 from django_test_toolkit.mixins.drf import DrfPermissionExemptMixin
 from django_test_toolkit.testcases import ToolkitApiTestCase
 
-from gcloud.clocked_task.models import ClockedTask
+from gcloud.clocked_task.models import ClockedTask, DjangoCeleryBeatPeriodicTask
 from gcloud.clocked_task.serializer import ClockedTaskSerializer
 
 
@@ -72,7 +72,6 @@ class ClockedTaskTestCase(
 
     @override_settings(TASK_EXECUTION_TRACE_ENABLED=True)
     def test_create_clocked_task(self):
-        from gcloud.analysis_statistics.models import TaskExecutionTrace
 
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
         task_serialized_data.pop("id")
@@ -88,7 +87,14 @@ class ClockedTaskTestCase(
         self.assertStandardSuccessResponse(response)
         new_task = ClockedTask.objects.filter(id=self.INITIAL_CLOCKED_TASK_NUMBER + 1).first()
         self.assertNotEqual(new_task, None)
-        self.assertEqual(TaskExecutionTrace.objects.get(clocked=new_task).context["source"], "web")
+        saved = ClockedTask.objects.get(pk=response.data["data"]["id"])
+        scheduled = DjangoCeleryBeatPeriodicTask.objects.get(pk=saved.clocked_task_id)
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
+        self.assertNotIn("_apm_context", json.loads(saved.task_params))
+        self.assertNotIn("_apm_context", response.data["data"]["task_parameters"])
+        saved.modify_clock(plan_start_time + datetime.timedelta(hours=1))
+        scheduled.refresh_from_db()
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
 
     def test_create_clocked_task_with_multiple_appoint_method(self):
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data

@@ -14,8 +14,7 @@ specific language governing permissions and limitations under the License.
 
 import logging
 from copy import deepcopy
-from datetime import datetime, timedelta
-from random import randint
+from datetime import datetime
 from threading import BoundedSemaphore
 
 import ujson as json
@@ -26,8 +25,6 @@ from celery.task import periodic_task
 from django.conf import settings
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q
-from django.utils import timezone
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
 from pipeline.contrib.statistics.utils import count_pipeline_tree_nodes
 from pipeline.core.constants import PE
@@ -39,7 +36,6 @@ from pipeline.models import PipelineTemplate
 
 from gcloud.analysis_statistics import variable
 from gcloud.analysis_statistics.models import (
-    TaskExecutionTrace,
     TaskflowExecutedNodeStatistics,
     TaskflowStatistics,
     TemplateCustomVariableSummary,
@@ -336,101 +332,39 @@ _trace_slots = BoundedSemaphore(2)
 
 
 @current_app.task(bind=True)
-def report_execution_trace(self, task_id, *, force=False):
+def report_execution_trace(self, task_id):
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
-        if force:
-            raise RuntimeError("Task trace reporting is disabled")
         return
     from gcloud.analysis_statistics.execution_trace import breaker, report
 
-    # 只有同步压测调用可以等待。队列消息不在共享线程池内排队抢占导出名额。
+    # 只允许同步压测等待。队列消息遇忙或熔断直接丢弃，不挤占统计线程。
     if breaker.is_open():
-        if force:
-            raise self.retry(countdown=60)
+        logger.warning("Dropped task trace during circuit break task=%s", task_id)
         return
-    if not _trace_slots.acquire(blocking=self.request.called_directly and not force):
-        if force:
-            raise self.retry(countdown=30)
-        # 缩短消息丢失的五分钟回查窗口，随机错开重投。保留失败退避和在途租约。
-        retry_at = timezone.now() + timedelta(seconds=randint(30, 90))
-        TaskExecutionTrace.objects.filter(
-            task_id=task_id, reported_at=None, lease_until=None, next_attempt_at__gt=retry_at
-        ).filter(Q(retry_after=None) | Q(retry_after__lte=retry_at)).update(next_attempt_at=retry_at)
+    if not _trace_slots.acquire(blocking=self.request.called_directly):
+        logger.warning("Dropped task trace while busy task=%s", task_id)
         return
     try:
         task = (
             TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").filter(pk=task_id).first()
         )
         if task is not None:
-            report(task, force=force)
-        elif force:
-            raise TaskFlowInstance.DoesNotExist(task_id)
+            report(task)
     finally:
         _trace_slots.release()
-
-
-def _publish_trace(task_id):
-    # 发布失败由定时任务接管。
-    report_execution_trace.apply_async(
-        args=[task_id],
-        queue=settings.TASK_TRACE_QUEUE,
-        routing_key=settings.TASK_TRACE_QUEUE,
-        retry=False,
-    )
-
-
-def mark_trace_pending(task, publish=True):
-    if not eligible(task):
-        return
-    now = timezone.now()
-    candidates = TaskExecutionTrace.objects.filter(task=task, reported_at=None, lease_until=None, failures=0)
-    if not publish:
-        # 正常已采集上下文时只需一次按 task_id 更新，不重置已投递记录的回查时间。
-        unmarked = candidates.filter(next_attempt_at=None)
-        if not unmarked.update(next_attempt_at=now):
-            record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": now})
-            # 第一次 UPDATE 与补建之间，启动 Worker 也可能刚创建上下文。
-            if not created and record.next_attempt_at is None and not record.reported_at and not record.failures:
-                unmarked.update(next_attempt_at=now)
-        return
-    due = now + timedelta(minutes=5)
-    record, created = TaskExecutionTrace.objects.get_or_create(task=task, defaults={"next_attempt_at": due})
-    if created or candidates.filter(pk=record.pk).filter(Q(next_attempt_at=None) | Q(next_attempt_at__lte=now)).update(
-        next_attempt_at=due
-    ):
-        _publish_trace(task.id)
-
-
-@current_app.task
-def sweep_execution_traces():
-    if not settings.TASK_EXECUTION_TRACE_ENABLED:
-        return
-    from gcloud.analysis_statistics.execution_trace import MAX_FAILURES, breaker
-
-    if breaker.is_open():
-        return
-    now = timezone.now()
-    due = TaskExecutionTrace.objects.filter(
-        next_attempt_at__lte=now, reported_at=None, task_id__isnull=False, failures__lt=MAX_FAILURES
-    )
-    rows = list(due.order_by("next_attempt_at").values_list("pk", "task_id")[:200])
-    if rows:
-        logger.info("Requeueing up to %d pending task traces", len(rows))
-    for pk, task_id in rows:
-        # 原子占用本次投递窗口，消息丢失或进程退出后仍可恢复。
-        if due.filter(pk=pk).update(next_attempt_at=now + timedelta(minutes=5)):
-            try:
-                _publish_trace(task_id)
-            except Exception:
-                logger.exception("Failed to republish task trace %s", task_id)
-                break
 
 
 @current_app.task
 def pipeline_archive_statistics_task(instance_id):
     taskflow_instance = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
     try:
-        mark_trace_pending(taskflow_instance)
+        if eligible(taskflow_instance):
+            report_execution_trace.apply_async(
+                args=[taskflow_instance.pk],
+                queue=settings.TASK_TRACE_QUEUE,
+                routing_key=settings.TASK_TRACE_QUEUE,
+                retry=False,
+            )
     except Exception:
         logger.exception("Failed to enqueue task trace for %s", instance_id)
     if (
