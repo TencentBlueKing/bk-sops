@@ -327,6 +327,8 @@ MAX_WEBHOOK_TIMEOUT = int(os.getenv("MAX_WEBHOOK_TIMEOUT", 10))
 AI_SOPS_AGENT_URL = os.getenv("AI_SOPS_AGENT_URL", "")  # 智能体网关地址，需携带环境
 BK_AGENT_FLOWS_BUILD_URL = os.getenv("BK_AGENT_FLOWS_BUILD_URL", "")
 
+SYNC_APIGW_MCP_SERVERS = _get_bool_env("BKAPP_SYNC_APIGW_MCP_SERVERS", True)
+
 # APIGW MCP app_code前缀配置
 APIGW_MCP_APP_CODE_PREFIX = os.getenv("APIGW_MCP_APP_CODE_PREFIX", "v_mcp")
 

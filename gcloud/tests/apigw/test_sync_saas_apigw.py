@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,18 +22,22 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from blue_krill.encrypt.handler import EncryptHandler
 from blueapps.contrib.encrypt import CIPHER_PREFIX
 from cryptography.fernet import Fernet
 from django.core.management.base import CommandError
+from django.test import override_settings
 
 from gcloud.apigw.management.commands import sync_saas_apigw
 
 
 class SyncSaasApigwTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(override_settings(SYNC_APIGW_MCP_SERVERS=True))
+        self.stdout = io.StringIO()
         self.stderr = io.StringIO()
-        self.command = sync_saas_apigw.Command(stderr=self.stderr)
+        self.command = sync_saas_apigw.Command(stdout=self.stdout, stderr=self.stderr)
         self.paas = patch.object(sync_saas_apigw.env, "IS_PAAS_V3", True)
         self.paas.start()
         self.addCleanup(self.paas.stop)
@@ -83,6 +88,25 @@ class SyncSaasApigwTest(unittest.TestCase):
             self.command.handle()
         self.assertEqual(raised.exception.code, 0)
         self.assertEqual(self.stderr.getvalue(), "")
+
+    @override_settings(SYNC_APIGW_MCP_SERVERS=False)
+    @patch.object(sync_saas_apigw, "call_command")
+    def test_legacy_gateway_still_releases_and_fetches_public_key(self, call_command):
+        self.command.handle()
+        commands = [call.args[0] for call in call_command.call_args_list]
+        self.assertNotIn("sync_apigw_stage_mcp_servers", commands)
+        self.assertEqual(
+            commands[-3:], ["create_version_and_release_apigw", "grant_apigw_permissions", "fetch_apigw_public_key"]
+        )
+
+    def test_backend_path_parameters_are_captured_by_the_gateway(self):
+        path = Path(sync_saas_apigw.__file__).parent / "data/api-resources.yml"
+        for route, methods in yaml.safe_load(path.read_text())["paths"].items():
+            params = set(re.findall(r"{(\w+)}", route))
+            for operation in methods.values():
+                backend = operation["x-bk-apigateway-resource"]["backend"]["path"]
+                with self.subTest(operation=operation["operationId"]):
+                    self.assertLessEqual(set(re.findall(r"{(\w+)}", backend)), params)
 
     def test_required_gateway_key_failure_still_stops_sync(self):
         for error in (SystemExit(1), CommandError("public key missing"), RuntimeError("request failed")):

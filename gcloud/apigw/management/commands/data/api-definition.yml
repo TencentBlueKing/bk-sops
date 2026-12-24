@@ -26,6 +26,7 @@ stages:
             - host: http://{{ settings.BK_APIGW_API_SERVER_HOST }}
               weight: 100
 
+{% if settings.SYNC_APIGW_MCP_SERVERS %}
     mcp_servers:
       - name: "task"
         title: "标准运维-任务管理"
@@ -158,6 +159,7 @@ stages:
         category_names:
           - "Automation"
 
+{% endif %}
 resource_docs:
   # 资源文档的归档文件，可为 tar.gz，zip 格式文件；创建归档文件可使用指令 `tar czvf xxx.tgz en zh`
   # archivefile: "{{ settings.BK_APIGW_RESOURCE_DOCS_ARCHIVE_FILE }}"

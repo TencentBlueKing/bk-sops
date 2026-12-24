@@ -25,6 +25,7 @@ from pipeline.core.flow.io import IntItemSchema, StringItemSchema
 
 from gcloud.constants import Type
 from gcloud.core.models import StaffGroupSet
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
 from gcloud.utils.cmdb import get_notify_receivers
 from gcloud.utils.validate import DomainValidator
@@ -379,7 +380,7 @@ class StaffGroupSelector(LazyVariable, SelfExplainVariable):
     def get_value(self):
         if "executor" not in self.pipeline_data or "biz_cc_id" not in self.pipeline_data:
             raise Exception("ERROR: executor and biz_cc_id of pipeline is needed")
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         operator = self.pipeline_data["executor"]
         bk_biz_id = int(self.pipeline_data["biz_cc_id"])
 
