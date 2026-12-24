@@ -21,6 +21,7 @@ export default class OutputStream {
         this.retryTimer = null
         this.retries = 0
         this.lastSequence = ''
+        this.highestSequence = 0
         this.closed = false
         // 新连接或新一轮回放出第一段内容前，不清空已显示的文本
         this.pendingClear = false
@@ -46,6 +47,7 @@ export default class OutputStream {
             })
         }
         on('ready', ({ output_key: key, resumed }) => {
+            if (!resumed) this.lastSequence = ''
             this.pendingClear = !resumed
             this.update({ key: key || 'output', status: 'streaming' })
         })
@@ -55,8 +57,13 @@ export default class OutputStream {
             this.pendingClear = true
         })
         on('agui', (data, event) => {
-            this.retries = 0
             if (event.lastEventId && /^\d+$/.test(event.lastEventId)) {
+                const sequence = Number(event.lastEventId)
+                // 全量回放和旧插件的无序号事件不能刷新重试次数。
+                if (sequence > this.highestSequence) {
+                    this.highestSequence = sequence
+                    this.retries = 0
+                }
                 this.lastSequence = event.lastEventId
             }
             this.append(data)
