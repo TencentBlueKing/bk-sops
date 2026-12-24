@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
+from pipeline.models import PipelineInstance, Snapshot, TreeInfo
 
 from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -125,11 +126,14 @@ class GetTaskNodeDetailAPITest(APITest):
     @mock.patch(TASKINSTANCE_GET)
     @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api.get_children_states")
     def test_nested_node_requires_matching_path(self, states, get_task, get_project):
-        task = get_task.return_value
-        task.engine_ver = 2
-        task.has_node.return_value = True
-        task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
-        task.pipeline_instance.execution_data = {
+        task = get_task.return_value = TaskFlowInstance(
+            id=TEST_TASKFLOW_ID,
+            engine_ver=2,
+            pipeline_instance=PipelineInstance(
+                execution_snapshot=Snapshot(id=1), tree_info=TreeInfo(data={"node_id_set": [TEST_NODE_ID]})
+            ),
+        )
+        task.pipeline_instance.execution_snapshot.data = {
             "start_event": {"id": "start"},
             "end_event": {"id": "end"},
             "activities": {"sub": {"pipeline": {"activities": {TEST_NODE_ID: {}}}}},

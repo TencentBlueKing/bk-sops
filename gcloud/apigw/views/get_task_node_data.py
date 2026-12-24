@@ -24,7 +24,6 @@ from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.core.apis.drf.serilaziers import NodeExecutionRecordResponseSerializer
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
-from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -50,15 +49,7 @@ def get_task_node_data(request, task_id, project_id):
     except ValueError as exc:
         return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
 
-    try:
-        data = task.get_node_data(node_id, request.user.username, component_code, subprocess_stack, loop)
-    except InvalidNodePath:
-        return {
-            "result": False,
-            "message": "node not found at the specified subprocess_stack",
-            "code": err_code.REQUEST_PARAM_INVALID.code,
-        }
-
+    data = task.get_node_data(node_id, request.user.username, component_code, subprocess_stack, loop)
     if data["result"] and template_node_id:
         execution_time_data = (
             TaskflowExecutedNodeStatistics.objects.filter(
@@ -71,9 +62,4 @@ def get_task_node_data(request, task_id, project_id):
         serializer.is_valid()
         data["data"].update(serializer.validated_data)
 
-    return {
-        "result": data["result"],
-        "data": data["data"],
-        "message": data["message"],
-        "code": err_code.SUCCESS.code if data["result"] else err_code.UNKNOWN_ERROR.code,
-    }
+    return data

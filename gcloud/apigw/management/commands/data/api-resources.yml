@@ -1872,7 +1872,7 @@ paths:
   /get_task_node_data/{bk_biz_id}/{task_id}/:
     get:
       operationId: get_task_node_data
-      description: 获取节点执行时实际的输入输出参数
+      description: 获取节点执行时实际的输入输出参数。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - 通用接口
       responses:
@@ -1998,7 +1998,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - 通用接口
       responses:

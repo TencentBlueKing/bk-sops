@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
+from pipeline.models import PipelineInstance, Snapshot, TreeInfo
 
 from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -28,7 +29,7 @@ TEST_TASKFLOW_ID = "3"
 TEST_NODE_ID = "TEST_NODE_ID"
 TEST_COMPONENT_CODE = "TEST_COMPONENT_CODE"
 TEST_LOOP = "TEST_LOOP"
-GET_NODE_DATA_RETURN = {"result": True, "data": "data", "message": "message"}
+GET_NODE_DATA_RETURN = {"result": True, "data": "data", "message": "message", "code": err_code.SUCCESS.code}
 
 
 class GetTaskNodeDataAPITest(APITest):
@@ -109,17 +110,20 @@ class GetTaskNodeDataAPITest(APITest):
     @mock.patch(TASKINSTANCE_GET)
     @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api")
     def test_nested_node_requires_matching_path(self, engine, get_task, get_project):
-        task = get_task.return_value
-        task.engine_ver = 2
-        task.has_node.return_value = True
-        task.get_node_data = TaskFlowInstance.get_node_data.__get__(task)
+        task = get_task.return_value = TaskFlowInstance(
+            id=TEST_TASKFLOW_ID,
+            engine_ver=2,
+            pipeline_instance=PipelineInstance(
+                execution_snapshot=Snapshot(id=1), tree_info=TreeInfo(data={"node_id_set": [TEST_NODE_ID]})
+            ),
+        )
         child = {
             "start_event": {"id": "start"},
             "end_event": {"id": "end"},
             "activities": {TEST_NODE_ID: {"type": "ServiceActivity"}},
             "gateways": {},
         }
-        task.pipeline_instance.execution_data = dict(child, activities={"sub": {"pipeline": child}})
+        task.pipeline_instance.execution_snapshot.data = dict(child, activities={"sub": {"pipeline": child}})
         engine.get_children_states.return_value = MagicMock(result=True, data={TEST_NODE_ID: {"loop": 1}})
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
         for params in ({}, {"subprocess_stack": '["missing"]'}, {"subprocess_stack": "[{}]"}):
@@ -138,3 +142,59 @@ class GetTaskNodeDataAPITest(APITest):
         result = json.loads(response.content)
         self.assertTrue(result["result"], result)
         self.assertEqual(result["data"]["inputs"], {"key": "value"})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch(TASKFLOW_DISPATCHERS_NODE_PIPELINE_API)
+    def test_started_v1_node_requires_matching_path(self, engine, get_task, get_project):
+        task = get_task.return_value = TaskFlowInstance(
+            id=TEST_TASKFLOW_ID,
+            engine_ver=1,
+            pipeline_instance=PipelineInstance(
+                execution_snapshot=Snapshot(id=1), tree_info=TreeInfo(data={"node_id_set": [TEST_NODE_ID]})
+            ),
+        )
+        child = {
+            "start_event": {"id": "start"},
+            "end_event": {"id": "end"},
+            "activities": {TEST_NODE_ID: {"type": "ServiceActivity"}},
+            "gateways": {},
+        }
+        task.pipeline_instance.execution_snapshot.data = dict(child, activities={"sub": {"pipeline": child}})
+        engine.get_status_tree.return_value = {"loop": 1, "state": "FINISHED", "elapsed_time": 1}
+        engine.get_inputs.return_value = {"key": "value"}
+        engine.get_outputs.return_value = {"outputs": {}}
+        engine.get_activity_histories.return_value = []
+        urls = [
+            self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID),
+            f"/apigw/get_task_node_detail/{TEST_TASKFLOW_ID}/{TEST_PROJECT_ID}/",
+        ]
+        for url in urls:
+            for extra in ({}, {"component_code": TEST_COMPONENT_CODE}):
+                for stack in ("[]", '["missing"]'):
+                    with self.subTest(url=url, extra=extra, stack=stack):
+                        params = {"node_id": TEST_NODE_ID, "subprocess_stack": stack, **extra}
+                        result = self.client.get(url, params).json()
+                        self.assertFalse(result["result"])
+                        self.assertEqual(result["code"], err_code.REQUEST_PARAM_INVALID.code)
+
+        engine.get_inputs.assert_not_called()
+        engine.get_outputs.assert_not_called()
+        engine.get_activity_histories.assert_not_called()
+        for url in urls:
+            result = self.client.get(url, {"node_id": TEST_NODE_ID, "subprocess_stack": '["sub"]'}).json()
+            self.assertTrue(result["result"], result)
+            self.assertEqual(result["data"]["inputs"], {"key": "value"})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    def test_missing_snapshot_is_not_an_invalid_path(self, get_task, get_project):
+        get_task.return_value = TaskFlowInstance(id=TEST_TASKFLOW_ID, pipeline_instance=PipelineInstance())
+        for url in (
+            self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID),
+            f"/apigw/get_task_node_detail/{TEST_TASKFLOW_ID}/{TEST_PROJECT_ID}/",
+        ):
+            with self.subTest(url=url):
+                result = self.client.get(url, {"node_id": TEST_NODE_ID}).json()
+                self.assertFalse(result["result"])
+                self.assertEqual(result["code"], err_code.UNKNOWN_ERROR.code)

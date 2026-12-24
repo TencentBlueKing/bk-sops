@@ -220,3 +220,26 @@ class GetTasksStatusAPITest(APITest):
                 )
                 status = json.loads(response.content)["data"][0]["status"]
                 self.assertEqual(status, {"name": task.name, "children": {}} if include else {"name": task.name})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKFLOW_OBJECTS_FILTER)
+    def test_created_tasks_keep_separate_names_and_children(self, tasks, get_project):
+        tasks.return_value = [
+            MockTaskFlowInstance(id=14, name="first", engine_ver=1, pipeline_instance=PipelineInstance()),
+            MockTaskFlowInstance(id=15, name="second", engine_ver=2, pipeline_instance=PipelineInstance()),
+        ]
+        for include in (False, True):
+            with self.subTest(include=include):
+                response = self.client.post(
+                    self.url().format(project_id=TEST_PROJECT_ID),
+                    data=json.dumps({"task_id_list": [14, 15], "include_children_status": include}),
+                    content_type="application/json",
+                )
+                statuses = [item["status"] for item in response.json()["data"]]
+                self.assertEqual([status["name"] for status in statuses], ["first", "second"])
+                for status in statuses:
+                    self.assertEqual(status["state"], "CREATED")
+                    if include:
+                        self.assertEqual(status["children"], {})
+                    else:
+                        self.assertNotIn("children", status)
