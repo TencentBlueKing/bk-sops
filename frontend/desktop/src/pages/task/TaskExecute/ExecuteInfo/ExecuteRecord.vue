@@ -55,6 +55,7 @@
                     :is-ready-status="isReadyStatus"
                     :admin-view="adminView"
                     :outputs="executeInfo.outputsInfo"
+                    :plugin-inputs="executeInfo.renderConfig && executeInfo.renderConfig.properties"
                     :output-media-types="executeInfo.outputMediaTypes"
                     :streaming-output="streamingOutput"
                     :execution-reasoning="executionReasoning"
