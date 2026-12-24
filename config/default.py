@@ -101,7 +101,7 @@ INSTALLED_APPS += (
     "pipeline.variable_framework",
     "pipeline.engine",
     "pipeline.log",
-    "pipeline.contrib.statistics",
+    "gcloud.analysis_statistics.apps.HistoricalStatisticsConfig",
     "pipeline.contrib.periodic_task",
     "pipeline.contrib.external_plugins",
     "pipeline.contrib.engine_admin",
@@ -712,6 +712,24 @@ from gcloud.contrib.cleaner import settings as cleaner_settings  # noqa
 from gcloud.taskflow3.celery import settings as taskflow3_celery_settings  # noqa
 from gcloud.taskflow3.domains.queues import PrepareAndStartTaskQueueResolver  # noqa
 
+# 新统计与导出分别排队，由同一组 stats-worker 消费。保留引擎原路由供旧版本排空在途消息。
+ANALYSIS_STATISTICS_QUEUE = "analysis_statistics"
+CELERY_QUEUES.append(Queue(ANALYSIS_STATISTICS_QUEUE, default_exchange, routing_key=ANALYSIS_STATISTICS_QUEUE))
+CELERY_ROUTES.update(
+    {
+        f"gcloud.analysis_statistics.{name}": {
+            "queue": ANALYSIS_STATISTICS_QUEUE,
+            "routing_key": ANALYSIS_STATISTICS_QUEUE,
+        }
+        for name in (
+            "tasks.taskflowinstance_post_save_statistics_task",
+            "tasks.tasktemplate_post_save_statistics_task",
+            "tasks.pipeline_archive_statistics_task",
+            "tasks.backfill_template_variable_statistics_task",
+            "data_migrate.tasks.migrate_schedule",
+        )
+    }
+)
 TASK_TRACE_QUEUE = "task_execution_trace"
 CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
 CELERY_ROUTES.update(

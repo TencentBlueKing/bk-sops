@@ -35,18 +35,13 @@ logger = logging.getLogger("root")
 
 @receiver(post_save, sender=TaskFlowInstance)
 def task_flow_post_save_handler(sender, instance, created, **kwargs):
-    """
-    @summary:TemplateNodeStatistics和TemplateStatistics的更新
-    """
-    try:
-        task_instance_id = instance.id
-        taskflowinstance_post_save_statistics_task.delay(task_instance_id, created)
-    except Exception:
-        logger.exception(
-            ("[task_flow_post_save_handler]instance_id={instance_id} send message error").format(
-                instance_id=instance.id
-            )
-        )
+    # 独立统计队列可能在外层事务提交前被消费。回滚时取消投递，发布失败不影响业务提交。
+    task_instance_id = instance.id
+    transaction.on_commit(
+        lambda: taskflowinstance_post_save_statistics_task.delay(task_instance_id, created),
+        using=kwargs.get("using"),
+        robust=True,
+    )
 
 
 @receiver(task_template_signals.post_template_save_commit, sender=TaskTemplate)

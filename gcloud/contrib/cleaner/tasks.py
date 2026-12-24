@@ -21,7 +21,6 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from pipeline.contrib.periodic_task.models import PeriodicTaskHistory
-from pipeline.contrib.statistics.models import ComponentExecuteData
 from pipeline.models import PipelineInstance
 
 from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
@@ -522,7 +521,6 @@ def clear_statistics_info():
                     "time_field": "instance_create_time",
                     "order_field": "instance_create_time",
                 },
-                {"model": ComponentExecuteData, "time_field": "archived_time", "order_field": "id"},
             ]
             for data in data_to_clean:
                 model = data["model"]

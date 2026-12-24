@@ -15,6 +15,7 @@ specific language governing permissions and limitations under the License.
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
+from threading import BoundedSemaphore
 
 import ujson as json
 from bamboo_engine import api as bamboo_engine_api
@@ -318,8 +319,12 @@ def tasktemplate_post_save_statistics_task(template_id):
     return True
 
 
-@current_app.task
-def report_execution_trace(task_id, *, force=False):
+# 每个 stats-worker 只允许两个并行导出，避免慢 OTLP 或大任务占满统计线程。
+_trace_slots = BoundedSemaphore(2)
+
+
+@current_app.task(bind=True)
+def report_execution_trace(self, task_id, *, force=False):
     if not settings.TASK_EXECUTION_TRACE_ENABLED:
         return
     from gcloud.analysis_statistics.execution_trace import breaker, report
@@ -327,11 +332,20 @@ def report_execution_trace(task_id, *, force=False):
     if breaker.is_open():
         # 待补偿时间已在投递前落库。熔断期间不再加载任务和快照。
         return
-    try:
-        task = TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").get(pk=task_id)
-    except TaskFlowInstance.DoesNotExist:
+    # 短任务允许短暂交接，Worker 不长时间排队等待槽位。同步调用没有 Broker 补投。
+    if not _trace_slots.acquire(timeout=None if self.request.called_directly else 0.25):
+        # 普通消息发布前已持久化，交给 Beat 重投。人工补报可能已超过自动补偿上限。
+        if force:
+            raise self.retry(countdown=30)
         return
-    report(task, force=force)
+    try:
+        task = (
+            TaskFlowInstance.objects.select_related("pipeline_instance__template", "project").filter(pk=task_id).first()
+        )
+        if task is not None:
+            report(task, force=force)
+    finally:
+        _trace_slots.release()
 
 
 def _publish_trace(task_id):
@@ -443,7 +457,6 @@ def pipeline_archive_statistics_task(instance_id):
     return True
 
 
-@current_app.task
 @periodic_task(run_every=crontab(minute="0", hour="1"))
 def backfill_template_variable_statistics_task():
     """

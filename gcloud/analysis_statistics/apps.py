@@ -14,14 +14,22 @@ specific language governing permissions and limitations under the License.
 from django.apps import AppConfig
 
 
+class HistoricalStatisticsConfig(AppConfig):
+    """保留引擎统计的模型、迁移和后台入口，跳过原 StatisticsConfig.ready 的采集信号注册。"""
+
+    default = False
+    name = "pipeline.contrib.statistics"
+    verbose_name = "PipelineContribStatistics"
+
+
 class AnalysisStatisticsConfig(AppConfig):
     name = "gcloud.analysis_statistics"
     verbose_name = "GcloudAnalysisStatistics"
 
     def ready(self):
         from gcloud.analysis_statistics.signals.handlers import (  # noqa
-            task_flow_post_save_handler,
-            task_template_post_save_commit_handler,
             pipeline_instance_finish_handler,
             pipeline_instance_revoke_handler,
+            task_flow_post_save_handler,
+            task_template_post_save_commit_handler,
         )

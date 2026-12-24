@@ -23,8 +23,10 @@ from uuid import uuid4
 from celery.contrib.testing.app import TestApp as CeleryTestApp
 from celery.contrib.testing.app import setup_default_app
 from celery.contrib.testing.worker import start_worker
+from celery.exceptions import Retry
 from celery.result import allow_join_result
 from celery.signals import task_postrun, task_prerun
+from django.conf import settings
 from django.db import OperationalError, connections
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -142,6 +144,9 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
             messages.append(start_options(self.request, task_id=None if one_click else self.task.pk))
         self.assertTrue(any("protected_until" in msg["headers"]["sops_start_context"] for msg in messages))
         queue = "sops_trace_test_" + uuid4().hex
+        # 内存 Broker 在进程内共享，各用例给生产队列名附加唯一后缀，避免消费其他用例的消息。
+        stats_queue = settings.ANALYSIS_STATISTICS_QUEUE + queue
+        trace_queue = settings.TASK_TRACE_QUEUE + queue
         # SQLite 内存库跨线程可能没有共享表。单线程消费，主线程等待结果时借用测试连接。
         db = connections["default"]
         if db.vendor == "sqlite":
@@ -173,6 +178,10 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
             set_as_current=False,
             config={
                 "task_default_queue": queue,
+                "task_routes": {
+                    pipeline_archive_statistics_task.name: {"queue": stats_queue},
+                    report_execution_trace.name: {"queue": trace_queue},
+                },
                 "task_always_eager": False,
                 "task_protocol": 2,
                 "worker_enable_remote_control": False,
@@ -182,9 +191,10 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
         results = []
         with setup_default_app(app):
             worker_task = app.tasks[prepare_and_start_task.name]
+            archive = app.tasks[pipeline_archive_statistics_task.name]
             export = app.tasks[report_execution_trace.name]
             if db.vendor == "sqlite":
-                for sender in (worker_task, export):
+                for sender in (worker_task, archive, export):
                     for signal, receiver in ((task_prerun, attach), (task_postrun, detach)):
                         signal.connect(receiver, sender=sender, weak=False)
                         self.addCleanup(signal.disconnect, receiver, sender=sender)
@@ -192,7 +202,12 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
                 TaskFlowInstance, "task_action", side_effect=claim
             ) as start:
                 with start_worker(
-                    app, pool="threads", concurrency=1, perform_ping_check=False, queues=[queue], loglevel="ERROR"
+                    app,
+                    pool="threads",
+                    concurrency=1,
+                    perform_ping_check=False,
+                    queues=[queue, stats_queue, trace_queue],
+                    loglevel="ERROR",
                 ), allow_join_result():
                     for index, options in enumerate(messages):
                         # 旧版消息不带租户和消息头，新版竞争请求仍须按真实启动结果判断。
@@ -202,8 +217,18 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
                             result = worker_task.apply_async(args=args, queue=queue, **options)
                         results.append(result.get(timeout=10, propagate=False))
                     PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_finished=True)
-                    result = export.apply_async(args=[self.task.pk], queue=queue)
-                    results.append(result.get(timeout=10, propagate=False))
+                    exports = []
+
+                    def publish(**kwargs):
+                        exports.append(export.apply_async(**kwargs))
+
+                    # 由归档任务实际投递导出，两条队列共用同一个线程 Worker。
+                    with self.settings(TASK_TRACE_QUEUE=trace_queue), patch.object(
+                        tasks, "report_execution_trace", apply_async=publish
+                    ):
+                        self.assertTrue(archive.delay("root").get(timeout=10))
+                        self.assertEqual(len(exports), 1)
+                        results.append(exports[0].get(timeout=10))
         self.assertEqual(results, [None, None, None])
         factory.return_value.send_batch.assert_called_once()
         job, approval, root = factory.return_value.send_batch.call_args.args[0]
@@ -1230,14 +1255,27 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertIsNotNone(row.retry_after)
         self.assertEqual(row.failures, 1)
 
-    def test_queue_routes(self):
-        from celery import current_app
+    @patch.object(tasks.report_execution_trace, "apply_async")
+    def test_busy_worker_keeps_export_pending_for_beat(self, publish):
+        tasks.mark_trace_pending(self.task)
+        publish.assert_called_once()
+        with tasks._trace_slots, tasks._trace_slots, self.assertNumQueries(0):
+            report_execution_trace.apply(args=[self.task.pk], throw=True)
+        record = TaskExecutionTrace.objects.get(task=self.task)
+        self.assertIsNotNone(record.next_attempt_at)
+        self.assertEqual(record.failures, 0)
+        self.assertIsNone(record.lease_until)
+        record.next_attempt_at = self.start
+        record.save()
+        tasks.sweep_execution_traces()
+        self.assertEqual(publish.call_count, 2)
 
-        for task in (tasks.report_execution_trace, tasks.sweep_execution_traces):
-            self.assertEqual(current_app.amqp.router.route({}, task.name)["queue"].name, "task_execution_trace")
-        self.assertEqual(
-            current_app.amqp.router.route({}, tasks.pipeline_archive_statistics_task.name)["queue"].name, "default"
-        )
+    def test_busy_worker_retries_forced_replay_outside_beat_limit(self):
+        with tasks._trace_slots, tasks._trace_slots, patch.object(
+            report_execution_trace, "retry", side_effect=Retry()
+        ) as retry, self.assertRaises(Retry):
+            report_execution_trace.apply(args=[self.task.pk], kwargs={"force": True}, throw=True)
+        retry.assert_called_once_with(countdown=30)
 
     @patch.object(execution_trace, "export_task")
     def test_crashed_worker_lease_expires(self, send):
