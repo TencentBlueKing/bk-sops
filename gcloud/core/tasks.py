@@ -35,6 +35,7 @@ from gcloud import exceptions
 from gcloud.conf import settings
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.project import sync_projects_from_cmdb
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.shortcuts.message.send_msg import CmsiSender
 from packages.bkapi.bk_user.shortcuts import get_client_by_username
@@ -169,7 +170,17 @@ def cmdb_business_sync_shutdown_periodic_task():
 
 
 @current_app.task
-def send_periodic_task_notify(executor, tenant_id, notify_type, receivers, title, content):
+def send_periodic_task_notify(executor, *args, **kwargs):
+    # 7.2 生产者发送五个位置参数，7.3 在 executor 后插入了 tenant_id。
+    if len(args) == 4 and not kwargs:
+        args = (None, *args)
+    elif not args and "tenant_id" not in kwargs:
+        kwargs["tenant_id"] = None
+    return _send_periodic_task_notify(executor, *args, **kwargs)
+
+
+def _send_periodic_task_notify(executor, tenant_id, notify_type, receivers, title, content):
+    tenant_id = resolve_task_tenant(tenant_id)
     try:
         CmsiSender().send(executor, tenant_id, notify_type, receivers, title, content)
     except Exception as e:

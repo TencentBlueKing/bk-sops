@@ -37,6 +37,7 @@ from gcloud.core.apis.drf.viewsets.taskflow import (
 from gcloud.core.models import Project, ProjectConfig
 from gcloud.iam_auth import IAMMeta
 from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.tests.utils.login import mock_session_tenant
 
 
 class TestTaskCreatorPermission(SimpleTestCase):
@@ -90,15 +91,16 @@ class TestTaskTemplateRelatedPermission(SimpleTestCase):
         ) as common_permission, patch(
             "gcloud.core.apis.drf.viewsets.taskflow.TaskTemplate.objects.filter"
         ) as task_template_filter, patch(
-            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.filter"
+            "gcloud.core.apis.drf.viewsets.taskflow.CommonTemplate.objects.for_task_history"
         ) as common_template_filter:
             task_template_filter.return_value.values.return_value = []
-            common_template_filter.return_value.values.return_value = [
+            common_template_filter.return_value.filter.return_value.values.return_value = [
                 {"id": 7, "pipeline_template__name": "common flow", "is_deleted": False}
             ]
 
             TaskFlowInstanceViewSet._inject_template_related_info(request, data)
 
+        common_template_filter.assert_called_once_with("system")
         self.assertEqual(common_permission.call_args.args[3], "42")
         self.assertIn(IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, data[0]["auth_actions"])
         self.assertIn(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION, data[0]["auth_actions"])
@@ -119,6 +121,7 @@ class TestTaskInstanceView(
         # 这里显式把测试用户与测试数据统一到 default 租户
         self.superuser.tenant_id = "default"
         self.superuser.save(update_fields=["tenant_id"])
+        mock_session_tenant(self, self.superuser)
         self.iam_instances_patcher = patch(
             "gcloud.core.apis.drf.viewsets.utils.IAMMixin.iam_get_instances_auth_actions", return_value=None
         )

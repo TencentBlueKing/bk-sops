@@ -14,6 +14,7 @@ from rest_framework import permissions
 
 from gcloud.core.apis.drf.viewsets import IAMMixin
 from gcloud.iam_auth import IAMMeta, res_factory
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.taskflow3.models import TaskTemplate
 
 
@@ -56,7 +57,7 @@ class ClockedTaskPermissions(IAMMixin, permissions.BasePermission):
             ).first()
             if template is None:
                 return False
-            if template.pipeline_template.creator == request.user.username:
+            if local_creator_matches(request.user.username, template.pipeline_template.creator):
                 return True
             self.iam_auth_check(
                 request,

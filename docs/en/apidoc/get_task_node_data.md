@@ -10,7 +10,7 @@ Get task node data
 | scope            | string | NO       | id scope, can be "cmdb_biz" or "project". if scope is "cmdb_biz" then bk_biz_id represent cmdb business ID, otherwise bk_biz_id represent proejct id. default is "cmdb_biz" |
 | node_id          | string | YES      | node id                                                                                                                                                                     |
 | component_code   | string | YES      | plugin code                                                                                                                                                                 |
-| subprocess_stack | string | NO       | subprocess stack, json array string                                                                                                                                         |
+| subprocess_stack | string | NO       | JSON array of subprocess node IDs from outermost to innermost. A path that does not match the node returns a parameter error. |
 | template_node_id | string | NO       | template node id, history execution time will be returned when it is offered                                                                                                |
 
 ### Request Parameters Example

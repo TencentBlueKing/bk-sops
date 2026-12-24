@@ -68,6 +68,7 @@ from gcloud.core.apis.drf.viewsets.base import GcloudReadOnlyViewSet
 from gcloud.core.models import EngineConfig, ProjectConfig
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.iam_auth.utils import (
     get_common_flow_allowed_actions_for_user_and_project,
     get_flow_allowed_actions_for_user,
@@ -322,15 +323,15 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
                         )
                     except TaskTemplate.DoesNotExist:
                         return False
-                    if template.pipeline_template.creator == request.user.username:
+                    if local_creator_matches(request.user.username, template.pipeline_template.creator):
                         return True
                     iam_action = IAMMeta.FLOW_CREATE_TASK_ACTION
                     resources = res_factory.resources_for_flow_obj(template)
                     self.iam_auth_check(request=request, action=iam_action, resources=resources)
                 else:
                     try:
-                        template = CommonTemplate.objects.get(
-                            id=template_id, tenant_id=request.user.tenant_id, is_deleted=False
+                        template = CommonTemplate.objects.tenant_get(
+                            request.user.tenant_id, id=template_id, is_deleted=False
                         )
                     except CommonTemplate.DoesNotExist:
                         return False
@@ -345,7 +346,7 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
                         [
                             PermissionCheck(
                                 IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION,
-                                res_factory.resources_for_common_flow_obj(template)[0],
+                                res_factory.resources_for_common_flow_obj(template, request.user.tenant_id)[0],
                             ),
                             PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION, project_resources[0]),
                         ],
@@ -518,8 +519,10 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
             project_id,
             request.user.tenant_id,
         )
-        common_template_info = CommonTemplate.objects.filter(id__in=common_template_ids, tenant_id=tenant_id).values(
-            "id", "pipeline_template__name", "is_deleted"
+        common_template_info = (
+            CommonTemplate.objects.for_task_history(tenant_id)
+            .filter(id__in=common_template_ids, pipeline_template__isnull=False)
+            .values("id", "pipeline_template__name", "is_deleted")
         )
         common_template_info_map = {
             str(t["id"]): {"name": t["pipeline_template__name"], "is_deleted": t["is_deleted"]}
@@ -571,6 +574,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         # create pipeline_instance
         creator = serializer.validated_data.pop("creator")
         pipeline_instance_kwargs = {
+            "execution_project": project,
             "name": serializer.validated_data.pop("name"),
             "creator": creator,
             "pipeline_tree": serializer.validated_data.pop("pipeline_tree"),

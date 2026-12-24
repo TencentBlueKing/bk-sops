@@ -2,6 +2,12 @@
 
 查询业务下的模板列表
 
+公共流程仅列出适用于当前项目或所有项目的模板。创建任务、创建周期任务的授权结果同时考虑公共流程和当前项目。
+
+跨租户查询共享流程时，通知信息只保留当前业务可解析的角色，不返回原租户的固定群和指定接收人。
+
+跨租户使用共享流程时，auth_actions 不包含编辑（common_flow_edit）和删除（common_flow_delete）。
+
 ### 请求参数
 
 #### 接口参数
@@ -10,7 +16,7 @@
 |---------------|------------|--------|-------------------|
 | bk_biz_id     |  string    | 是     | 模板所属业务ID     |
 | template_source | string   | 否     | 流程模板来源，可选值：business（业务流程，默认值）、project（项目流程）、common（公共流程） |
-| id_in         |  string    | 否     | 流程模板id来源列表，以逗号`,`分隔 |
+| id_in         |  string    | 否     | 用英文逗号分隔的整数 ID，允许空格，不允许空项或尾随逗号。 |
 | name_keyword  |  string    | 否     | 流程模板名称关键词，英文不区分大小写 |
 | include_executor_proxy | bool | 否 | 是否包含执行人代理信息，默认 false |
 | include_subprocess | bool | 否 | 是否包含子流程信息，默认 false |
@@ -143,7 +149,7 @@
 | create_time  |    string    | 模板创建时间         |
 | editor       |    string 或者 null    | 模板编辑人          |
 | edit_time    |    string   | 模板最新编辑时间       |
-| auth_actions |    array   | 用户对该资源有权限的操作   |
+| auth_actions | array | 当前用户可用的操作。查询公共流程时，V3 结合当前项目判断新建任务和周期任务的权限。V4 列出模板权限，创建时另行校验项目权限。 |
 
 #### data.category
 
@@ -157,8 +163,8 @@
 | OfficeApp    | 办公应用  |
 | Other        | 其它     |
 
-### MCP 请求说明
+### 精简响应
 
-当请求来源于网关MCP时，以下字段会在响应中被过滤，不会返回：
+MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact: true` 请求头时启用精简响应。
 
-- `data.[].auth_actions` - 数组中每个模板项的权限操作列表
+精简响应从每个模板中移除 `auth_actions`。

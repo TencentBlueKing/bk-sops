@@ -79,7 +79,16 @@ class AgentPackageSafetyTest(unittest.TestCase):
     def setUpClass(cls):
         cls.agent = yaml.safe_load((ROOT / "ai-agent/agents/ai-sops.yaml").read_text())
         definition = (ROOT / "gcloud/apigw/management/commands/data/api-definition.yml").read_text()
-        cls.gateway = yaml.safe_load(Engine().from_string(definition).render(Context({})))
+        template = Engine().from_string(definition)
+        cls.gateway = yaml.safe_load(template.render(Context({"settings": {"SYNC_APIGW_MCP_SERVERS": True}})))
+        cls.no_mcp = yaml.safe_load(template.render(Context({"settings": {"SYNC_APIGW_MCP_SERVERS": False}})))
+
+    def test_disabling_mcp_preserves_the_rest_of_the_gateway_definition(self):
+        from copy import deepcopy
+
+        expected = deepcopy(self.gateway)
+        del expected["stages"][0]["mcp_servers"]
+        self.assertEqual(self.no_mcp, expected)
 
     def test_package_validation_does_not_include_knowledgebase_imports(self):
         for space, generate_type in (("bkaidev", "space"), ("system-bkaidev", "global")):

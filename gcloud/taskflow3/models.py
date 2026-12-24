@@ -57,7 +57,13 @@ from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
 from gcloud.taskflow3.utils import fetch_node_id__auto_retry_info_map, parse_node_timeout_configs
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import inject_original_template_info, inject_template_node_id, replace_template_id
+from gcloud.template_base.utils import (
+    can_set_template_input,
+    inject_original_template_info,
+    inject_template_node_id,
+    replace_template_id,
+    task_notify_receivers,
+)
 from gcloud.utils.components import format_component_name_with_remote, get_remote_plugin_name
 from gcloud.utils.dates import format_datetime, timestamp_to_datetime
 from gcloud.utils.managermixins import ClassificationCountMixin
@@ -634,7 +640,9 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
             "creator": kwargs["creator"],
             "description": kwargs.get("description", ""),
         }
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(
+            pipeline_tree, template.__class__, project=kwargs.get("execution_project")
+        )
         inject_template_node_id(pipeline_tree)
         pipeline_web_cleaner = PipelineWebTreeCleaner(pipeline_tree)
         nodes_attr = pipeline_web_cleaner.clean(with_subprocess=(not independent_subprocess))
@@ -711,8 +719,11 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
                         default_val = [item.strip() for item in default_val.split(",") if item.strip()]
 
                     constant["value"] = default_val
-            if key in constants:
+            if key in constants and can_set_template_input(template, constant):
                 constant["value"] = constants[key]
+
+        if isinstance(template, CommonTemplate) and task_info.get("execution_project") is not None:
+            template.bind_business(pipeline_tree, task_info["execution_project"], supplied=constants)
 
         # simplify var
         for key in simplify_vars:
@@ -880,7 +891,7 @@ class TaskFlowInstance(models.Model):
         elif self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         else:
-            return CommonTemplate.objects.get(pk=self.template_id)
+            return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
 
     @property
     def executor_proxy(self):
@@ -1290,7 +1301,7 @@ class TaskFlowInstance(models.Model):
         return dispatcher.dispatch(command="callback", operator="", data=data, version=version)
 
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template.notify_receivers)
+        notify_receivers = self.get_notify_receivers()
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.executor]
 
@@ -1321,7 +1332,7 @@ class TaskFlowInstance(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_receivers(self):
-        return json.loads(self.template.notify_receivers)
+        return task_notify_receivers(self.template, self.project.tenant_id)
 
     def get_notify_type(self):
         notify_type = json.loads(self.template.notify_type)
@@ -1332,7 +1343,7 @@ class TaskFlowInstance(models.Model):
         )
 
     def _get_ai_notify_template(self):
-        # 一次性任务没有模板，模板被删除后也无法再读取通知配置，此时视为未配置 AI 通知
+        # 一次性任务或模板已不存在时，视为未配置 AI 通知。
         try:
             return self.template
         except (ObjectDoesNotExist, ValueError):
@@ -1344,6 +1355,8 @@ class TaskFlowInstance(models.Model):
 
     def get_ai_notify_group(self):
         template = self._get_ai_notify_template()
+        if isinstance(template, CommonTemplate) and not template.owned_by_tenant(self.project.tenant_id):
+            return None
         return template.ai_notify_group if template else None
 
     def record_and_get_executor_proxy(self, operator):

@@ -77,9 +77,16 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
         "name": "JOB instance ID",
         "type": "int",
         "desc": "JOB instance id",
-        "description": "JOB instance id"
+        "description": "JOB instance id",
+        "schema": {"type": "int", "description": "JOB instance id"}
       }
     ],
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "job_instance_id": {"type": "int", "description": "JOB instance id"}
+      }
+    },
     "polling": {
       "url": "https://bk-sops.example/apigw/plugin-gateway/runs/status/",
       "task_tag_key": "open_plugin_run_id",
@@ -138,7 +145,9 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
 | `data.form_context.template` | `string` | template API root URL |
 | `data.form_context.instance` | `string` | task instance API root URL |
 | `data.form_context.bk_plugin_api_host` | `object` | map from plugin code to data API root URL; contains the current third-party plugin and is empty for built-ins |
-| `data.outputs` | `list` | output schema list |
+| `data.outputs` | `list` | Top-level fields with compatible types and descriptions in `description` and `desc`. |
+| `data.outputs[].schema` | `object` | Original field schema, including nested properties, array items and descriptions. |
+| `data.output_schema` | `object` | Full output document. Built-in plugins supply component field schemas. Third-party plugins retain the original output schema, including `required`, `definitions` and `$defs`. Resolve local `$ref` values against this document. |
 | `data.polling.url` | `string` | polling URL |
 | `data.polling.task_tag_key` | `string` | polling task identifier field |
 | `data.polling.running_tag` | `object` | running-state matching rule; current value is `RUNNING` |

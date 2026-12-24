@@ -33,9 +33,8 @@ def get_all_business_list(
     tenant_id,
     use_cache=True,
 ):
-    username = settings.SYSTEM_USE_API_ACCOUNT
     bk_username = get_bk_username_by_tenant(tenant_id)
-    cache_key = "%s_get_all_business_list_%s" % (CACHE_PREFIX, username)
+    cache_key = f"{CACHE_PREFIX}:all_businesses:{tenant_id}:{bk_username}"
     data = cache.get(cache_key)
 
     if not (use_cache and data):
@@ -62,30 +61,49 @@ def get_user_business_list(username, tenant_id, use_cache=True):
     :param str tenant_id: 租户 ID
     :param bool use_cache: (Optional)
     """
-    cache_key = "%s_get_user_business_list_%s" % (CACHE_PREFIX, username)
-    data = cache.get(cache_key)
+    cache_key = f"{CACHE_PREFIX}:user_businesses:{tenant_id}:{username}"
+    if use_cache:
+        cached = cache.get(cache_key)
+        if cached:
+            return cached
 
-    if not (use_cache and data):
-        # user_info = _get_user_info(username, tenant_id)
-        client = get_client_by_username(username=username, stage=settings.BK_APIGW_STAGE_NAME)
+    client = get_client_by_username(username=username, stage=settings.BK_APIGW_STAGE_NAME)
+    supplier = EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
+    businesses = {}
+    total = None
+    # search_business 每页最多 200 条，完整读取后再交给项目同步，避免缓存半批数据。
+    while True:
         result = client.api.search_business(
-            path_params={
-                "bk_supplier_account": EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0)
+            {
+                "condition": {"bk_data_status": {"$in": ["enable", "disabled", None]}},
+                "page": {"start": len(businesses), "limit": 200, "sort": "bk_biz_id"},
             },
+            path_params={"bk_supplier_account": supplier},
             headers={"X-Bk-Tenant-Id": tenant_id},
-            params={"condition": {"bk_data_status": {"$in": ["enable", "disabled", None]}}},
         )
-
-        if result["result"]:
-            data = result["data"]["info"]
-            cache.set(cache_key, data, DEFAULT_CACHE_TIME_FOR_CC)
-        else:
+        if not result["result"]:
             raise exceptions.APIError(
                 system="cc",
                 api="search_business",
                 message=result.get("message") or result.get("bk_error_msg"),
                 result=result,
             )
+        page = result["data"]
+        rows = page["info"]
+        count = page.get("count")
+        if total is None:
+            total = count
+        before = len(businesses)
+        businesses.update((row["bk_biz_id"], row) for row in rows)
+        if count != total or len(businesses) != before + len(rows) or (total is not None and len(businesses) > total):
+            raise exceptions.APIError(system="cc", api="search_business", message="业务分页总数变化或业务重复")
+        if len(businesses) == total or (total is None and len(rows) < 200):
+            break
+        if not rows:
+            raise exceptions.APIError(system="cc", api="search_business", message="业务分页数据不完整")
+
+    data = list(businesses.values())
+    cache.set(cache_key, data, DEFAULT_CACHE_TIME_FOR_CC)
     return data
 
 

@@ -36,6 +36,7 @@ MOCK_PIPELINE_TREE = {
 class MockTemplate(object):
     def __init__(self, pipeline_tree):
         self.pipeline_tree = pipeline_tree
+        self.pipeline_template = MagicMock(id=1)
 
     def get_pipeline_tree_by_version(self, version):
         return self.pipeline_tree
@@ -96,7 +97,7 @@ def mock_preview_pipeline_tree_exclude_task_nodes(pipeline_tree, exclude_task_no
     pipeline_tree["constants"].pop("${custom_param2}", "")
 
 
-def mock_get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list):
+def mock_get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list, *, template_id):
     return ["node2", "node3"]
 
 

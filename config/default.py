@@ -262,7 +262,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.17"
+STATIC_VERSION = "3.35.21"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 APIGW_DOCS_VERSION = STATIC_VERSION + "+" + str(DEPLOY_DATETIME)
 
@@ -413,7 +413,8 @@ DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-# IAM V4 仅复用平台已有配置，不要求额外注入 IAM V4 环境变量。
+# 默认与显式 V4 使用相同的发布检查，保留已迁移的模型。
+IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
 BK_IAM_SYSTEM_ID = BK_APP_CODE
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
@@ -426,7 +427,7 @@ IAM_V4_CALLBACK_TOKEN_CACHE_SECONDS = 300
 IAM_V4_MODEL_REGISTRATION_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "system"
 IAM_V4_SYSTEM_MANAGERS = tuple(item.strip() for item in env.BK_APIGW_MANAGER_MAINTAINERS if item.strip())
 
-# 既有发布开关：仅控制 migration 是否调用外部 IAM V4 注册接口。
+# 仅跳过发布阶段的 IAM V4 模型注册与检查，运行时鉴权仍然生效。
 # Django test 创建临时数据库时也会执行 migration，此时不得写入真实 IAM。
 BK_IAM_SKIP = env.BK_IAM_SKIP or IS_RUNNING_TESTS
 
@@ -1031,6 +1032,11 @@ PLUGIN_DISTRIBUTOR_NAME = env.PLUGIN_DISTRIBUTOR_NAME or APP_CODE
 BK_IAM_APIGATEWAY_STAGE = os.getenv("BK_IAM_APIGATEWAY_STAGE", "prod")
 BK_IAM_APIGATEWAY_URL = env.BK_APIGW_URL_TMPL.format(api_name="bk-iam").rstrip("/") + "/"
 BK_IAM_APIGATEWAY_URL = urljoin(BK_IAM_APIGATEWAY_URL, BK_IAM_APIGATEWAY_STAGE)
+IAM_V3_INNER_HOST = os.getenv("BK_IAM_V3_INNER_HOST") or os.getenv("BK_IAM_HOST", "")
+# 多租户 V3 通过权限中心网关传递租户。单租户继续兼容 7.2 的 IAM 直连及 ESB。
+IAM_V3_GATEWAY = env.BK_IAM_APIGW_HOST
+if not IAM_V3_GATEWAY and (env.ENABLE_MULTI_TENANT_MODE or not (IAM_V3_INNER_HOST and BK_PAAS_ESB_HOST)):
+    IAM_V3_GATEWAY = BK_IAM_APIGATEWAY_URL
 
 # 节点日志持久化时间
 LOG_PERSISTENT_DAYS = env.BK_NODE_LOG_PERSISTENT_DAYS
@@ -1273,6 +1279,8 @@ BK_DATA_REPORT_API_URL = env.BK_DATA_REPORT_API_URL
 MAX_WEBHOOK_RETRY_TIMES = env.MAX_WEBHOOK_RETRY_TIMES
 MAX_WEBHOOK_RETRY_INTERVAL = env.MAX_WEBHOOK_RETRY_INTERVAL
 MAX_WEBHOOK_TIMEOUT = env.MAX_WEBHOOK_TIMEOUT
+
+SYNC_APIGW_MCP_SERVERS = env.SYNC_APIGW_MCP_SERVERS
 
 # APIGW MCP app_code前缀配置
 APIGW_MCP_APP_CODE_PREFIX = env.APIGW_MCP_APP_CODE_PREFIX

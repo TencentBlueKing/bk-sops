@@ -1,6 +1,7 @@
 """
 管理员工具函数单元测试
 """
+
 from django.test import TestCase, override_settings
 
 from gcloud.utils.admin import get_admin_username, is_admin_username
@@ -11,12 +12,14 @@ class TestAdminUtils(TestCase):
 
     def test_get_admin_username_default(self):
         """测试默认值"""
-        with override_settings():
+        with override_settings(ENABLE_MULTI_TENANT_MODE=False):
             from django.conf import settings
 
             if hasattr(settings, "BK_ADMIN_USERNAME"):
                 delattr(settings, "BK_ADMIN_USERNAME")
-            self.assertEqual(get_admin_username(), "bk_admin")
+            self.assertEqual(get_admin_username(), "admin")
+            with override_settings(ENABLE_MULTI_TENANT_MODE=True):
+                self.assertEqual(get_admin_username(), "bk_admin")
 
     @override_settings(BK_ADMIN_USERNAME="bk_admin_test123")
     def test_get_admin_username_configured(self):

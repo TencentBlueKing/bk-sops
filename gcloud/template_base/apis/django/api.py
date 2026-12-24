@@ -28,7 +28,9 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 
 from gcloud import err_code
+from gcloud.common_template.models import CommonTemplate
 from gcloud.conf import settings
+from gcloud.constants import SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL, TENANT_MODE_SINGLE
 from gcloud.contrib.audit.operations import audit_imported_templates
 from gcloud.core.models import Project
 from gcloud.exceptions import FlowExportError
@@ -52,6 +54,13 @@ from gcloud.utils.yaml import NoAliasSafeDumper
 logger = logging.getLogger("root")
 
 
+def _scoped_templates(model, filters):
+    if model is CommonTemplate:
+        filters = filters.copy()
+        return model.objects.visible_to(filters.pop("tenant_id")).filter(**filters)
+    return model.objects.filter(**filters)
+
+
 def base_batch_form(request: Request, template_model_cls: Model, filters: dict):
     """批量获取表单数据统一接口"""
     templates_data = request.data.get("templates")
@@ -62,7 +71,7 @@ def base_batch_form(request: Request, template_model_cls: Model, filters: dict):
 
     filters["id__in"] = template_ids
     filters["is_deleted"] = False
-    templates = template_model_cls.objects.filter(**filters)
+    templates = _scoped_templates(template_model_cls, filters)
 
     data = {
         template.id: [
@@ -96,7 +105,7 @@ def base_form(request: Request, template_model_cls: object, filters: dict):
     filters["pk"] = template_id
     filters["is_deleted"] = False
 
-    template = template_model_cls.objects.get(**filters)
+    template = _scoped_templates(template_model_cls, filters).get()
 
     ctx = {
         "form": template.get_form(version),
@@ -139,7 +148,7 @@ def is_full_param_process(template_model_cls: object, project_related: bool):
                     template_filters["tenant_id"] = tenant_id
 
                 request.data["template_id_list"] = list(
-                    template_model_cls.objects.filter(**template_filters).values_list("id", flat=True)
+                    _scoped_templates(template_model_cls, template_filters).values_list("id", flat=True)
                 )
             return view_func(request, *args, **kwargs)
 
@@ -180,7 +189,7 @@ def _prepare_yaml_export_templates(view_func):
             else:
                 template_filters["tenant_id"] = tenant_id
             request.data["template_id_list"] = list(
-                TEMPLATE_TYPE_MODEL[template_type].objects.filter(**template_filters).values_list("id", flat=True)
+                _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], template_filters).values_list("id", flat=True)
             )
         return view_func(request, *args, **kwargs)
 
@@ -351,6 +360,7 @@ def import_yaml_templates(request: Request):
     template_type = request.data.get("template_type")
     project_id = request.data.get("project_id")
     template_kwargs = request.data.get("template_kwargs") or {}
+    tenant_modes = request.data.get("tenant_modes") or {}
 
     tenant_id = request.user.tenant_id
     bk_biz_id = None
@@ -368,7 +378,34 @@ def import_yaml_templates(request: Request):
         template_kwargs.update({"project_id": int(project_id)})
         bk_biz_id = project.bk_biz_id
     elif template_type == "common":
-        template_kwargs.update({"tenant_id": tenant_id})
+        # 后端强制校验：仅 system 租户可导入 global，防止绕过前端直接构造请求
+        if not isinstance(tenant_modes, dict) or any(
+            mode not in (TENANT_MODE_SINGLE, TENANT_MODE_GLOBAL) for mode in tenant_modes.values()
+        ):
+            return JsonResponse({"result": False, "message": _("租户范围无效"), "code": err_code.REQUEST_PARAM_INVALID.code})
+        if TENANT_MODE_GLOBAL in tenant_modes.values() and request.user.tenant_id != SYSTEM_TENANT_ID:
+            return JsonResponse(
+                {
+                    "result": False,
+                    "data": None,
+                    "message": _("仅 system 租户可将公共流程导入为全租户模式"),
+                    "code": err_code.UNKNOWN_ERROR.code,
+                }
+            )
+        # 后端强制校验：仅 system 租户可覆盖导入 global 流程，防止越权篡改 global 内容与更新人
+        if request.user.tenant_id != SYSTEM_TENANT_ID and override_mappings:
+            global_override_ids = CommonTemplate.objects.filter(
+                id__in=list(override_mappings.values()), tenant_mode=TENANT_MODE_GLOBAL, is_deleted=False
+            ).values_list("id", flat=True)
+            if global_override_ids:
+                return JsonResponse(
+                    {
+                        "result": False,
+                        "data": None,
+                        "message": _("仅 system 租户可覆盖导入全租户流程"),
+                        "code": err_code.UNKNOWN_ERROR.code,
+                    }
+                )
     convertor_handler = YamlSchemaConverterHandler("v1")
     load_yaml_result = convertor_handler.load_yaml_docs(f)
     if not load_yaml_result["result"]:
@@ -390,6 +427,15 @@ def import_yaml_templates(request: Request):
     templates = convert_result["data"]["templates"]
     import_data = []
     for template_id in template_order:
+        # 每个流程独立拷贝一份 template_kwargs，避免多个流程共用同一引用导致租户信息互相污染
+        per_template_kwargs = dict(template_kwargs)
+        if template_type == "common":
+            # 新建流程按 tenant_modes 逐流程写入租户；覆盖流程走 manager.update，不读取该参数，tenant_mode 天然冻结
+            mode = tenant_modes.get(template_id, TENANT_MODE_SINGLE)
+            if mode == TENANT_MODE_GLOBAL:
+                per_template_kwargs.update({"tenant_id": SYSTEM_TENANT_ID, "tenant_mode": TENANT_MODE_GLOBAL})
+            else:
+                per_template_kwargs.update({"tenant_id": request.user.tenant_id, "tenant_mode": TENANT_MODE_SINGLE})
         import_data.append(
             {
                 "name": templates[template_id]["name"],
@@ -397,7 +443,7 @@ def import_yaml_templates(request: Request):
                 "pipeline_tree": templates[template_id]["tree"],
                 "override_template_id": override_mappings.get(template_id),
                 "refer_template_config": refer_mappings.get(template_id),
-                "template_kwargs": template_kwargs,
+                "template_kwargs": per_template_kwargs,
                 "id": template_id,
             }
         )
@@ -481,7 +527,7 @@ def export_yaml_templates(request: Request):
 
     if is_full:
         template_ids = list(
-            TEMPLATE_TYPE_MODEL[template_type].objects.filter(**tenant_filters).values_list("id", flat=True)
+            _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], tenant_filters).values_list("id", flat=True)
         )
     else:
         try:
@@ -496,8 +542,8 @@ def export_yaml_templates(request: Request):
                 }
             )
         allowed_ids = set(
-            TEMPLATE_TYPE_MODEL[template_type]
-            .objects.filter(id__in=requested_ids, **tenant_filters)
+            _scoped_templates(TEMPLATE_TYPE_MODEL[template_type], tenant_filters)
+            .filter(id__in=requested_ids)
             .values_list("id", flat=True)
         )
         if not requested_ids or not requested_ids.issubset(allowed_ids):
@@ -512,7 +558,7 @@ def export_yaml_templates(request: Request):
         template_ids = list(requested_ids)
 
     converter_handler = YamlSchemaConverterHandler("v1")
-    export_kwargs = {"project_id": project_id}
+    export_kwargs = {"project_id": project_id, "for_yaml": True}
     if template_type == "common":
         export_kwargs["tenant_id"] = tenant_id
     try:
@@ -539,7 +585,7 @@ def export_yaml_templates(request: Request):
 
 def base_template_parents(request: Request, template_model_cls: object, filters: dict):
     filters["id"] = request.query_params["template_id"]
-    qs = template_model_cls.objects.filter(**filters).only("pipeline_template_id")
+    qs = _scoped_templates(template_model_cls, filters).only("pipeline_template_id")
 
     if len(qs) != 1:
         message = _(f"流程导入失败: 文件解析异常, 可能内容不合法. 请重试或联系管理员处理, 根据过滤条件: {filters}, 找到{len(qs)}条数据 | base_template_parents")
@@ -556,11 +602,14 @@ def base_template_parents(request: Request, template_model_cls: object, filters:
     pipeline_id = qs[0].pipeline_template_id
 
     rel_list = TemplateRelationship.objects.filter(descendant_template_id=pipeline_id)
+    parents = template_model_cls.objects
+    if template_model_cls is CommonTemplate:
+        parents = parents.visible_to(request.user.tenant_id)
     pipeline_id_map = {
         t.pipeline_template_id: {"id": t.id, "name": t.pipeline_template.name}
-        for t in template_model_cls.objects.filter(
-            pipeline_template_id__in=[rel.ancestor_template_id for rel in rel_list]
-        ).only("id", "pipeline_template__name", "pipeline_template_id")
+        for t in parents.filter(pipeline_template_id__in=[rel.ancestor_template_id for rel in rel_list]).only(
+            "id", "pipeline_template__name", "pipeline_template_id"
+        )
     }
     data = [
         {
@@ -571,6 +620,7 @@ def base_template_parents(request: Request, template_model_cls: object, filters:
             "always_use_latest": rel.always_use_latest,
         }
         for rel in rel_list
+        if rel.ancestor_template_id in pipeline_id_map
     ]
 
     return JsonResponse({"result": True, "message": "success", "code": err_code.SUCCESS.code, "data": data})

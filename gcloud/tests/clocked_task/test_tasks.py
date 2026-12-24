@@ -89,6 +89,7 @@ class ClockedTaskStartTestCase(TestCase):
         TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
             task_template,
             {
+                "execution_project": project,
                 "name": f"{task.task_name}_{timestamp}",
                 "creator": task.creator,
                 "description": task_params.get("description", ""),

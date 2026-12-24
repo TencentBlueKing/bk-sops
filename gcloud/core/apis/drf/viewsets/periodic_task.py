@@ -26,7 +26,7 @@ from rest_framework.response import Response
 
 from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT
+from gcloud.constants import COMMON, PERIOD_TASK_NAME_MAX_LENGTH, PROJECT
 from gcloud.contrib.audit.mappings import get_periodic_task_create_action
 from gcloud.contrib.audit.utils import (
     bk_audit_add_event,
@@ -51,6 +51,7 @@ from gcloud.core.apis.drf.serilaziers.periodic_task import (
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, get_iam_client, res_factory
+from gcloud.iam_auth.creator import local_creator_matches
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.taskflow3.utils import build_pipeline_tree_from_template
@@ -82,43 +83,65 @@ class PeriodicTaskPermission(IamPermission):
     }
 
     def has_permission(self, request, view):
-        tenant_id = request.user.tenant_id
         if view.action == "list":
-            user_type_validator = IamUserTypeBasedValidator()
-            return user_type_validator.validate(request)
-        elif view.action == "create":
-            template_source = request.data.get("template_source", PROJECT)
-            template_id = request.data.get("template_id")
-            if template_source == PROJECT:
-                template = TaskTemplate.objects.filter(
-                    id=template_id,
-                    project_id=request.data.get("project"),
-                    project__tenant_id=tenant_id,
-                    is_deleted=False,
-                ).first()
-                if template is None:
-                    return False
-                if template.pipeline_template.creator == request.user.username:
-                    return True
-                iam_action = IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION
-                resources = res_factory.resources_for_flow_obj(template)
-            else:
-                common_resources = res_factory.resources_for_common_flow(template_id, tenant_id)
-                project_resources = res_factory.resources_for_project(request.data.get("project"), tenant_id)
-                if not common_resources or not project_resources:
-                    return False
-                PermissionService().require_all(
-                    request.user.username,
-                    tenant_id,
-                    [
-                        PermissionCheck(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, common_resources[0]),
-                        PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION, project_resources[0]),
-                    ],
-                )
-                return True
-            self.iam_auth_check(request=request, action=iam_action, resources=resources)
-            return True
+            return IamUserTypeBasedValidator().validate(request)
+        if view.action == "create":
+            return self._check_target(request)
         return super().has_permission(request, view)
+
+    def has_object_permission(self, request, view, obj):
+        if not super().has_object_permission(request, view, obj):
+            return False
+        if view.action == "update":
+            return self._check_target(request, obj)
+        return True
+
+    def _check_target(self, request, instance=None):
+        tenant_id = request.user.tenant_id
+        template_source = str(request.data.get("template_source", PROJECT)).strip()
+        template_id = request.data.get("template_id")
+        project_id = request.data.get("project")
+        # 原任务编辑权只覆盖原绑定。更换项目、流程类型或流程时按新建规则检查目标。
+        if (
+            instance is not None
+            and template_source == instance.template_source
+            and str(template_id) == str(instance.template_id)
+            and str(project_id) == str(instance.project_id)
+        ):
+            return True
+
+        if template_source == PROJECT:
+            template = TaskTemplate.objects.filter(
+                id=template_id,
+                project_id=project_id,
+                project__tenant_id=tenant_id,
+                is_deleted=False,
+            ).first()
+            if template is None:
+                return False
+            if local_creator_matches(request.user.username, template.pipeline_template.creator):
+                return True
+            self.iam_auth_check(
+                request=request,
+                action=IAMMeta.FLOW_CREATE_PERIODIC_TASK_ACTION,
+                resources=res_factory.resources_for_flow_obj(template),
+            )
+            return True
+        if template_source == COMMON:
+            common_resources = res_factory.resources_for_common_flow(template_id, tenant_id)
+            project_resources = res_factory.resources_for_project(project_id, tenant_id)
+            if not common_resources or not project_resources:
+                return False
+            PermissionService().require_all(
+                request.user.username,
+                tenant_id,
+                [
+                    PermissionCheck(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION, common_resources[0]),
+                    PermissionCheck(IAMMeta.PROJECT_COMMON_CREATE_PERIODIC_ACTION, project_resources[0]),
+                ],
+            )
+            return True
+        return False
 
 
 class PeriodicTaskFilter(AllLookupSupportFilterSet):
@@ -139,35 +162,7 @@ class PeriodicTaskFilter(AllLookupSupportFilterSet):
         }
 
     def filter_template_expired(self, queryset, name, value):
-        """
-        自定义过滤逻辑：筛选 template_expired 属性
-        按 template_source 分组批量查询模板版本，避免 N+1 查询
-        """
-        tasks = list(queryset.only("id", "template_id", "template_version", "template_source"))
-
-        project_tasks = [t for t in tasks if t.template_source in NON_COMMON_TEMPLATE_TYPES]
-        common_tasks = [t for t in tasks if t.template_source == COMMON]
-
-        # 批量获取模板 id->version 映射
-        version_map = {}
-        if project_tasks:
-            template_ids = list({int(t.template_id) for t in project_tasks})
-            for tmpl in TaskTemplate.objects.filter(id__in=template_ids):
-                version_map[tmpl.id] = tmpl.version
-        if common_tasks:
-            template_ids = list({int(t.template_id) for t in common_tasks})
-            for tmpl in CommonTemplate.objects.filter(id__in=template_ids):
-                version_map[tmpl.id] = tmpl.version
-
-        matching_ids = []
-        for task in tasks:
-            current_version = version_map.get(int(task.template_id))
-            if current_version is None or task.template_version is None:
-                continue
-            is_expired = task.template_version != current_version
-            if is_expired == value:
-                matching_ids.append(task.id)
-
+        matching_ids = PeriodicTask.objects.matching_version_ids(queryset, self.request.user.tenant_id, expired=value)
         return queryset.filter(id__in=matching_ids)
 
 
@@ -209,22 +204,21 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
             condition = {"id": template_id, "project": project, "is_deleted": False}
         elif template_source == COMMON:
             model_cls = CommonTemplate
-            condition = {"id": template_id, "tenant_id": request.user.tenant_id, "is_deleted": False}
         else:
-            message = _(
-                f"周期任务创建失败: 周期任务关联的流程[ID: {template_source}]不存在, 请检查配置 | _handle_serializer"
-            )
+            message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_source}]不存在, 请检查配置 | _handle_serializer")
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
-            template = model_cls.objects.filter(**condition).first()
+            template = (
+                CommonTemplate.objects.usable_by(project, template_id)
+                if template_source == COMMON
+                else model_cls.objects.filter(**condition).first()
+            )
         except model_cls.DoesNotExist:
             template = None
         if template is None:
-            message = _(
-                f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]不存在, 请检查配置 | _handle_serializer"
-            )
+            message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]不存在, 请检查配置 | _handle_serializer")
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 
@@ -232,18 +226,17 @@ class PeriodicTaskViewSet(GcloudModelViewSet):
         username = request.user.username
 
         try:
-            pipeline_tree = build_pipeline_tree_from_template(
-                template, pipeline_tree, username, validate_web_tree=False
-            )
+            submitted = pipeline_tree
+            pipeline_tree = build_pipeline_tree_from_template(template, submitted, username, validate_web_tree=False)
+            if template_source == COMMON:
+                template.bind_business(pipeline_tree, project, supplied=submitted.get("constants", {}))
         except PipelineException as e:
             raise APIException(detail=str(e), code=err_code.REQUEST_PARAM_INVALID.code)
 
         try:
             replace_template_id(model_cls, pipeline_tree)
         except model_cls.DoesNotExist:
-            message = _(
-                f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer"
-            )
+            message = _(f"周期任务创建失败: 周期任务关联的流程[ID: {template_id}]中, 子流程节点存在异常, 请检查配置 | _handle_serializer")
             logger.error(message)
             raise APIException(detail=message, code=err_code.REQUEST_PARAM_INVALID.code)
 

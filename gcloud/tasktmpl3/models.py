@@ -36,7 +36,11 @@ from gcloud.constants import AE, TASK_CATEGORY, TASK_FLOW_TYPE
 from gcloud.core.models import Project
 from gcloud.shortcuts.cmdb import get_business_attrinfo
 from gcloud.template_base.models import BaseTemplate, BaseTemplateManager
-from gcloud.template_base.utils import fill_default_version_to_service_activities, replace_biz_id_value
+from gcloud.template_base.utils import (
+    fill_default_version_to_service_activities,
+    filter_shared_notifications,
+    replace_biz_id_value,
+)
 from gcloud.utils.components import format_component_name_with_remote
 from gcloud.utils.dates import format_datetime
 from gcloud.utils.managermixins import ClassificationCountMixin
@@ -442,14 +446,11 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
 
         template = template_data["template"]
 
-        relate_project_ids = self.filter(id__in=list(template.keys()), is_deleted=False).values_list(
-            "project_id", flat=True
-        )
-        is_multiple_relate = len(set(relate_project_ids)) > 1
-        is_across_override = relate_project_ids and relate_project_ids[0] != int(project_id)
+        # 覆盖导入会恢复已删除的记录，只有原项目可以复用这些 ID。
+        is_across_override = self.filter(pk__in=list(template)).exclude(project_id=project_id).exists()
         has_common_template = not all([tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())])
 
-        can_override = not (is_multiple_relate or is_across_override or has_common_template)
+        can_override = not (is_across_override or has_common_template)
 
         # 以文件中设定的禁止覆盖设定为最高优先级
         if template_data.get("override_forbidden", False):
@@ -493,6 +494,7 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
             return {"result": False, "message": message, "data": 0, "code": err_code.INVALID_OPERATION.code}
 
         def defaults_getter(template_dict):
+            template_dict = filter_shared_notifications(template_dict, project.tenant_id)
             return {
                 "project": project,
                 "category": template_dict["category"],

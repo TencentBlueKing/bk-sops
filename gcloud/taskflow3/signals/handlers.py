@@ -34,6 +34,7 @@ from webhook.signals import event_broadcast_signal
 
 import env
 from gcloud.constants import TaskCreateMethod, WebhookEventType, WebhookScopeType
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED
 from gcloud.taskflow3.celery.tasks import (
     ai_analysis_notify,
@@ -372,12 +373,9 @@ def schedule_interrupt_handler(sender, event, **kwargs):
 
 
 @receiver(pre_service_execute)
-def pre_service_execute_handler(sender, service, data, parent_data, **kwargs):
-    if "__executor_proxy" in data.inputs:
-        parent_data.inputs.executor = data.inputs.__executor_proxy
-
-
 @receiver(pre_service_schedule)
-def pre_service_schedule_handler(sender, service, data, parent_data, callback_data, **kwargs):
+def prepare_service_inputs(sender, service, data, parent_data, **kwargs):
+    # 两个信号均接收本次调用的 DataObject 副本，重试和回调重新读取旧数据时也会补齐。
+    parent_data.inputs["tenant_id"] = resolve_task_tenant(parent_data.get_one_of_inputs("tenant_id"))
     if "__executor_proxy" in data.inputs:
         parent_data.inputs.executor = data.inputs.__executor_proxy

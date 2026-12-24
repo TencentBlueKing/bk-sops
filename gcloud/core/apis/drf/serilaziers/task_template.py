@@ -93,7 +93,6 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
 
     def validate(self, attrs):
         pipeline_tree = json.loads(attrs["pipeline_tree"])
-        project_id = attrs["project"].id
         self._validate_ai_notify_group(attrs.get("ai_notify_group"))
 
         user = getattr(self.context.get("request"), "user", None)
@@ -108,13 +107,12 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
         except PipelineException as e:
             raise serializers.ValidationError(str(e))
 
-        for activity in pipeline_tree.get("activities", {}).values():
-            if activity.get("type") != "SubProcess" or activity.get("template_source") != "common":
-                continue
-            common_template_id = activity.get("template_id")
-            result = CommonTemplate.objects.check_template_project_scope(str(project_id), common_template_id)
-            if not result["result"]:
-                raise serializers.ValidationError(f"保存流程失败，{result['message']}")
+        try:
+            CommonTemplate.objects.validate_subprocess_scope(
+                pipeline_tree, attrs["project"].tenant_id, None, project=attrs["project"]
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         return attrs
 
     @staticmethod

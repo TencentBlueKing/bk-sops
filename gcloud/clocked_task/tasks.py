@@ -31,7 +31,7 @@ from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 logger = logging.getLogger("celery")
 
 
-def parse_exclude_task_nodes_id_from_params(pipeline_tree, task_params):
+def parse_exclude_task_nodes_id_from_params(pipeline_tree, task_params, template):
     if task_params.get("exclude_task_nodes_id"):
         return task_params["exclude_task_nodes_id"]
     exclude_task_nodes_id = []
@@ -41,7 +41,7 @@ def parse_exclude_task_nodes_id_from_params(pipeline_tree, task_params):
         )
     elif task_params.get("template_schemes_id"):
         exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-            pipeline_tree, task_params["template_schemes_id"], check_schemes_exist=True
+            pipeline_tree, task_params["template_schemes_id"], template_id=template.pipeline_template.id
         )
     return exclude_task_nodes_id
 
@@ -72,11 +72,12 @@ def clocked_task_start(clocked_task_id, *args, **kwargs):
                 "description": task_params.get("description", ""),
             }
             project = Project.objects.get(id=clocked_task.project_id)
+            pipeline_instance_kwargs["execution_project"] = project
             template = TaskTemplate.objects.select_related("pipeline_template").get(
                 id=clocked_task.template_id, project_id=project.id, is_deleted=False
             )
             pipeline_tree = template.pipeline_tree
-            exclude_task_nodes_id = parse_exclude_task_nodes_id_from_params(pipeline_tree, task_params)
+            exclude_task_nodes_id = parse_exclude_task_nodes_id_from_params(pipeline_tree, task_params, template)
             with transaction.atomic():
                 data = TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes(
                     template,

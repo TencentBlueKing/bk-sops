@@ -13,14 +13,14 @@ specific language governing permissions and limitations under the License.
 import logging
 
 from gcloud.core.models import Project
+from gcloud.iam_auth.backends import backend_class
 from gcloud.iam_auth.constants import HTTP_AUTH_FORBIDDEN_CODE
 from gcloud.iam_auth.exceptions import AuthFailedException, MultiAuthFailedException, RawAuthFailedException
 from gcloud.iam_auth.models import Action, MultiActionRequest, Request, Subject
 from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 
 from . import res_factory
-from .conf import COMMON_FLOW_PROJECT_ACTION_PAIRS, IAMMeta
-from .service import PermissionService
+from .conf import IAMMeta
 from .shortcuts import get_iam_client
 
 logger = logging.getLogger("root")
@@ -58,19 +58,24 @@ def get_flow_allowed_actions_for_user(username, actions, flow_id_list, tenant_id
     )
 
 
-def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list, tenant_id):
+def filter_common_flow_actions(template, tenant_id, actions):
+    """共享仅扩展可读范围，IAM 授予的编辑、删除操作仍受流程归属限制。"""
+    if not actions or template.owned_by_tenant(tenant_id):
+        return actions
+    return [
+        action
+        for action in actions
+        if action not in (IAMMeta.COMMON_FLOW_EDIT_ACTION, IAMMeta.COMMON_FLOW_DELETE_ACTION)
+    ]
+
+
+def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list, tenant_id, project_id=None):
     resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list, tenant_id)
 
     if not resources_list:
         return {}
 
-    return get_resources_allowed_actions_for_user(
-        username,
-        IAMMeta.SYSTEM_ID,
-        actions,
-        resources_list,
-        tenant_id,
-    )
+    return backend_class().common_flow_list_actions(username, tenant_id, actions, resources_list, project_id)
 
 
 def get_mini_app_allowed_actions_for_user(username, actions, mini_app_id_list, tenant_id):
@@ -178,26 +183,4 @@ def get_common_flow_allowed_actions_for_user_and_project(username, actions, comm
     project_resources = res_factory.resources_for_project(project_id, tenant_id)
     if not project_resources:
         return {}
-    result = get_resources_allowed_actions_for_user(
-        username,
-        IAMMeta.SYSTEM_ID,
-        actions,
-        resources_list,
-        tenant_id,
-    )
-    service = PermissionService()
-    for common_action, project_action in COMMON_FLOW_PROJECT_ACTION_PAIRS.items():
-        if common_action not in actions:
-            continue
-        project_decisions = service.allowed_actions(
-            username,
-            tenant_id,
-            [project_action, IAMMeta.PROJECT_VIEW_ACTION],
-            project_resources[0],
-        )
-        project_allowed = all(project_decisions.values())
-        for decisions in result.values():
-            decisions[common_action] = decisions.get(common_action, False) and project_allowed
-            decisions[project_action] = project_decisions[project_action]
-            decisions[IAMMeta.PROJECT_VIEW_ACTION] = project_decisions[IAMMeta.PROJECT_VIEW_ACTION]
-    return result
+    return backend_class().common_flow_decisions(username, tenant_id, actions, resources_list, project_resources[0])

@@ -16,12 +16,13 @@ import copy
 import ujson as json
 
 from gcloud.common_template.models import CommonTemplate
+from gcloud.iam_auth.view_interceptors.apigw import GetTemplateInfoInterceptor, ProjectViewInterceptor
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
 
-from .utils import APITest
+from .utils import COMPACT_REQUESTS, APITest
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -30,6 +31,24 @@ TEST_TEMPLATE_ID = "1"
 
 
 class GetTemplateInfoAPITest(APITest):
+    def test_common_template_info_requires_project_view(self):
+        request = MagicMock(is_trust=False, GET={"template_source": "common"})
+        with mock.patch.object(ProjectViewInterceptor, "process", side_effect=PermissionError) as project_view:
+            with self.assertRaises(PermissionError):
+                GetTemplateInfoInterceptor().process(request, template_id=TEST_TEMPLATE_ID)
+            project_view.assert_called_once_with(request, template_id=TEST_TEMPLATE_ID)
+
+    @mock.patch("gcloud.iam_auth.view_interceptors.apigw.get_template_info.PermissionService.require")
+    @mock.patch("gcloud.iam_auth.view_interceptors.apigw.project_view.allow_or_raise_auth_failed")
+    def test_common_template_requires_both_view_actions(self, project_check, template_check):
+        request = MagicMock(is_trust=False, GET={"template_source": "common"})
+        request.project.id = 456
+        request.user.tenant_id = "system"
+        GetTemplateInfoInterceptor().process(request, template_id=TEST_TEMPLATE_ID)
+        self.assertEqual(project_check.call_args[0][3].id, "project_view")
+        self.assertEqual(project_check.call_args[0][4][0].id, "456")
+        self.assertEqual(template_check.call_args[0][2].action_id, "common_flow_view")
+
     def url(self):
         return "/apigw/get_template_info/{template_id}/{project_id}/"
 
@@ -79,6 +98,12 @@ class GetTemplateInfoAPITest(APITest):
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(assert_data, data["data"])
 
+            compact = self.client.get(
+                self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                HTTP_X_BK_SOPS_COMPACT="true",
+            )
+            self.assertNotIn("pipeline_tree", compact.json()["data"])
+
     @mock.patch(
         TASKTEMPLATE_SELECT_RELATE,
         MagicMock(return_value=MockQuerySet(get_raise=TaskTemplate.DoesNotExist())),
@@ -116,10 +141,10 @@ class GetTemplateInfoAPITest(APITest):
     def test_get_template_info__for_common_template(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
 
-        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1)
+        tmpl = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             pipeline_tree = copy.deepcopy(tmpl.pipeline_tree)
@@ -152,7 +177,7 @@ class GetTemplateInfoAPITest(APITest):
             self.assertEqual(assert_data, data["data"])
 
     @mock.patch(
-        COMMONTEMPLATE_SELECT_RELATE,
+        COMMONTEMPLATE_TENANT_FILTER,
         MagicMock(return_value=MockQuerySet(get_raise=CommonTemplate.DoesNotExist())),
     )
     @mock.patch(
@@ -276,6 +301,14 @@ class GetTemplateInfoAPITest(APITest):
             self.assertIn("schema_version", data["data"]["pipeline_tree"])
             self.assertEqual(data["data"]["id"], tmpl.id)
             self.assertEqual(data["data"]["name"], tmpl.pipeline_template.name)
+            for mcp, headers in COMPACT_REQUESTS:
+                with self.subTest(mcp=mcp), mock.patch("gcloud.apigw.decorators.is_mcp_request", return_value=mcp):
+                    compact = self.client.get(
+                        self.url().format(template_id=TEST_TEMPLATE_ID, project_id=TEST_PROJECT_ID),
+                        {"format": "yaml"},
+                        **headers,
+                    )
+                    self.assertEqual(compact.json()["data"]["pipeline_tree"], data["data"]["pipeline_tree"])
 
     @mock.patch(
         PROJECT_GET,

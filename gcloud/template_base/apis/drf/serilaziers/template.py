@@ -32,7 +32,7 @@ class BatchOperationSerializer(serializers.Serializer):
 
 class ReferenceSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="引用对象名称")
-    id = serializers.IntegerField(help_text="引用对象ID")
+    id = serializers.IntegerField(allow_null=True, help_text="引用对象 ID，其他租户的引用不返回实际 ID")
 
 
 class ReferencesSerializer(serializers.Serializer):

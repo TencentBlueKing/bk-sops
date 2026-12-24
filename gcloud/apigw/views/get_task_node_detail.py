@@ -12,23 +12,30 @@ specific language governing permissions and limitations under the License.
 """
 
 
-import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.http import require_GET
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
+from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.apigw.views.utils import logger
+from gcloud.core.models import EngineConfig
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
+from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath, get_node_at_path
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -59,30 +66,45 @@ def get_task_node_detail(request, task_id, project_id):
     component_code = request.GET.get("component_code")
     loop = request.GET.get("loop")
 
-    try:
-        subprocess_stack = json.loads(request.GET.get("subprocess_stack", "[]"))
-    except Exception:
-        return {
-            "result": False,
-            "message": "subprocess_stack is not a valid array json",
-            "code": err_code.UNKNOWN_ERROR.code,
-        }
-    result = task.get_node_detail(
-        node_id=node_id,
-        username=request.user.username,
-        component_code=component_code,
-        subprocess_stack=subprocess_stack,
-        project_id=project_id,
-        loop=loop,
-    )
+    if loop is not None:
+        try:
+            loop = int(loop)
+        except ValueError:
+            return _invalid_params("loop must be a positive integer")
+        if loop < 1:
+            return _invalid_params("loop must be a positive integer")
 
-    if getattr(request, "is_mcp_request", False) and result.get("result"):
+    try:
+        subprocess_stack = parse_subprocess_stack(request.GET.get("subprocess_stack", "[]"))
+    except ValueError as exc:
+        return _invalid_params(str(exc))
+
+    try:
+        # V1 已执行节点可直接按节点 ID 读取数据。校验显式路径，兼容未传路径的历史请求。
+        if task.engine_ver == EngineConfig.ENGINE_VER_V1 and "subprocess_stack" in request.GET:
+            get_node_at_path(node_id, task.pipeline_instance.execution_data, subprocess_stack)
+        result = task.get_node_detail(
+            node_id=node_id,
+            username=request.user.username,
+            component_code=component_code,
+            subprocess_stack=subprocess_stack,
+            project_id=project.id,
+            loop=loop,
+        )
+    except InvalidNodePath:
+        return _invalid_params("node not found at the specified subprocess_stack")
+
+    if request.compact_response and result.get("result"):
         max_histories = _get_max_histories(request)
         histories = result.get("data", {}).get("histories")
         if histories is not None and len(histories) > max_histories:
-            result["data"]["histories"] = histories[-max_histories:]
+            result["data"]["histories"] = histories[-max_histories:] if max_histories else []
 
     return result
+
+
+def _invalid_params(message):
+    return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
 
 def _get_max_histories(request):

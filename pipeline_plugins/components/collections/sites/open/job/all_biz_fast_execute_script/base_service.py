@@ -21,6 +21,7 @@ from gcloud.constants import JobBizScopeType
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_plugins.components.collections.sites.open.job import JobService
+from pipeline_plugins.components.collections.sites.open.job.base import JobLogOutputSchema
 from pipeline_plugins.components.utils import get_job_instance_url, has_biz_set
 
 __group_name__ = _("作业平台(JOB)")
@@ -44,9 +45,7 @@ class BaseAllBizJobFastExecuteScriptService(JobService):
                 key="job_script_type",
                 type="string",
                 schema=StringItemSchema(
-                    description=_(
-                        "待执行的脚本类型：shell(1) bat(2) perl(3) python(4) powershell(5)" "，仅在脚本来源为手动时生效"
-                    ),
+                    description=_("待执行的脚本类型：shell(1) bat(2) perl(3) python(4) powershell(5)" "，仅在脚本来源为手动时生效"),
                     enum=["1", "2", "3", "4", "5"],
                 ),
             ),
@@ -103,14 +102,10 @@ class BaseAllBizJobFastExecuteScriptService(JobService):
                 name=_("JOB全局变量"),
                 key="log_outputs",
                 type="object",
-                schema=ObjectItemSchema(
+                schema=JobLogOutputSchema(
                     description=_(
                         "输出日志中提取的全局变量，日志中形如 <SOPS_VAR>key:val</SOPS_VAR> 的变量会被提取到 log_outputs['key'] 中，值为 val"
                     ),
-                    property_schemas={
-                        "name": StringItemSchema(description=_("全局变量名称")),
-                        "value": StringItemSchema(description=_("全局变量值")),
-                    },
                 ),
             )
         ]

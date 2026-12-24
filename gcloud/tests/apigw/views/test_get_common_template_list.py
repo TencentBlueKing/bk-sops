@@ -15,7 +15,6 @@ specific language governing permissions and limitations under the License.
 import ujson as json
 
 from gcloud.apigw.views.get_common_template_list import COMMON_FLOW_ACTIONS
-from gcloud.iam_auth.conf import IAMMeta
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
@@ -44,13 +43,13 @@ class GetCommontemplateListAPITest(APITest):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
         pt2 = MockPipelineTemplate(id=2, name="pt2")
 
-        task_tmpl1 = MockCommonTemplate(id=1, pipeline_template=pt1)
-        task_tmpl2 = MockCommonTemplate(id=2, pipeline_template=pt2)
+        task_tmpl1 = MockCommonTemplate(id=1, pipeline_template=pt1, tenant_id="system")
+        task_tmpl2 = MockCommonTemplate(id=2, pipeline_template=pt2, tenant_id="system")
 
         task_templates = [task_tmpl1, task_tmpl2]
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(filter_result=task_templates)),
         ):
             with mock.patch(
@@ -79,7 +78,7 @@ class GetCommontemplateListAPITest(APITest):
                 )
                 mock_get_actions.assert_called_once_with(
                     TEST_USERNAME,
-                    [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
+                    COMMON_FLOW_ACTIONS,
                     TEST_ID_LIST,
                     tenant_id="system",
                 )

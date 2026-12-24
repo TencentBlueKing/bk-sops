@@ -6,10 +6,10 @@ import os
 import sys
 from base64 import urlsafe_b64decode
 
-# The release hook checks the same decrypted environment as manage.py.
-if os.getenv("BKPAAS_KMS_ENABLED", "").lower() == "true":
-    from blueapps.contrib.encrypt import decrypt_encrypted_environment
-    decrypt_encrypted_environment()
+from blueapps.contrib.encrypt import decrypt_encrypted_environment
+
+# 发布检查早于 Django 启动，由 BlueApps 统一处理旧版敏感变量和 KMS 信封。
+decrypt_encrypted_environment()
 
 key = os.getenv("BKAPP_CALLBACK_KEY", "")
 if not key:
@@ -35,6 +35,7 @@ if len(raw_key) != 32:
 PY
 
 python manage.py migrate
+python manage.py ensure_iam_v4_model
 python manage.py createcachetable django_cache
 python manage.py update_component_models
 python manage.py update_variable_models

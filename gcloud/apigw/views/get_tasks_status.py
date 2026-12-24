@@ -22,9 +22,10 @@ from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.apigw.serializers import IncludeTaskSerializer
 from gcloud.apigw.utils import api_hash_key
-from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService, res_factory
-from gcloud.iam_auth.exceptions import IAMPermissionDenied, IAMResourceNotFound
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.exceptions import IAMResourceNotFound
 from gcloud.iam_auth.intercept import iam_intercept
+from gcloud.iam_auth.policies import require_task_status
 from gcloud.iam_auth.view_interceptors.apigw import ProjectViewInterceptor
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -76,17 +77,7 @@ def get_tasks_status(request, project_id):
         missing_id = next(iter(requested_ids - resolved_ids), "unknown")
         raise IAMResourceNotFound(IAMMeta.TASK_RESOURCE, missing_id)
     if not request.is_trust:
-        resources = [res_factory.resources_for_task_obj(task)[0] for task in tasks]
-        decisions = PermissionService().allowed_resources(
-            request.user.username, tenant_id, IAMMeta.TASK_VIEW_ACTION, resources
-        )
-        missing = [
-            PermissionCheck(IAMMeta.TASK_VIEW_ACTION, resource)
-            for resource in resources
-            if not decisions[str(resource.id)]
-        ]
-        if missing:
-            raise IAMPermissionDenied(missing)
+        require_task_status(request.user.username, tenant_id, tasks)
 
     data = []
     for task in tasks:
@@ -101,11 +92,12 @@ def get_tasks_status(request, project_id):
             return result
 
         status = result["data"]
-        if not include_children_status and "children" in status:
-            status.pop("children")
-
-        if "name" not in status:
-            add_node_name_to_status_tree(task.pipeline_instance.execution_data, status.get("children", {}))
+        if not include_children_status:
+            status.pop("children", None)
+        elif "name" not in status and status.get("children"):
+            # 未生成执行快照时保留引擎返回的状态，跳过节点名称补全。
+            if task.pipeline_instance.execution_snapshot_id is not None:
+                add_node_name_to_status_tree(task.pipeline_instance.execution_data, status["children"])
         status["name"] = task.name
 
         data.append(

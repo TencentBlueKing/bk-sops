@@ -74,22 +74,27 @@ def sync_projects_from_cmdb(username, tenant_id, use_cache=True):
             "tenant_id": tenant_id,
         }
 
+    # 查询成功但无业务（含仅返回资源池）也可能是同步账号失权，不能据此推断全部业务已删除。
+    if not all_biz_cc_ids:
+        logger.warning("CMDB returned no businesses for tenant %s, skipping project sync", tenant_id)
+        return
+
     # sync projects from business
     try:
         Project.objects.sync_project_from_cmdb_business(business_dict)
     except IntegrityError as e:
         logger.warning("[sync_project_from_cmdb_business] create projects failed due to: {}".format(e))
 
-    # 计算出 CC 已删除并且存在于项目中的业务 ID 集合，对这部分项目也需要进行归档
-    exist_sync_biz_cc_ids = set(
-        Project.objects.filter(from_cmdb=True, tenant_id=tenant_id).values_list("bk_biz_id", flat=True)
+    # search_business 仅返回账号可见的业务。缺失不能证明已删除，只按明确的归档状态停用。
+    missing = (
+        Project.objects.filter(from_cmdb=True, tenant_id=tenant_id, is_disable=False)
+        .exclude(bk_biz_id__in=all_biz_cc_ids)
+        .count()
     )
-    deleted_biz_cc_ids = exist_sync_biz_cc_ids - all_biz_cc_ids
+    if missing:
+        logger.warning("CMDB omitted %s active projects for tenant %s, keeping their status", missing, tenant_id)
 
-    # update project's status which sync from cmdb
-    Project.objects.update_business_project_status(
-        archived_cc_ids=archived_biz_cc_ids | deleted_biz_cc_ids, active_cc_ids=active_biz_cc_ids
-    )
+    Project.objects.update_business_project_status(archived_cc_ids=archived_biz_cc_ids, active_cc_ids=active_biz_cc_ids)
 
 
 def get_default_project_for_user(username, tenant_id):
