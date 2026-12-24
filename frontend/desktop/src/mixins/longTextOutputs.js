@@ -97,6 +97,8 @@ export default {
         // 长文本显示格式（markdown | text）：流式行、明确声明的 Markdown 或多行纯文本；空表示按原单元格显示
         getTextFormat (output) {
             if (this.nodeDetailConfig.component_code !== 'remote_plugin') return ''
+            // 结构化输出沿用普通单元格展示，避免转换为 [object Object] 或被思考消息遮住。
+            if (!output.streaming && output.value != null && typeof output.value !== 'string') return ''
             const mediaType = this.outputMediaTypes[output.key]
             const format = MEDIA_TYPE_FORMATS[mediaType] || 'text'
             if (output.streaming || this.executionReasoning?.key === output.key) return format

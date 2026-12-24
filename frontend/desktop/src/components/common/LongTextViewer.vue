@@ -28,7 +28,7 @@
                 @click="toggleFullScreen">
             </i>
         </div>
-        <div v-if="showPreview" ref="box" class="text-box agent-text" @scroll="onScroll">
+        <div v-if="showPreview" ref="box" class="text-box agent-text" v-on="scrollListeners">
             <AgentMessages
                 :key="format"
                 :events="previewEvents"
@@ -38,7 +38,7 @@
             </AgentMessages>
             <pre v-if="!isMarkdown" class="plain-text">{{ text }}</pre>
         </div>
-        <pre v-else ref="box" class="text-box" @scroll="onScroll">{{ text }}</pre>
+        <pre v-else ref="box" class="text-box" v-on="scrollListeners">{{ text }}</pre>
         <slot></slot>
     </div>
 </template>
@@ -83,6 +83,16 @@
             }
         },
         computed: {
+            scrollListeners () {
+                if (!this.follow) return {}
+                return {
+                    scroll: this.onScroll,
+                    wheel: this.onScrollInput,
+                    touchmove: this.onScrollInput,
+                    mousedown: this.onScrollInput,
+                    keydown: this.onScrollInput
+                }
+            },
             isMarkdown () {
                 return this.format === 'markdown'
             },
@@ -106,18 +116,11 @@
                 }
             },
             text: 'scrollToEnd',
-            showRaw () {
-                this.lastScrollTop = 0
-                this.scrollToEnd()
-            },
-            previewUnavailable () {
-                this.lastScrollTop = 0
-                this.scrollToEnd()
-            },
+            showRaw: 'scrollToEnd',
+            previewUnavailable: 'scrollToEnd',
             isFullScreen: 'scrollToEnd'
         },
         created () {
-            this.lastScrollTop = 0
             this.scrollFrame = null
         },
         beforeDestroy () {
@@ -157,7 +160,6 @@
                     const el = this.$refs.box
                     if (!el) return
                     el.scrollTop = el.scrollHeight
-                    this.lastScrollTop = el.scrollTop
                 }
                 if (typeof requestAnimationFrame === 'function') {
                     this.scrollFrame = requestAnimationFrame(run)
@@ -165,18 +167,18 @@
                     this.$nextTick(run)
                 }
             },
+            // 异步排版也会改变 scrollTop。只有用户上翻、触摸滚动或拖动滚动条时才暂停跟随。
+            onScrollInput (event) {
+                const el = this.$refs.box
+                if (!el || el.scrollHeight <= el.clientHeight) return
+                if (event.type === 'wheel' && event.deltaY >= 0) return
+                if (event.type === 'keydown' && !['ArrowUp', 'PageUp', 'Home'].includes(event.key)) return
+                if (event.type === 'mousedown' && (event.target !== el || event.offsetX < el.clientWidth)) return
+                this.followBottom = false
+            },
             onScroll () {
                 const el = this.$refs.box
-                if (!this.follow || !el) return
-                const { scrollTop, scrollHeight, clientHeight } = el
-                const nearBottom = scrollHeight - scrollTop - clientHeight < 20
-                if (nearBottom) {
-                    this.followBottom = true
-                } else if (scrollTop < this.lastScrollTop) {
-                    // 仅在主动向上滚动时暂停自动贴底，避免程序滚底与异步排版撑高交错导致的误判
-                    this.followBottom = false
-                }
-                this.lastScrollTop = scrollTop
+                if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 20) this.followBottom = true
             }
         }
     }
