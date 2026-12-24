@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.test import TestCase
+from pipeline.models import PipelineInstance
 
 from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -21,7 +22,7 @@ from gcloud.tests.mock_settings import *  # noqa
 
 class GetNodeDetailTestCase(TestCase):
     def test_node_does_not_exist(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.has_node = MagicMock(return_value=False)
 
@@ -30,7 +31,7 @@ class GetNodeDetailTestCase(TestCase):
         self.assertEqual(detail["code"], err_code.REQUEST_PARAM_INVALID.code)
 
     def test_get_node_data_err(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.engine_ver = 2
         taskflow.has_node = MagicMock(return_value=True)
@@ -44,7 +45,7 @@ class GetNodeDetailTestCase(TestCase):
         self.assertEqual(detail, get_node_data_return)
 
     def test_get_node_detail_err(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.engine_ver = 2
         taskflow.has_node = MagicMock(return_value=True)
@@ -60,7 +61,7 @@ class GetNodeDetailTestCase(TestCase):
         self.assertEqual(detail, get_node_detail_return)
 
     def test_include_data_is_false(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.engine_ver = 2
         taskflow.has_node = MagicMock(return_value=True)
@@ -101,7 +102,7 @@ class GetNodeDetailTestCase(TestCase):
         self.assertEqual(detail, {"code": 0, "data": {}, "message": "", "result": True})
 
     def test_success(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.engine_ver = 2
         taskflow.has_node = MagicMock(return_value=True)

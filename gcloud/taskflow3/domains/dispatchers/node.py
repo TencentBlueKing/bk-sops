@@ -46,6 +46,25 @@ from .base import EngineCommandDispatcher, ensure_return_is_dict
 logger = logging.getLogger("root")
 
 
+class InvalidNodePath(KeyError):
+    """节点或子流程不在指定的流程路径中。"""
+
+
+def get_node_at_path(node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
+    try:
+        for subprocess_id in subprocess_stack or []:
+            pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+        nodes = {
+            pipeline["start_event"]["id"]: pipeline["start_event"],
+            pipeline["end_event"]["id"]: pipeline["end_event"],
+        }
+        nodes.update(pipeline["activities"])
+        nodes.update(pipeline["gateways"])
+        return nodes[node_id]
+    except (KeyError, TypeError) as exc:
+        raise InvalidNodePath(node_id) from exc
+
+
 class NodeCommandDispatcher(EngineCommandDispatcher):
     NODE_COMMANDS = {
         "retry",
@@ -233,22 +252,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         }
 
     def _get_node_info(self, node_id: str, pipeline: dict, subprocess_stack: Optional[list] = None) -> dict:
-        subprocess_stack = subprocess_stack or []
-
-        def get_node_info(pipeline: dict, subprocess_stack: list) -> dict:
-            # go deeper
-            if subprocess_stack:
-                return get_node_info(pipeline["activities"][subprocess_stack[0]]["pipeline"], subprocess_stack[1:])
-
-            nodes = {
-                pipeline["start_event"]["id"]: pipeline["start_event"],
-                pipeline["end_event"]["id"]: pipeline["end_event"],
-            }
-            nodes.update(pipeline["activities"])
-            nodes.update(pipeline["gateways"])
-            return nodes[node_id]
-
-        return get_node_info(pipeline, subprocess_stack)
+        return get_node_at_path(node_id, pipeline, subprocess_stack)
 
     def get_node_data(
         self,
@@ -261,9 +265,17 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         if self.engine_ver not in self.VALID_ENGINE_VER:
             return self._unsupported_engine_ver_result()
 
-        data = getattr(self, "get_node_data_v{}".format(self.engine_ver))(
-            username=username, component_code=component_code, loop=loop, subprocess_stack=subprocess_stack, **kwargs
-        )
+        try:
+            data = getattr(self, "get_node_data_v{}".format(self.engine_ver))(
+                username=username, component_code=component_code, loop=loop, subprocess_stack=subprocess_stack, **kwargs
+            )
+        except InvalidNodePath:
+            return {
+                "result": False,
+                "data": {},
+                "message": "node not found at the specified subprocess_stack",
+                "code": err_code.REQUEST_PARAM_INVALID.code,
+            }
         if data["result"] and isinstance(data["data"]["ex_data"], str):
             data["data"]["ex_data"] = handle_plain_log(data["data"]["ex_data"])
 
@@ -300,6 +312,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
     def _format_outputs(
         self,
         outputs: dict,
+        node_info: dict,
         component_code: str,
         pipeline_instance: PipelineInstance,
         subprocess_stack: Optional[list] = None,
@@ -307,11 +320,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         outputs_table = []
         if component_code:
             try:
-                version = (
-                    self._get_node_info(self.node_id, pipeline_instance.execution_data, subprocess_stack)
-                    .get("component", {})
-                    .get("version", None)
-                )
+                version = node_info.get("component", {}).get("version")
                 component = ComponentLibrary.get_component_class(component_code=component_code, version=version)
                 outputs_format = component.outputs_format()
             except Exception:
@@ -390,6 +399,10 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         loop: Optional[int] = None,
         **kwargs,
     ) -> dict:
+        pipeline_instance = kwargs["pipeline_instance"]
+        node_info = self._get_node_info(
+            node_id=self.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
+        )
         node_started = True
         inputs = {}
         outputs = {}
@@ -417,11 +430,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
                 inputs = his_data[-1]["inputs"]
                 outputs = {"outputs": his_data[-1]["outputs"], "ex_data": his_data[-1]["ex_data"]}
 
-        pipeline_instance = kwargs["pipeline_instance"]
         if not node_started:
-            node_info = self._get_node_info(
-                node_id=self.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
-            )
             if node_info["type"] != "ServiceActivity":
                 return {
                     "result": True,
@@ -444,6 +453,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         # 根据传入的 component_code 对输出进行格式化
         success, err, outputs_table = self._format_outputs(
             outputs=outputs,
+            node_info=node_info,
             component_code=component_code,
             pipeline_instance=pipeline_instance,
             subprocess_stack=subprocess_stack,
@@ -622,6 +632,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         # 根据传入的 component_code 对输出进行格式化
         success, err, outputs_table = self._format_outputs(
             outputs=outputs,
+            node_info=node_info,
             component_code=component_code,
             pipeline_instance=pipeline_instance,
             subprocess_stack=subprocess_stack,

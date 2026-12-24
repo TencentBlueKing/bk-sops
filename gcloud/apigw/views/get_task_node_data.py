@@ -11,22 +11,20 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import ujson as json
+from apigw_manager.apigw.decorators import apigw_require
+from blueapps.account.decorators import login_exempt
 from django.conf import settings
-
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
-from blueapps.account.decorators import login_exempt
 from gcloud import err_code
 from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics
-from gcloud.apigw.decorators import mark_request_whether_is_trust, return_json_response
-from gcloud.apigw.decorators import project_inject
+from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
+from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.core.apis.drf.serilaziers import NodeExecutionRecordResponseSerializer
-from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
-from apigw_manager.apigw.decorators import apigw_require
+from gcloud.taskflow3.models import TaskFlowInstance
 
 
 @login_exempt
@@ -47,16 +45,11 @@ def get_task_node_data(request, task_id, project_id):
     template_node_id = request.GET.get("template_node_id")
 
     try:
-        subprocess_stack = json.loads(request.GET.get("subprocess_stack", "[]"))
-    except Exception:
-        return {
-            "result": False,
-            "message": "subprocess_stack is not a valid array json",
-            "code": err_code.REQUEST_PARAM_INVALID.code,
-        }
+        subprocess_stack = parse_subprocess_stack(request.GET.get("subprocess_stack", "[]"))
+    except ValueError as exc:
+        return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
 
     data = task.get_node_data(node_id, request.user.username, component_code, subprocess_stack, loop)
-
     if data["result"] and template_node_id:
         execution_time_data = (
             TaskflowExecutedNodeStatistics.objects.filter(
@@ -69,9 +62,4 @@ def get_task_node_data(request, task_id, project_id):
         serializer.is_valid()
         data["data"].update(serializer.validated_data)
 
-    return {
-        "result": data["result"],
-        "data": data["data"],
-        "message": data["message"],
-        "code": err_code.SUCCESS.code if data["result"] else err_code.UNKNOWN_ERROR.code,
-    }
+    return data

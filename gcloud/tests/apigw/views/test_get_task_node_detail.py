@@ -13,7 +13,9 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
+from pipeline.models import PipelineInstance, Snapshot, TreeInfo
 
+from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
@@ -119,3 +121,30 @@ class GetTaskNodeDetailAPITest(APITest):
                 ):
                     response = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT=header)
                 self.assertEqual(response.json()["data"], {"histories": expected, "state": "FINISHED"})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api.get_children_states")
+    def test_nested_node_requires_matching_path(self, states, get_task, get_project):
+        task = get_task.return_value = TaskFlowInstance(
+            id=TEST_TASKFLOW_ID,
+            engine_ver=2,
+            pipeline_instance=PipelineInstance(
+                execution_snapshot=Snapshot(id=1), tree_info=TreeInfo(data={"node_id_set": [TEST_NODE_ID]})
+            ),
+        )
+        task.pipeline_instance.execution_snapshot.data = {
+            "start_event": {"id": "start"},
+            "end_event": {"id": "end"},
+            "activities": {"sub": {"pipeline": {"activities": {TEST_NODE_ID: {}}}}},
+            "gateways": {},
+        }
+        states.return_value = MagicMock(result=True, data={})
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for params in ({}, {"subprocess_stack": '["missing"]'}, {"subprocess_stack": "[{}]"}):
+            with self.subTest(params=params):
+                response = self.client.get(url, {"node_id": TEST_NODE_ID, **params})
+                self.assertEqual(response.status_code, 200)
+                result = json.loads(response.content)
+                self.assertFalse(result["result"])
+                self.assertEqual(result["code"], err_code.REQUEST_PARAM_INVALID.code)

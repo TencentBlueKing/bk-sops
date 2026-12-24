@@ -1533,7 +1533,7 @@ paths:
   /get_tasks_status/{bk_biz_id}/:
     post:
       operationId: get_tasks_status
-      description: 批量查询任务状态
+      description: 批量查询任务状态。缺少执行快照时仍返回任务状态，跳过节点名称补全。
       tags:
       - 通用接口
       x-bk-apigateway-resource:
@@ -1872,7 +1872,7 @@ paths:
   /get_task_node_data/{bk_biz_id}/{task_id}/:
     get:
       operationId: get_task_node_data
-      description: 获取节点执行时实际的输入输出参数
+      description: 获取节点执行时实际的输入输出参数。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - 通用接口
       responses:
@@ -1973,7 +1973,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 子流程堆栈，json 格式的列表
+        description: 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。
       - in: query
         name: template_node_id
         schema:
@@ -1998,7 +1998,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - 通用接口
       responses:
@@ -2090,7 +2090,7 @@ paths:
         schema:
           type: string
         required: false
-        description: 子流程堆栈，json 格式的列表
+        description: 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。路径与节点不匹配时返回参数错误。
       - in: query
         name: loop
         schema:
