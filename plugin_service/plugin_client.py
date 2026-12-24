@@ -107,22 +107,27 @@ class PluginServiceApiClient:
         headers = self._build_tenant_header()
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
 
-    def get_execution_output_stream(self, trace_id, node_execution_id):
+    def get_execution_output_stream(self, trace_id, node_execution_id, after_sequence=None):
         path_params = ["bk_plugin", "stream", trace_id]
-        return self._request_execution_preview(path_params, node_execution_id, stream=True)
+        return self._request_execution_preview(
+            path_params, node_execution_id, stream=True, after_sequence=after_sequence
+        )
 
     def get_execution_reasoning(self, trace_id, node_execution_id):
         path_params = ["bk_plugin", "openapi", "agent", "execution", trace_id, "reasoning", ""]
         return self._request_execution_preview(path_params, node_execution_id, stream=False)
 
-    def _request_execution_preview(self, path_params, node_execution_id, *, stream):
+    def _request_execution_preview(self, path_params, node_execution_id, *, stream, after_sequence=None):
         """返回原始响应，由调用方负责关闭。"""
         url, headers = self._prepare_apigw_api_request(path_params=path_params, tenant_id=self.tenant_id)
         headers["Accept"] = "text/event-stream" if stream else "application/json"
+        params = {"node_execution_id": node_execution_id}
+        if stream and after_sequence:
+            params["after_sequence"] = str(after_sequence)
         return requests.get(
             url,
             headers=headers,
-            params={"node_execution_id": node_execution_id},
+            params=params,
             stream=stream,
             timeout=(5, 60 if stream else 5),
             allow_redirects=False,

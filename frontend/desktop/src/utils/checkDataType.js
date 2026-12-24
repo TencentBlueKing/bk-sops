@@ -136,13 +136,22 @@ export const getDefaultValueFormat = (scheme) => {
     return valueFormat
 }
 
+// 画布和输出标题按 AIDev 输入参数识别智能体，仅用于展示。
+export const isAgentComponent = (component) => {
+    if (component?.code !== 'remote_plugin' || !component.data) return false
+    return ['command', 'input', 'session_code', 'chat_history', 'context', 'execute_kwargs']
+        .every(key => Object.prototype.hasOwnProperty.call(component.data, key))
+}
+
 /**
  * 格式化pipelineTree的数据，只输出一部分数据
- * @params {Object} data  需要格式化的pipelineTree
+ * @param {String} mode  画布模式
+ * @param {Object} data  需要格式化的 pipelineTree
  * @return {Object} {lines（线段连接）, locations（节点默认都被选中）, branchConditions（分支条件）}
  */
 export const formatCanvasData = (mode, data) => {
     const { line, location, gateways, activities } = data
+    const nodeState = mode === 'execute' ? { checked: true, ready: true } : { status: '' }
     const branchConditions = {}
     for (const gKey in gateways) {
         const item = gateways[gKey]
@@ -157,8 +166,14 @@ export const formatCanvasData = (mode, data) => {
     return {
         lines: line,
         locations: location.map(item => {
-            const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-            return { ...item, mode, code, status: '' }
+            const component = item.type === 'tasknode' ? activities[item.id].component : null
+            return {
+                ...item,
+                ...nodeState,
+                mode,
+                code: component?.code || '',
+                isAgent: isAgentComponent(component)
+            }
         }),
         branchConditions
     }
