@@ -41,6 +41,14 @@ export function previewRefreshDelay (detail, current, retry) {
     if (['FINISHED', 'FAILED', 'SKIP'].includes(current.state)) return RETRY_DELAYS[retry]
 }
 
+// 顶部空间有限，优先展示最新一行，长行保留末尾，避免一直看到同一段开头。
+export function latestOutputLine (text = '') {
+    const tail = text.slice(-96).trimEnd()
+    const line = tail.slice(tail.lastIndexOf('\n') + 1).trim().replace(/^#{1,6}\s+/, '')
+    const chars = Array.from(line)
+    return chars.length > 32 ? '…' + chars.slice(-32).join('') : line
+}
+
 export default class OutputStream {
     constructor ({ url, onChange, outputAliases }) {
         this.outputAliases = outputAliases
@@ -130,8 +138,15 @@ export default class OutputStream {
         events.push(Object.freeze(event))
         const isText = ['TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_CHUNK'].includes(event.type)
         const text = target.text + (isText ? event.delta || '' : '')
+        // 引导只保留最近一小段，重放追平前不覆盖当前摘录，正文不拼接思考内容。
+        let { thinking, excerpt = '' } = target
+        const isThought = event.type === 'THINKING_TEXT_MESSAGE_CONTENT'
+        if ((isThought || isText) && event.delta) {
+            excerpt = ((thinking === isThought ? excerpt : '') + event.delta).slice(-96)
+            thinking = isThought
+        }
         if (this.replay) {
-            this.replay.text = text
+            Object.assign(this.replay, { text, thinking, excerpt })
             if (this.replay.newTurn) {
                 if (!text && !(event.type === 'THINKING_TEXT_MESSAGE_CONTENT' && event.delta)) return
             } else if (this.state.text ? text.length < this.state.text.length : events.length < this.state.events.length) {
@@ -139,7 +154,7 @@ export default class OutputStream {
             }
             this.replay = null
         }
-        this.update({ events, text })
+        this.update({ events, text, thinking, excerpt })
     }
 
     update (patch) {
