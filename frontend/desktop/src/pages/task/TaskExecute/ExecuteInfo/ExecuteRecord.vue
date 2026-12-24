@@ -55,7 +55,11 @@
                     :is-ready-status="isReadyStatus"
                     :admin-view="adminView"
                     :outputs="executeInfo.outputsInfo"
-                    :node-detail-config="nodeDetailConfig">
+                    :output-media-types="executeInfo.outputMediaTypes"
+                    :streaming-output="streamingOutput"
+                    :execution-reasoning="executionReasoning"
+                    :node-detail-config="nodeDetailConfig"
+                    @preview-guide="$emit('preview-guide', $event)">
                 </OutputParams>
             </template>
         </template>
@@ -70,6 +74,7 @@
     import NoData from '@/components/common/base/NoData.vue'
     import { TASK_STATE_DICT } from '@/constants/index.js'
     import bus from '@/utils/bus.js'
+    import executionPreview from '@/mixins/executionPreview.js'
     import { mapState } from 'vuex'
     
     export default {
@@ -79,6 +84,7 @@
             OutputParams,
             NoData
         },
+        mixins: [executionPreview],
         props: {
             adminView: {
                 type: Boolean,
