@@ -11,83 +11,73 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from django.test import TestCase
+from datetime import timedelta
+from unittest.mock import patch
 
-from gcloud.tests.mock import *  # noqa
-from gcloud.tests.mock_settings import *  # noqa
-from gcloud.analysis_statistics.tasks import taskflowinstance_post_save_statistics_task
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot
+
+from gcloud.analysis_statistics import tasks
+from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
+from gcloud.core.models import Project
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.analysis_statistics.models import TaskflowStatistics
 
 
-mock.mock._magics.add("__round__")
-
-TEST_TASK_INSTANCE_ID = 1
-
-MOCK_COUNT_TREE_NODES = "gcloud.analysis_statistics.tasks.count_pipeline_tree_nodes"
-
-pipeline = MockPipelineInstance()
-taskflow = MockTaskFlowInstance(id=1, pipeline_instance=pipeline)
-tasktmpl = MockTaskTemplate(id=1)
-
-
+@override_settings(TASK_EXECUTION_TRACE_ENABLED=False)
 class TestTaskflowinstancePostSaveStatistics(TestCase):
-    @mock.patch(TASKINSTANCE_GET, MagicMock(return_value=taskflow))
-    @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=tasktmpl))
-    @mock.patch(CALCULATE_ELAPSED_TIME, MagicMock(return_value=0))
-    @mock.patch(MOCK_COUNT_TREE_NODES, MagicMock(return_value=(1, 1, 1)))
-    @mock.patch(TASKFLOW_STATISTICS_CREATE, MagicMock(return_value=MockQuerySet()))
-    def test_task_success_case_with_created(self):
-        kwargs = {
-            "task_instance_id": TEST_TASK_INSTANCE_ID,
-            "instance_id": pipeline.id,
-            "project_id": taskflow.project.id,
-            "category": tasktmpl.category,
-            "template_id": tasktmpl.pipeline_template.id,
-            "task_template_id": tasktmpl.id,
-            "creator": pipeline.creator,
-            "create_time": pipeline.create_time,
-            "start_time": pipeline.start_time,
-            "finish_time": pipeline.finish_time,
-            "elapsed_time": 0,
-            "create_method": taskflow.create_method,
-            "gateways_total": 1,
-            "subprocess_total": 1,
-            "atom_total": 1,
-        }
-        result = taskflowinstance_post_save_statistics_task(TEST_TASK_INSTANCE_ID, True)
-        TaskFlowInstance.objects.get.assert_called_once_with(id=taskflow.id)
-        TaskTemplate.objects.get.assert_called_once_with(id=tasktmpl.id)
-        TaskflowStatistics.objects.create.assert_called_once_with(**kwargs)
-        self.assertTrue(result)
-
-    @mock.patch(TASKINSTANCE_GET, MagicMock(return_value=taskflow))
-    @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=tasktmpl))
-    @mock.patch(CALCULATE_ELAPSED_TIME, MagicMock(return_value=0))
-    @mock.patch(MOCK_COUNT_TREE_NODES, MagicMock(return_value=(1, 1, 1)))
-    @mock.patch(TASKFLOW_STATISTICS_UPDATE, MagicMock(return_value=MockQuerySet()))
-    def test_task_success_case_without_created(self):
-        kwargs = {
-            "instance_id": pipeline.id,
-            "project_id": taskflow.project.id,
-            "category": tasktmpl.category,
-            "template_id": tasktmpl.pipeline_template.id,
-            "task_template_id": tasktmpl.id,
-            "creator": pipeline.creator,
-            "create_time": pipeline.create_time,
-            "start_time": pipeline.start_time,
-            "finish_time": pipeline.finish_time,
-            "elapsed_time": 0,
-            "create_method": taskflow.create_method,
-            "gateways_total": 1,
-            "subprocess_total": 1,
-            "atom_total": 1,
-        }
-        result = taskflowinstance_post_save_statistics_task(TEST_TASK_INSTANCE_ID, False)
-        TaskFlowInstance.objects.get.assert_called_once_with(id=taskflow.id)
-        TaskTemplate.objects.get.assert_called_once_with(id=tasktmpl.id)
-        TaskflowStatistics.objects.update.assert_called_once_with(
-            task_instance_id=TEST_TASK_INSTANCE_ID, defaults=kwargs
+    def setUp(self):
+        project = Project.objects.create(name="test", bk_biz_id=2)
+        snapshot = Snapshot.objects.create_snapshot({"activities": {}, "gateways": {}})
+        template = PipelineTemplate.objects.create(template_id="tpl", snapshot=snapshot)
+        task_template = TaskTemplate.objects.create(project=project, pipeline_template=template)
+        self.pipeline = PipelineInstance.objects.create(
+            instance_id="root", template=template, execution_snapshot=snapshot
         )
-        self.assertTrue(result)
+        self.task = TaskFlowInstance.objects.create(
+            project=project, pipeline_instance=self.pipeline, template_id=task_template.id, engine_ver=2
+        )
+        self.stats = TaskflowStatistics.objects.filter(task_instance_id=self.task.pk)
+        self.end = timezone.now().replace(microsecond=0)
+
+    def archive(self):
+        PipelineInstance.objects.filter(pk=self.pipeline.pk).update(
+            start_time=self.end - timedelta(seconds=5), finish_time=self.end, is_started=True, is_finished=True
+        )
+        status = {"result": True, "data": {"children": {}}}
+        with patch.object(tasks.TaskCommandDispatcher, "get_task_status", return_value=status):
+            return tasks.pipeline_archive_statistics_task("root")
+
+    def test_duplicate_create_and_update(self):
+        for created in (True, True, False):
+            self.assertTrue(tasks.taskflowinstance_post_save_statistics_task(self.task.pk, created))
+        self.assertEqual(self.stats.count(), 1)
+        self.assertTrue(self.archive())
+        self.assertEqual(self.stats.get().elapsed_time, 5)
+
+    def test_archive_finishes_while_create_is_parsing_snapshot(self):
+        # 归档先落库，再恢复已读取旧状态的创建任务。
+        count = tasks.count_pipeline_tree_nodes
+
+        def interleave(tree):
+            with patch.object(tasks, "count_pipeline_tree_nodes", count):
+                self.assertTrue(self.archive())
+                self.assertEqual(self.stats.get().finish_time, self.end)
+            return count(tree)
+
+        with patch.object(tasks, "count_pipeline_tree_nodes", side_effect=interleave):
+            self.assertTrue(tasks.taskflowinstance_post_save_statistics_task(self.task.pk, True))
+        self.assertEqual(self.stats.get().finish_time, self.end)
+        self.assertEqual(self.stats.get().elapsed_time, 5)
+
+    def test_failed_replacement_preserves_previous_nodes(self):
+        node = TaskflowExecutedNodeStatistics.objects.create(
+            task_instance_id=self.task.pk,
+            instance_id=self.pipeline.pk,
+            instance_create_time=self.end,
+            started_time=self.end,
+        )
+        with patch.object(TaskflowExecutedNodeStatistics.objects, "bulk_create", side_effect=ValueError("write")):
+            self.assertFalse(self.archive())
+        self.assertTrue(TaskflowExecutedNodeStatistics.objects.filter(pk=node.pk).exists())

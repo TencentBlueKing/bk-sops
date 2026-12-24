@@ -140,6 +140,8 @@ class MockTaskFlowInstance(object):
         self.engine_ver = kwargs.get("engine_ver", 1)
         self.pipeline_instance = kwargs.get("pipeline_instance", MagicMock())
         self.template_id = kwargs.get("template_id", 1)
+        self.template_source = kwargs.get("template_source", "project")
+        self.is_child_taskflow = kwargs.get("is_child_taskflow", False)
         self.project = kwargs.get("project", MockProject())
         self.create_method = kwargs.get("create_method", "create_method")
         self.pipeline_instance__id = 1

@@ -22,6 +22,7 @@ from django.views.decorators.http import require_POST
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture, start_options
 from gcloud.apigw.decorators import (
     compact_apigw_response,
     mark_request_whether_is_trust,
@@ -177,6 +178,7 @@ def create_and_start_task(request, template_id, project_id):
 
     # 创建task
     try:
+        captured = capture(request)
         task = TaskFlowInstance.objects.create(
             project=project,
             pipeline_instance=data,
@@ -190,7 +192,7 @@ def create_and_start_task(request, template_id, project_id):
             engine_ver=EngineConfig.objects.get_engine_ver(
                 project_id=project.id, template_id=template_id, template_source=template_source
             ),
-            extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
+            extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys()), **captured}),
         )
     except Exception as e:
         return {"result": False, "message": str(e), "code": err_code.UNKNOWN_ERROR.code}
@@ -221,6 +223,7 @@ def create_and_start_task(request, template_id, project_id):
         kwargs=dict(task_id=task.id, project_id=project.id, username=request.user.username),
         queue=queue,
         routing_key=routing_key,
+        **start_options(request, captured),
     )
     bk_audit_add_event_on_commit(
         username=request.user.username,

@@ -12,6 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 
 
+import json
+
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -19,6 +21,7 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import (
     compact_apigw_response,
     mark_request_whether_is_trust,
@@ -109,6 +112,9 @@ def fast_create_task(request, project_id):
     else:
         taskflow_kwargs["flow_type"] = "common"
         taskflow_kwargs["current_flow"] = "execute_task"
+    captured = capture(request)
+    if captured:
+        taskflow_kwargs["extra_info"] = json.dumps(captured)
     task = TaskFlowInstance.objects.create(**taskflow_kwargs)
     bk_audit_add_event_on_commit(
         username=request.user.username,
