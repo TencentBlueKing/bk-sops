@@ -170,7 +170,7 @@ MIDDLEWARE += (
     "gcloud.core.middlewares.ObjectDoesNotExistExceptionMiddleware",
     "gcloud.iam_auth.middleware.IAMPermissionDeniedMiddleware",
     "pipeline_plugins.middlewares.PluginApiRequestHandleMiddleware",
-    "apigw_manager.apigw.authentication.ApiGatewayJWTGenericMiddleware",  # JWT 认证
+    "gcloud.utils.middleware.ApiGatewayJWTMiddleware",  # JWT 认证
     "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware",  # JWT 透传的应用信息
     # "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware",  # JWT 透传的用户信息
     "gcloud.utils.middleware.ApiGatewayJWTUserMiddleware",
@@ -197,8 +197,10 @@ BK_APP_SECRET = SECRET_KEY
 if env.IS_PAAS_V3 or ENABLE_IPV6 or ENABLE_GSE_V2:
     BK_API_URL_TMPL = env.BK_APIGW_URL_TMPL
 
+# 默认与显式 V4 使用相同的发布检查，保留已迁移的模型。
+IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
+BK_APIGW_NAME = "bk-sops"
 if env.IS_PAAS_V3:
-    BK_APIGW_NAME = "bk-sops"
     BK_APIGW_MANAGER_MAINTAINERS = env.BK_APIGW_MANAGER_MAINTAINERS
 
     api_host = urlparse(env.BKAPP_APIGW_API_HOST)
@@ -209,7 +211,9 @@ if env.IS_PAAS_V3:
     BK_APIGW_CALLBACK_SERVER_HOST = callback_host.netloc
     BK_APIGW_CALLBACK_SERVER_SUB_PATH = callback_host.path.lstrip("/")
 
-    BK_APIGW_RESOURCE_DOCS_ARCHIVE_FILE = os.path.join(BASE_DIR, "gcloud", "apigw", "docs", "apigw-docs.tar.gz")
+    BK_APIGW_RESOURCE_DOCS_ARCHIVE_FILE = os.path.join(
+        BASE_DIR, "gcloud", "apigw", "docs", "apigw-docs.tgz" if IAM_VERSION == "v4" else "apigw-docs.tar.gz"
+    )
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
@@ -262,7 +266,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.22-rc.4"
+STATIC_VERSION = "3.35.22-rc.5"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 # apigw-manager 会按 PEP 440 转换预发布后缀，网关资源版本按 SemVer 校验。
 apigw_base_version, _, apigw_prerelease = STATIC_VERSION.partition("-")
@@ -417,8 +421,6 @@ DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-# 默认与显式 V4 使用相同的发布检查，保留已迁移的模型。
-IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
 BK_IAM_SYSTEM_ID = BK_APP_CODE
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
@@ -427,7 +429,6 @@ BK_IAM_RESOURCE_API_HOST = env.BK_SOPS_HOST
 IAM_V4_BATCH_AUTH_CHUNK_SIZE = 20
 IAM_V4_TENANT_HEADER = "X-Bk-Tenant-Id"
 IAM_V4_REQUEST_TIMEOUT = 10
-IAM_V4_CALLBACK_TOKEN_CACHE_SECONDS = 300
 IAM_V4_MODEL_REGISTRATION_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "system"
 IAM_V4_SYSTEM_MANAGERS = tuple(item.strip() for item in env.BK_APIGW_MANAGER_MAINTAINERS if item.strip())
 

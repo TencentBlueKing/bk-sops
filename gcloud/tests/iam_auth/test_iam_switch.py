@@ -560,7 +560,7 @@ class IAMSwitchTest(TestCase):
         with self.assertRaises(CommandError):
             call_command("register_iam_v4_model", tenant_id="system")
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
     def test_v4_preserves_imported_model_and_handles_missing_system(self, api):
         model, roles = load_models()
@@ -577,7 +577,7 @@ class IAMSwitchTest(TestCase):
     @override_settings(
         IAM_VERSION="v4",
         BK_IAM_SKIP=False,
-        BK_IAM_RESOURCE_API_HOST="https://example.test",
+        BK_API_URL_TMPL="https://{api_name}.example.test",
         IAM_V4_SYSTEM_MANAGERS=("manager",),
     )
     @patch("gcloud.iam_auth.model_registration._api_request")
@@ -613,7 +613,7 @@ class IAMSwitchTest(TestCase):
             call_command("ensure_iam_v4_model")
         self.assertEqual([c.args[0].method for c in api.call_args_list], ["GET"] * 4)
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
     def test_v4_switch_checks_later_pages_before_creating_missing_objects(self, api):
         model, roles = load_models()
@@ -1310,7 +1310,7 @@ class IAMSwitchTest(TestCase):
             user_enter_handler("alice")
             self.assertEqual(queue.call_count, 2)
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
     def test_switch_refuses_mismatched_model_without_writing(self, api):
         model, roles = load_models()

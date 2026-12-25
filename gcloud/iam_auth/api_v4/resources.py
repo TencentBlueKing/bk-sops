@@ -17,7 +17,6 @@ from gcloud.iam_auth.api_v4.serializers import (
     GenerateApplyURLRequestSerializer,
     ListAuthorizedResourceRequestSerializer,
     ListModelObjectRequestSerializer,
-    RetrieveCallbackTokenRequestSerializer,
     RetrieveSystemRequestSerializer,
     UpdateActionRequestSerializer,
     UpdateResourceTypeRequestSerializer,
@@ -159,14 +158,6 @@ class GenerateApplyURLResource(IAMV4BaseResource):
     action = "/api/v1/open/application/permission-apply-urls/"
     method = "POST"
     RequestSerializer = GenerateApplyURLRequestSerializer
-
-
-class RetrieveCallbackTokenResource(IAMV4BaseResource):
-    name = "IAM V4 callback token"
-    action = "/api/v1/open/rbac/model/systems/{system_id}/auth-token/"
-    method = "GET"
-    url_keys = ["system_id"]
-    RequestSerializer = RetrieveCallbackTokenRequestSerializer
 
 
 class CreateSystemResource(IAMV4BaseResource):

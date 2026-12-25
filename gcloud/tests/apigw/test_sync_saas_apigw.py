@@ -147,11 +147,11 @@ class PreReleaseTest(unittest.TestCase):
     callback_key = "A" * 43 + "="
     commands = [
         "migrate",
-        "ensure_iam_v4_model",
         "createcachetable",
         "update_component_models",
         "update_variable_models",
         "sync_saas_apigw",
+        "ensure_iam_v4_model",
         "register_bksops_notice",
         "sync_webhook_events",
         "sync_agent",

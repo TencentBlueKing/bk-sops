@@ -177,6 +177,14 @@ release:
 
 
 grant_permissions:
+{% if settings.IAM_VERSION == "v4" %}
+  - bk_app_code: "bk_iam_v4"
+    grant_dimension: "resource"
+    resource_names: [iam_resource_callback_v4]
+  - bk_app_code: "bk_audit"
+    grant_dimension: "resource"
+    resource_names: [iam_resource_callback_v4]
+{% endif %}
   - bk_app_code: "bk_paas"
     grant_dimension: "resource"
     resource_names:
