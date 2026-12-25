@@ -15,7 +15,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from gcloud.iam_auth.domains import build_iam_v4_api_url
+from gcloud.iam_auth.domains import build_iam_v4_api_url, build_iam_v4_callback_url
 
 
 def validate_settings():
@@ -56,7 +56,7 @@ def validate_settings():
             "BK_IAM_SYSTEM_ID": settings.BK_IAM_SYSTEM_ID,
             "BKIAM_APIGW_NAME": settings.BKIAM_APIGW_NAME,
             "IAM V4 endpoint": build_iam_v4_api_url(),
-            "IAM V4 callback host": getattr(settings, "BK_IAM_RESOURCE_API_HOST", ""),
+            "IAM V4 gateway callback": build_iam_v4_callback_url(),
             "IAM V4 model tenant": getattr(settings, "IAM_V4_MODEL_REGISTRATION_TENANT_ID", ""),
         }
         missing = [name for name, value in required.items() if not value]

@@ -33,7 +33,7 @@ from gcloud.iam_auth.model_registration import (
 from gcloud.iam_auth.model_validation import load_models, validate_models
 
 
-@override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test")
+@override_settings(BK_API_URL_TMPL="https://{api_name}.example.test")
 class BaseModelRegistrationContractTest(SimpleTestCase):
     def setUp(self):
         self.model, self.roles = load_models()
@@ -91,13 +91,13 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
         ):
             self.assertNotIn(v3_field, serialized)
 
-    @override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test/base/")
+    @override_settings(BK_API_URL_TMPL="https://example.test/base/{api_name}/", BK_APIGW_STAGE_NAME="prod")
     def test_system_and_callback_contract_match_current_application(self):
         model, _ = load_models()
         system = model["system"]
         self.assertEqual(system["id"], settings.BK_IAM_SYSTEM_ID)
         self.assertIn(settings.APP_CODE, system["clients"])
-        self.assertEqual(system["callback_url"], "https://sops.example.test/base/iam/resource/api/v4/")
+        self.assertEqual(system["callback_url"], "https://example.test/base/bk-sops/prod/iam/resource/api/v4/")
 
     @override_settings(IAM_V4_SYSTEM_MANAGERS=())
     def test_empty_manager_configuration_is_omitted_from_model(self):
@@ -286,7 +286,7 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
             register_base_model("tenant-a")
 
 
-@override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test")
+@override_settings(BK_API_URL_TMPL="https://{api_name}.example.test")
 @override_settings(IAM_VERSION="v4")
 class MigrationAndRegistrationCommandTest(SimpleTestCase):
     def test_migrations_do_not_write_to_iam(self):

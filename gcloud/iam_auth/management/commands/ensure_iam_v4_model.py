@@ -6,7 +6,7 @@ from gcloud.iam_auth.model_registration import ensure_switch_model
 
 
 class Command(BaseCommand):
-    help = "Validate the V4 model and create only missing systems, resources, actions and roles"
+    help = "Validate the V4 model, create missing objects and migrate the local V4 callback to APIGW"
 
     def handle(self, *args, **options):
         if settings.IAM_VERSION != "v4" or settings.BK_IAM_SKIP:

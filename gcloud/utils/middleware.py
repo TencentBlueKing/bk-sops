@@ -21,6 +21,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.http import JsonResponse
 
 from gcloud.core.utils.sites.open.tenant_tools import set_current_tenant_id
+from gcloud.iam_auth.resource_api_v4.auth import is_gateway_callback
 
 logger = logging.getLogger("root")
 
@@ -131,7 +132,11 @@ class ApiGatewayJWTUserMiddleware:
                 if not header_tenant_id:
                     return JsonResponse({"result": False, "message": "X-Bk-Tenant-Id header is required"}, status=403)
                 allowed_global_apps = _get_cross_tenant_app_codes()
-                if app_code not in allowed_global_apps and not _allow_unlisted_global_apps():
+                if (
+                    app_code not in allowed_global_apps
+                    and not _allow_unlisted_global_apps()
+                    and not is_gateway_callback(request)
+                ):
                     return JsonResponse(
                         {"result": False, "message": "app is not allowed to specify tenant"}, status=403
                     )

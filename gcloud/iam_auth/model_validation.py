@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, ACTIONS, RESOURCE_TYPE_IDS, RESOURCES, RESOURCES_BY_ID
+from gcloud.iam_auth.domains import build_iam_v4_callback_url
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 
 ALLOWED_ROLE_BINDINGS = {
@@ -81,14 +82,13 @@ def load_models():
     base_dir = Path(settings.BASE_DIR)
     with (base_dir / "support-files/iam-v4/roles.json").open(encoding="utf-8") as file:
         roles = json.load(file)
-    callback_host = getattr(settings, "BK_IAM_RESOURCE_API_HOST", "").rstrip("/")
     managers = list(getattr(settings, "IAM_V4_SYSTEM_MANAGERS", ()))
     system = {
         "id": settings.BK_IAM_SYSTEM_ID,
         "name": settings.BK_IAM_SYSTEM_NAME,
         "description": "",
         "clients": [settings.APP_CODE],
-        "callback_url": "{}/iam/resource/api/v4/".format(callback_host) if callback_host else "",
+        "callback_url": build_iam_v4_callback_url(),
     }
     if managers:
         system["managers"] = managers

@@ -1,4 +1,3 @@
-import base64
 import json
 from types import SimpleNamespace
 from unittest import mock
@@ -18,7 +17,6 @@ from gcloud.iam_auth.api_v4.resources import (
     ListAuthorizedResourceResource,
     ListResourceTypeResource,
     ListRoleResource,
-    RetrieveCallbackTokenResource,
     RetrieveSystemResource,
     UpdateActionResource,
     UpdateResourceTypeResource,
@@ -30,7 +28,6 @@ from gcloud.iam_auth.client import IAMV4Client
 from gcloud.iam_auth.domains import build_iam_v4_api_url
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 from gcloud.iam_auth.models import Resource
-from gcloud.iam_auth.resource_api_v4 import auth as callback_auth
 from gcloud.iam_auth.resource_api_v4.dispatcher import resource_callback
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.topology import project_path
@@ -63,10 +60,6 @@ class EndpointAndAuthenticationContractTest(SimpleTestCase):
                 "/api/v1/open/rbac/authorization/systems/{system_id}/relation/authorized-resources/",
             ),
             GenerateApplyURLResource: ("POST", "/api/v1/open/application/permission-apply-urls/"),
-            RetrieveCallbackTokenResource: (
-                "GET",
-                "/api/v1/open/rbac/model/systems/{system_id}/auth-token/",
-            ),
             BatchCreateRoleResource: (
                 "POST",
                 "/api/v1/open/rbac/model/systems/{system_id}/roles/",
@@ -174,7 +167,7 @@ class ClientProtocolContractTest(SimpleTestCase):
                 self.assertEqual(item["attributes"], {"_bk_iam_path_": "/project,2/"})
 
     @mock.patch("gcloud.iam_auth.client._api_request")
-    def test_authorized_resources_and_callback_token_are_strictly_parsed(self, api_request):
+    def test_authorized_resources_are_strictly_parsed(self, api_request):
         client = IAMV4Client()
         api_request.return_value = [{"type": "project", "ids": ["2"]}]
         scope = client.list_authorized_resources("tenant-a", SimpleNamespace(type="user", id="alice"), "project_view")
@@ -184,12 +177,6 @@ class ClientProtocolContractTest(SimpleTestCase):
         with self.assertRaises(IAMV4ProtocolError):
             client.list_authorized_resources("tenant-a", SimpleNamespace(type="user", id="alice"), "flow_view")
         api_request.assert_not_called()
-
-        api_request.return_value = {"auth_token": "callback-token"}
-        self.assertEqual(client.retrieve_callback_token("tenant-a"), "callback-token")
-        api_request.return_value = {"auth_token": ""}
-        with self.assertRaises(IAMV4ProtocolError):
-            client.retrieve_callback_token("tenant-a")
 
     @mock.patch("gcloud.iam_auth.apply_service._api_request")
     def test_apply_url_uses_system_action_payload_and_rejects_missing_url(self, api_request):
@@ -231,23 +218,6 @@ class CallbackEndToEndUnitTest(SimpleTestCase):
             META={"HTTP_X_REQUEST_ID": request_id},
             body=json.dumps(payload).encode(),
         )
-
-    @staticmethod
-    def basic_request(username="bk_iam", token="callback-token", tenant="tenant-a"):
-        encoded = base64.b64encode("{}:{}".format(username, token).encode()).decode()
-        return SimpleNamespace(
-            META={
-                "HTTP_AUTHORIZATION": "Basic {}".format(encoded),
-                "HTTP_X_BK_TENANT_ID": tenant,
-            }
-        )
-
-    @mock.patch("gcloud.iam_auth.resource_api_v4.auth.get_cached_callback_token", return_value="callback-token")
-    def test_callback_basic_auth_accepts_only_bk_iam_and_matching_token(self, get_token):
-        self.assertEqual(callback_auth.authenticate_callback(self.basic_request()), "tenant-a")
-        get_token.assert_called_once_with("tenant-a")
-        with self.assertRaises(callback_auth.CallbackUnauthorized):
-            callback_auth.authenticate_callback(self.basic_request(username="other"))
 
     @mock.patch("gcloud.iam_auth.resource_api_v4.dispatcher.authenticate_callback", return_value="tenant-a")
     def test_list_instance_dispatches_tenant_filter_and_page_and_preserves_request_id(self, unused):

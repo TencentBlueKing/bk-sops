@@ -8,7 +8,6 @@ from gcloud.iam_auth.api_v4.resources import (
     DirectAuthByResourcesResource,
     DirectAuthResource,
     ListAuthorizedResourceResource,
-    RetrieveCallbackTokenResource,
 )
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, RESOURCE_TYPE_IDS, RESOURCES_BY_ID
 from gcloud.iam_auth.exceptions import IAMV4Error, IAMV4ProtocolError, IAMV4Unavailable
@@ -231,13 +230,3 @@ class IAMV4Client:
             },
         )
         return validate_authorized_resources(data, expected_resource_type)
-
-    def retrieve_callback_token(self, tenant_id):
-        data = _api_request(
-            RetrieveCallbackTokenResource(),
-            {"tenant_id": tenant_id, "system_id": self.system_id},
-        )
-        token = data.get("auth_token") if isinstance(data, dict) else None
-        if not isinstance(token, str) or not token:
-            raise IAMV4ProtocolError("callback token response missing data.auth_token")
-        return token

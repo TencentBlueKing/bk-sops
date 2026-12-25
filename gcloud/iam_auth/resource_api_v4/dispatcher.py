@@ -35,10 +35,7 @@ def resource_callback(request):
         return _error(request_id, "TENANT_REQUIRED", "tenant header is required", 400)
     except CallbackUnauthorized:
         logger.warning("IAM V4 callback authentication failed, request_id=%s", request_id)
-        return _error(request_id, "UNAUTHORIZED", "basic authentication failed", 401)
-    except IAMV4Error:
-        logger.error("IAM V4 callback token service failed, request_id=%s", request_id)
-        return _error(request_id, "IAM_UNAVAILABLE", "IAM service unavailable", 503)
+        return _error(request_id, "UNAUTHORIZED", "gateway authentication failed", 401)
 
     try:
         payload = json.loads(request.body)

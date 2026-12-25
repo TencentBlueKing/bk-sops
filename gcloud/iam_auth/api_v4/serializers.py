@@ -75,11 +75,6 @@ class GenerateApplyURLRequestSerializer(StrictSerializer):
     permissions = PermissionApplySerializer(many=True, allow_empty=False)
 
 
-class RetrieveCallbackTokenRequestSerializer(StrictSerializer):
-    tenant_id = serializers.CharField(allow_blank=False)
-    system_id = serializers.CharField(allow_blank=False)
-
-
 class SystemSerializer(StrictSerializer):
     id = serializers.CharField(allow_blank=False)
     name = serializers.CharField(allow_blank=False)
