@@ -279,8 +279,8 @@
 |  source_tag      |    string    |      source_type=component_inputs/component_outputs 时有效，变量的来源标准插件   |
 |  source_info   |   dict  |  source_type=component_inputs/component_outputs 时有效，变量的来源节点信息 |
 
-### MCP 请求说明
+### 精简响应
 
-当请求来源于网关MCP时，以下字段会在响应中被过滤，不会返回：
+MCP 请求默认使用精简响应。其他请求仅在携带 `X-BK-SOPS-Compact: true` 请求头时启用精简响应。
 
-- `data.pipeline_tree` - 流程树信息
+精简响应保留 `data.task_id` 和 `data.task_url`，省略 `data.pipeline_tree`。请求头不改变任务的创建来源。

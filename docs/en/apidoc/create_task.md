@@ -279,8 +279,8 @@ KEY, the format is like ${key}
 |  source_tag   | string   |      source tag and plugin info, which is not empty when source_type is  component_inputs or component_outputs  |
 |  source_info | dict    |        source info about task node ID  |
 
-### MCP Request Notice
+### Compact responses
 
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
 
-- `data.pipeline_tree` - Pipeline tree information
+The response keeps `data.task_id` and `data.task_url` and omits `data.pipeline_tree`. The header does not change the task creation source.

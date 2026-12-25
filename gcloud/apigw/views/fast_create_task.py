@@ -12,6 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 
 
+import json
+
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -19,7 +21,13 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.analysis_statistics.trace_context import capture
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.validators import FastCreateTaskValidator
 from gcloud.apigw.views.utils import logger
 from gcloud.common_template.models import CommonTemplate
@@ -41,7 +49,7 @@ from gcloud.utils.strings import standardize_name
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -83,7 +91,7 @@ def fast_create_task(request, project_id):
         return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )
@@ -104,6 +112,9 @@ def fast_create_task(request, project_id):
     else:
         taskflow_kwargs["flow_type"] = "common"
         taskflow_kwargs["current_flow"] = "execute_task"
+    captured = capture(request)
+    if captured:
+        taskflow_kwargs["extra_info"] = json.dumps(captured)
     task = TaskFlowInstance.objects.create(**taskflow_kwargs)
     bk_audit_add_event_on_commit(
         username=request.user.username,

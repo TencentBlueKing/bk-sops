@@ -18,6 +18,7 @@ import ujson as json
 from django.db import transaction
 from django.db.models import BooleanField, ExpressionWrapper, Q
 from drf_yasg.utils import swagger_auto_schema
+from iam import Action
 from pipeline.models import TemplateScheme
 from rest_framework import permissions, status
 from rest_framework.decorators import action
@@ -40,14 +41,14 @@ from gcloud.core.apis.drf.serilaziers.common_template import (
     CommonTemplateListSerializer,
     CommonTemplateSerializer,
     CreateCommonTemplateSerializer,
-    TopCollectionCommonTemplateSerializer,
     PatchCommonTemplateSerializer,
+    TopCollectionCommonTemplateSerializer,
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudModelViewSet
-from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth import IAMMeta, res_factory
+from gcloud.iam_auth.utils import get_allowed_common_template_ids
 from gcloud.taskflow3.models import TaskConfig
 from gcloud.template_base.domains.template_manager import TemplateManager
-from iam import Action, Request, Resource, Subject
 
 logger = logging.getLogger("root")
 manager = TemplateManager(template_model_cls=CommonTemplate)
@@ -189,34 +190,9 @@ class CommonTemplateViewSet(GcloudModelViewSet):
     @staticmethod
     def _inject_project_based_task_create_action(request, common_template_ids, common_flow_action):
         project_id = request.query_params.get("project_id")
-        if not project_id:
-            return []
-        iam = get_iam_client()
-        system = IAMMeta.SYSTEM_ID
-
-        allowed_template_ids = []
-        for template_id in common_template_ids:
-            resource = [
-                Resource(system, IAMMeta.COMMON_FLOW_RESOURCE, str(template_id), {}),
-                Resource(system, IAMMeta.PROJECT_RESOURCE, str(project_id), {}),
-            ]
-            try:
-                is_allow = iam.is_allowed(
-                    Request(
-                        system=system,
-                        subject=Subject("user", request.user.username),
-                        action=common_flow_action,
-                        resources=resource,
-                        environment=None,
-                    )
-                )
-            except Exception as e:
-                logger.exception(f"[iam_is_allowed]: {e}")
-                is_allow = False
-            if is_allow:
-                allowed_template_ids.append(template_id)
-
-        return allowed_template_ids
+        return get_allowed_common_template_ids(
+            request.user.username, project_id, common_template_ids, common_flow_action
+        )
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()

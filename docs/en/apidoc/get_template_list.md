@@ -2,6 +2,8 @@
 
 Query flow templates list of the business
 
+Only common templates available to this project or all projects are listed. Permissions to create tasks and periodic tasks are evaluated for the common template and the current project together.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -159,8 +161,8 @@ Query flow templates list of the business
 | OfficeApp    | official APPs  |
 | Other        | other     |
 
-### MCP Request Notice
+### Compact responses
 
-When the request comes from gateway MCP, the following fields will be filtered from the response and will not be returned:
+MCP requests always use compact responses. Other requests use compact responses only with the `X-BK-SOPS-Compact: true` header.
 
-- `data.[].auth_actions` - Permission actions list for each template item in the array
+The response omits `auth_actions` from each template.

@@ -136,13 +136,25 @@ export const getDefaultValueFormat = (scheme) => {
     return valueFormat
 }
 
+// 仅用于画布图标和输出标题。任务快照可能只保留已填写的输入，首屏没有插件详情。
+export const isAgentComponent = (component, inputProperties) => {
+    if (component?.code !== 'remote_plugin' || !component.data) return false
+    const { data } = component
+    const fields = ['command', 'input', 'session_code', 'chat_history', 'context', 'execute_kwargs']
+    if (fields.every(key => Object.prototype.hasOwnProperty.call(inputProperties || data, key))) return true
+
+    return /^(ai|aidev)-/.test(data.plugin_code?.value)
+}
+
 /**
  * 格式化pipelineTree的数据，只输出一部分数据
- * @params {Object} data  需要格式化的pipelineTree
+ * @param {String} mode  画布模式
+ * @param {Object} data  需要格式化的 pipelineTree
  * @return {Object} {lines（线段连接）, locations（节点默认都被选中）, branchConditions（分支条件）}
  */
 export const formatCanvasData = (mode, data) => {
     const { line, location, gateways, activities } = data
+    const nodeState = mode === 'execute' ? { checked: true, ready: true } : { status: '' }
     const branchConditions = {}
     for (const gKey in gateways) {
         const item = gateways[gKey]
@@ -157,8 +169,14 @@ export const formatCanvasData = (mode, data) => {
     return {
         lines: line,
         locations: location.map(item => {
-            const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-            return { ...item, mode, code, status: '' }
+            const component = item.type === 'tasknode' ? activities[item.id].component : null
+            return {
+                ...item,
+                ...nodeState,
+                mode,
+                code: component?.code || '',
+                isAgent: isAgentComponent(component)
+            }
         }),
         branchConditions
     }

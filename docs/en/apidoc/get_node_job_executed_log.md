@@ -2,6 +2,8 @@
 
 Get the JOB platform execution log of a task node
 
+Logs are requested from JOB as the current user. The user needs permission to view the task and the corresponding JOB logs.
+
 It supports plugins that submit only one JOB instance (such as fast execute script and execute job), and also plugins that submit multiple JOB instances (such as fast push file and push local files), in which case the logs of all JOB instances are combined (requires component_code to be passed).
 
 #### Interface Parameters

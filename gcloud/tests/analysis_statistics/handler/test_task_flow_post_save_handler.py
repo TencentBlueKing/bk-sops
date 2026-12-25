@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.db import transaction
 from django.test import TestCase
 
 from gcloud.constants import TaskCreateMethod
@@ -29,14 +30,23 @@ class TestTaskFlowPostSaveHandler(TestCase):
         with patch(TASKFLOWINSTANCE_POST_SAVE_STATISTICS_TASK, MagicMock()) as mocked_handler:
             pt = MockPipelineTemplate(id=1, name="pt")
             tmpl = MockTaskTemplate(id=1, pipeline_template=pt)
-            self.taskflow = TaskFlowInstance.objects.create(
-                category=tmpl.category,
-                template_id=TEST_TEMPLATE_ID,
-                template_source="project",
-                create_method=TaskCreateMethod.API.value,
-                create_info=TEST_APP_CODE,
-                flow_type="common",
-                current_flow="execute_task",
-                engine_ver=1,
-            )
+            with self.captureOnCommitCallbacks(execute=True):
+                self.taskflow = TaskFlowInstance.objects.create(
+                    category=tmpl.category,
+                    template_id=TEST_TEMPLATE_ID,
+                    template_source="project",
+                    create_method=TaskCreateMethod.API.value,
+                    create_info=TEST_APP_CODE,
+                    flow_type="common",
+                    current_flow="execute_task",
+                    engine_ver=1,
+                )
+                mocked_handler.assert_not_called()
             mocked_handler.assert_called_once_with(self.taskflow.id, True)
+
+    def test_rollback_skips_statistics(self):
+        with patch(TASKFLOWINSTANCE_POST_SAVE_STATISTICS_TASK) as publish, self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                TaskFlowInstance.objects.create()
+                transaction.set_rollback(True)
+        publish.assert_not_called()

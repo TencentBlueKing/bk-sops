@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import ujson as json
+from django.conf import settings
 from mock import MagicMock, patch
 
 from gcloud import err_code
@@ -172,3 +173,36 @@ class GetNodeJobExecutedLogAPITest(APITest):
         self.assertEqual(data["code"], err_code.CONTENT_NOT_EXIST.code)
         mock_taskflow.has_node.assert_called_once_with(TEST_NODE_ID)
         mock_fetch_log.assert_not_called()
+
+    @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    @patch(TASKINSTANCE_GET)
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_execution_data_for_node")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.get_job_instance_log")
+    @patch("gcloud.apigw.views.get_node_job_executed_log.settings.ESB_GET_CLIENT_BY_USER")
+    def test_external_job_log_uses_caller_and_preserves_denial(self, client, get_log, execution, get_task, get_project):
+        get_task.return_value.has_node.return_value = True
+        execution.return_value = (MagicMock(inputs={}, outputs={"job_inst_id": 7}), None)
+        get_log.return_value = {"result": False, "message": "denied"}
+        response = self.client.get(
+            path=self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_BIZ_CC_ID),
+            data={"node_id": TEST_NODE_ID},
+            HTTP_BK_USERNAME="tester",
+        )
+        client.assert_called_once_with("tester")
+        get_log.assert_called_once()
+        self.assertEqual(get_log.call_args[0][0], client.return_value)
+        data = json.loads(response.content)
+        self.assertFalse(data["result"])
+        self.assertEqual(data["message"], "denied")
+        self.assertEqual(data["logs"], "")
+
+    @patch("gcloud.apigw.views.get_node_job_executed_log_for_inner.fetch_node_job_executed_log")
+    def test_inner_job_log_preserves_system_account(self, fetch):
+        fetch.return_value = {"result": True, "logs": "log"}
+        response = self.client.get(
+            "/apigw/inner/get_node_job_executed_log/",
+            data={"node_id": TEST_NODE_ID, "bk_biz_id": TEST_BIZ_CC_ID},
+            HTTP_BK_USERNAME="tester",
+        )
+        self.assertTrue(json.loads(response.content)["result"])
+        self.assertEqual(fetch.call_args[1]["username"], settings.SYSTEM_USE_API_ACCOUNT)

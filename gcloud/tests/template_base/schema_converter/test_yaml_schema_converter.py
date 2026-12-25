@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import json
 import os
+from unittest.mock import patch
 
 import yaml
 from django.test import TestCase
@@ -146,6 +147,33 @@ class YamlSchemaConverterTestCase(TestCase):
         start_node_id = 1
         ordered_node_ids = self.convert_handler.converter._calculate_nodes_orders(nodes, start_node_id)
         self.assertIn(ordered_node_ids, [[1, 2, 3, 4, 5, 6], [1, 4, 5, 2, 3, 6]])
+
+    def test_repeated_joins_skip_loop_removal(self):
+        nodes = {
+            1: {"last": [], "next": [2, 3]},
+            2: {"last": [1], "next": [4]},
+            3: {"last": [1], "next": [4]},
+            4: {"last": [2, 3], "next": [5, 6]},
+            5: {"last": [4], "next": [7]},
+            6: {"last": [4], "next": [7]},
+            7: {"last": [5, 6], "next": []},
+        }
+        converter = self.convert_handler.converter
+        with patch.object(converter, "_remove_loop_by_bfs", wraps=converter._remove_loop_by_bfs) as remove_loop:
+            self.assertEqual(converter._calculate_nodes_orders(nodes, 1), [1, 3, 2, 4, 6, 5, 7])
+            remove_loop.assert_not_called()
+
+    def test_loop_through_one_branch_of_join(self):
+        # 只有经过节点 3 的路径能识别回边 4 -> 3。
+        nodes = {
+            1: {"last": [], "next": [2, 3]},
+            2: {"last": [1], "next": [4]},
+            3: {"last": [1, 4], "next": [4]},
+            4: {"last": [2, 3], "next": [3, 5]},
+            5: {"last": [4], "next": []},
+        }
+        converter = self.convert_handler.converter
+        self.assertEqual(converter._calculate_nodes_orders(nodes, 1), [1, 3, 2, 4, 5])
 
     def test_converter_convert_constants(self):
         with open("{}/test_yaml_data.yaml".format(self.dir_path)) as infile:

@@ -799,6 +799,21 @@ class YamlSchemaConverter(BaseSchemaConverter):
         return converted_constants, param_constants
 
     @staticmethod
+    def _has_cycle(nodes: dict) -> bool:
+        """用拓扑排序判环，只更新入度副本，保留原有节点和分支顺序。"""
+        in_degree = {node_id: len(node["last"]) for node_id, node in nodes.items()}
+        ready = [node_id for node_id, degree in in_degree.items() if degree == 0]
+        processed = 0
+        while ready:
+            node_id = ready.pop()
+            processed += 1
+            for next_id in nodes[node_id]["next"]:
+                in_degree[next_id] -= 1
+                if in_degree[next_id] == 0:
+                    ready.append(next_id)
+        return processed != len(nodes)
+
+    @staticmethod
     def _remove_loop_by_bfs(nodes: dict, start_node_id: str):
         """去除环状的情况, 会直接修改nodes"""
         node_id_queue = [start_node_id]
@@ -824,8 +839,9 @@ class YamlSchemaConverter(BaseSchemaConverter):
 
     def _calculate_nodes_orders(self, nodes: dict, start_node_id: str):
         """根据节点关系计算出可读性较强的节点顺序列表，考虑分支情况和带环情况"""
-        # 先去除可能成环的边
-        nodes = self._remove_loop_by_bfs(nodes, start_node_id)
+        # 无环流程跳过逐路径去环，避免分支反复汇聚时复制大量路径。
+        if self._has_cycle(nodes):
+            nodes = self._remove_loop_by_bfs(nodes, start_node_id)
         multi_next_node_stack = []
         cur_node_id = start_node_id
         ordered_node_ids = []

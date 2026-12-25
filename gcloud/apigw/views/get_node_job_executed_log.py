@@ -16,10 +16,15 @@ import logging
 from apigw_manager.apigw.decorators import apigw_require
 from bamboo_engine import exceptions as bamboo_exceptions
 from blueapps.account.decorators import login_exempt
-from pipeline.eri.runtime import BambooDjangoRuntime
 from django.views.decorators.http import require_GET
+from pipeline.eri.runtime import BambooDjangoRuntime
 
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.log_auth import get_execution_data_for_node, get_taskflow_for_log, validate_task_node
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
@@ -66,10 +71,17 @@ def _get_component_all_biz_cc_id(inputs):
 
 
 def fetch_node_job_executed_log(
-    node_id, bk_biz_id, target_ip=None, component_code=None, job_scope_type=None, execution_data=None
+    node_id,
+    bk_biz_id,
+    target_ip=None,
+    *,
+    username,
+    component_code=None,
+    job_scope_type=None,
+    execution_data=None,
 ):
     """获取节点JOB执行日志的核心逻辑，供内外接口共用"""
-    client = settings.ESB_GET_CLIENT_BY_USER(settings.SYSTEM_USE_API_ACCOUNT)
+    client = settings.ESB_GET_CLIENT_BY_USER(username)
     if execution_data is None:
         runtime = BambooDjangoRuntime()
         try:
@@ -143,9 +155,7 @@ def fetch_node_job_executed_log(
         if target_ip and not matched_target_ip:
             return {
                 "result": False,
-                "message": "执行历史请求失败: IP:[{}], 不属于该任务的作业实例 | get_node_job_executed_log".format(
-                    target_ip
-                ),
+                "message": "执行历史请求失败: IP:[{}], 不属于该任务的作业实例 | get_node_job_executed_log".format(target_ip),
                 "logs": "",
             }
         return {
@@ -186,7 +196,7 @@ def fetch_node_job_executed_log(
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -209,5 +219,10 @@ def get_node_job_executed_log(request, task_id, project_id):
         return error_response
 
     return fetch_node_job_executed_log(
-        node_id, project.bk_biz_id, target_ip, component_code=component_code, execution_data=execution_data
+        node_id,
+        project.bk_biz_id,
+        target_ip,
+        username=request.user.username,
+        component_code=component_code,
+        execution_data=execution_data,
     )

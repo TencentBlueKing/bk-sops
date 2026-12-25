@@ -2,6 +2,8 @@
 
 获取任务节点的数据
 
+缺少执行快照时无法核对节点路径，接口返回查询失败（`UNKNOWN_ERROR`）。路径与节点不匹配时返回参数错误（`REQUEST_PARAM_INVALID`）。
+
 #### 接口参数
 
 | 字段          |  类型       | 必选   | 描述                                                                                        |
@@ -11,7 +13,7 @@
 |   scope       |   string     |   否   | 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz |
 | node_id        | string     | 是         | 节点 ID                                                                                     |
 | component_code| string     | 是         | 原子编码                                                                                      |
-| subprocess_stack| string   | 否         | 子流程堆栈，json 格式的列表                                                                          |
+| subprocess_stack| string   | 否         | 按从外到内的顺序传入子流程节点 ID，格式为 JSON 数组。 |
 | template_node_id| string   | 否         | 模板节点 ID，传入后可返回节点历史执行时间                                                                    |
 
 ### 请求参数示例

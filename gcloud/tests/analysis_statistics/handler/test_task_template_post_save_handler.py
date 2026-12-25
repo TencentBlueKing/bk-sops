@@ -13,10 +13,11 @@ specific language governing permissions and limitations under the License.
 
 from django.test import TestCase
 
+from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.tasktmpl3.signals import post_template_save_commit
+from gcloud.tests.analysis_statistics.mock_settings import *  # noqa
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
-from gcloud.tests.analysis_statistics.mock_settings import *  # noqa
-from gcloud.tasktmpl3.models import TaskTemplate
 
 
 class TestTaskTemplatePostSaveHandler(TestCase):
@@ -25,4 +26,9 @@ class TestTaskTemplatePostSaveHandler(TestCase):
             self.tasktemplate = TaskTemplate.objects.create(
                 default_flow_type="default_flow_type", executor_proxy="executor_proxy"
             )
+            mocked_handler.assert_not_called()
+            for deleted in (False, True):
+                post_template_save_commit.send(
+                    sender=TaskTemplate, project_id=1, template_id=self.tasktemplate.id, is_deleted=deleted
+                )
             mocked_handler.assert_called_once_with(self.tasktemplate.id)

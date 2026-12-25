@@ -12,12 +12,10 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.test import TestCase
+from pipeline.engine import exceptions as pipeline_exceptions
 
 from gcloud import err_code
 from gcloud.taskflow3.domains.dispatchers.node import NodeCommandDispatcher
-
-from pipeline.engine import exceptions as pipeline_exceptions
-
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 
@@ -86,6 +84,7 @@ class GetNodeDataV1TestCase(TestCase):
             pipeline_instance=pipeline_instance, subprocess_stack=subprocess_stack, username=username
         )
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs=pre_render_outputs,
             component_code=component_code,
             pipeline_instance=pipeline_instance,
@@ -128,10 +127,16 @@ class GetNodeDataV1TestCase(TestCase):
         pipeline_api.get_status_tree.assert_called_once_with(dispatcher.node_id)
         pipeline_api.get_inputs.assert_called_once_with(dispatcher.node_id)
         pipeline_api.get_outputs.assert_called_once_with(dispatcher.node_id)
-        dispatcher._get_node_info.assert_not_called()
+        dispatcher._get_node_info.assert_called_once_with(
+            node_id=dispatcher.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
+        )
         dispatcher._prerender_node_data.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
-            outputs=outputs, component_code=component_code, pipeline_instance=pipeline_instance, subprocess_stack=["1"],
+            node_info=dispatcher._get_node_info.return_value,
+            outputs=outputs,
+            component_code=component_code,
+            pipeline_instance=pipeline_instance,
+            subprocess_stack=["1"],
         )
         self.assertEqual(
             node_data,
@@ -172,10 +177,16 @@ class GetNodeDataV1TestCase(TestCase):
         pipeline_api.get_status_tree.assert_called_once_with(dispatcher.node_id)
         pipeline_api.get_inputs.assert_called_once_with(dispatcher.node_id)
         pipeline_api.get_outputs.assert_called_once_with(dispatcher.node_id)
-        dispatcher._get_node_info.assert_not_called()
+        dispatcher._get_node_info.assert_called_once_with(
+            node_id=dispatcher.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
+        )
         dispatcher._prerender_node_data.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
-            outputs=outputs, component_code=component_code, pipeline_instance=pipeline_instance, subprocess_stack=["1"],
+            node_info=dispatcher._get_node_info.return_value,
+            outputs=outputs,
+            component_code=component_code,
+            pipeline_instance=pipeline_instance,
+            subprocess_stack=["1"],
         )
         self.assertEqual(
             node_data,
@@ -213,9 +224,12 @@ class GetNodeDataV1TestCase(TestCase):
 
         pipeline_api.get_status_tree.assert_called_once_with(dispatcher.node_id)
         pipeline_api.get_activity_histories.assert_called_once_with(node_id=dispatcher.node_id, loop=loop)
-        dispatcher._get_node_info.assert_not_called()
+        dispatcher._get_node_info.assert_called_once_with(
+            node_id=dispatcher.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
+        )
         dispatcher._prerender_node_data.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs={"outputs": "outputs"},
             component_code=component_code,
             pipeline_instance=pipeline_instance,
