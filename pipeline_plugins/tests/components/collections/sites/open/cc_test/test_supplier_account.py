@@ -87,3 +87,8 @@ class SupplierAccountFlowTest(SimpleTestCase):
                     },
                 )
                 self.client_cc.request.assert_not_called()
+
+
+@override_settings(OPEN_VER="enterprise")
+class EnterpriseSupplierAccountFlowTest(SupplierAccountFlowTest):
+    pass
