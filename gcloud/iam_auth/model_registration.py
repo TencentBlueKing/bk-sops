@@ -15,7 +15,6 @@ from gcloud.iam_auth.api_v4.resources import (
     UpdateSystemResource,
 )
 from gcloud.iam_auth.client import _api_request
-from gcloud.iam_auth.domains import IAM_V4_CALLBACK_PATH
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 from gcloud.iam_auth.model_validation import load_models, validate_models
 
@@ -171,12 +170,11 @@ def register_roles(tenant_id):
 
 
 def ensure_switch_model(tenant_id):
-    """Only fill missing objects and migrate our own direct V4 callback."""
+    """Resume interrupted V4 setup without changing any imported object."""
     model, roles = load_models()
     validate_models(model, roles)
     system = model["system"]
     params = {"tenant_id": tenant_id, "system_id": system["id"]}
-    callback_update = None
     current = _api_request(RetrieveSystemResource(), params, allow_not_found=True)
     if current is None:
         _create_system(tenant_id, system)
@@ -187,21 +185,7 @@ def ensure_switch_model(tenant_id):
         if not isinstance(clients, list) or not all(client in clients for client in system["clients"]):
             raise IAMV4ProtocolError("IAM V4 system clients do not include this application")
         if current.get("callback_url") != system["callback_url"]:
-            # 只迁移本环境原来登记的直连地址，保留 IAM 侧名称、描述、客户端和管理员。
-            host = settings.BK_IAM_RESOURCE_API_HOST.rstrip("/")
-            if not host or current.get("callback_url") != host + IAM_V4_CALLBACK_PATH:
-                raise IAMV4ProtocolError("IAM V4 callback_url mismatch")
-            if not current.get("name"):
-                raise IAMV4ProtocolError("IAM V4 system name is missing")
-            callback_update = {
-                **params,
-                "name": current["name"],
-                "description": current.get("description", ""),
-                "clients": clients,
-                "callback_url": system["callback_url"],
-            }
-            if "managers" in current:
-                callback_update["managers"] = current["managers"]
+            raise IAMV4ProtocolError("IAM V4 callback_url mismatch")
 
     # Check all bindings before writing. A role conflict must not leave new resources behind.
     pending = []
@@ -231,8 +215,6 @@ def ensure_switch_model(tenant_id):
 
     for create_resource, key, expected, rows in pending:
         _create_missing(params, create_resource, key, expected, rows)
-    if callback_update:
-        _api_request(UpdateSystemResource(), callback_update)
 
 
 def register_base_model(tenant_id):

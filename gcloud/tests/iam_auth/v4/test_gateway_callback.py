@@ -14,7 +14,6 @@ from django.urls import Resolver404, resolve
 from gcloud.core.models import Project
 from gcloud.core.utils.sites.open.tenant_tools import _thread_locals
 from gcloud.iam_auth.domains import IAM_V4_CALLBACK_PATH
-from gcloud.iam_auth.exceptions import IAMV4ProtocolError
 from gcloud.iam_auth.model_registration import ensure_switch_model
 from gcloud.iam_auth.model_validation import load_models
 from gcloud.iam_auth.resource_api_v4.dispatcher import resource_callback
@@ -156,7 +155,6 @@ class GatewayCallbackTest(TestCase):
 @override_settings(
     BK_API_URL_TMPL="https://{api_name}.example.test/",
     BK_APIGW_STAGE_NAME="stage",
-    BK_IAM_RESOURCE_API_HOST="https://app.example.test/bk-sops/",
 )
 class CallbackRegistrationTest(SimpleTestCase):
     def test_render_gateway_resource_and_grants(self):
@@ -196,33 +194,3 @@ class CallbackRegistrationTest(SimpleTestCase):
         create = api.call_args_list[1]
         self.assertEqual(create.args[0].method, "POST")
         self.assertEqual(create.args[1]["callback_url"], "https://bk-sops.example.test/stage/iam/resource/api/v4/")
-
-    @patch("gcloud.iam_auth.model_registration._api_request")
-    def test_migrate_only_known_direct_callback_after_binding_checks(self, api):
-        model, roles = load_models()
-        current = dict(
-            model["system"],
-            name="remote",
-            description="custom",
-            managers=["alice"],
-            clients=[settings.APP_CODE, "another"],
-            callback_url="https://app.example.test/bk-sops/iam/resource/api/v4/",
-        )
-        groups = [{"count": len(rows), "results": rows} for rows in (model["resource_types"], model["actions"], roles)]
-        api.side_effect = [current, *groups[:2], {"count": 1, "results": [dict(roles[0], actions=[])]}]
-        with self.assertRaises(IAMV4ProtocolError):
-            ensure_switch_model("system")
-        self.assertEqual([call.args[0].method for call in api.call_args_list], ["GET"] * 4)
-        api.reset_mock()
-        api.side_effect = [current, *groups, None]
-        ensure_switch_model("system")
-        self.assertEqual([call.args[0].method for call in api.call_args_list], ["GET"] * 4 + ["PUT"])
-        expected = dict(current, callback_url="https://bk-sops.example.test/stage/iam/resource/api/v4/")
-        self.assertEqual(
-            api.call_args.args[1],
-            {**{k: v for k, v in expected.items() if k != "id"}, "tenant_id": "system", "system_id": current["id"]},
-        )
-        api.reset_mock()
-        api.side_effect = [expected, *groups]
-        ensure_switch_model("system")
-        self.assertEqual([call.args[0].method for call in api.call_args_list], ["GET"] * 4)
