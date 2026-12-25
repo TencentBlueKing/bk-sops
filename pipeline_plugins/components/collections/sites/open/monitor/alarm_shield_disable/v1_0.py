@@ -15,7 +15,7 @@ from functools import partial
 from django.utils import translation
 from django.utils.translation import ugettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import IntItemSchema, StringItemSchema
+from pipeline.core.flow.io import IntItemSchema, ObjectItemSchema, StringItemSchema
 
 from api import BKMonitorClient
 from gcloud.conf import settings
@@ -25,6 +25,12 @@ from pipeline_plugins.base import BasePluginService
 __group_name__ = _("监控平台(Monitor)")
 
 monitor_handle_api_error = partial(handle_api_error, __group_name__)
+
+
+class DisableShieldResultSchema(ObjectItemSchema):
+    @classmethod
+    def _type(cls):
+        return ["object", "string"]
 
 
 class MonitorAlarmShieldDisableService(BasePluginService):
@@ -64,7 +70,18 @@ class MonitorAlarmShieldDisableService(BasePluginService):
     def outputs_format(self):
         return [
             self.OutputItem(
-                name=_("响应内容"), key="data", type="string", schema=StringItemSchema(description=_("解除告警屏蔽的响应内容"))
+                name=_("响应内容"),
+                key="data",
+                type="object",
+                schema=ObjectItemSchema(
+                    description=_("解除告警屏蔽的响应内容"),
+                    property_schemas={
+                        "result": DisableShieldResultSchema(
+                            description=_("成功时为监控平台返回的数据，失败时为错误信息"),
+                            property_schemas={"id": StringItemSchema(description=_("解除屏蔽的屏蔽 ID"))},
+                        ),
+                    },
+                ),
             ),
             self.OutputItem(
                 name=_("状态码"), key="status_code", type="int", schema=IntItemSchema(description=_("解除告警屏蔽的响应状态码"))

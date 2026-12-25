@@ -98,31 +98,6 @@ class BaseJobPushLocalFilesService(JobScheduleService, GetJobTargetServerMixin):
             ),
         ]
 
-    def outputs_format(self):
-        return [
-            self.OutputItem(
-                name=_("总任务数"), key="task_count", type="string", schema=StringItemSchema(description=_("总任务数"))
-            ),
-            self.OutputItem(
-                name=_("上传请求成功数"),
-                key="request_success_count",
-                type="string",
-                schema=StringItemSchema(description=_("上传请求成功数")),
-            ),
-            self.OutputItem(
-                name=_("上传成功数"), key="success_count", type="string", schema=StringItemSchema(description=_("上传成功数"))
-            ),
-            self.OutputItem(
-                name=_("任务id"),
-                key="job_instance_id_list",
-                type="string",
-                schema=StringItemSchema(description=_("任务id")),
-            ),
-            self.OutputItem(
-                name=_("任务url"), key="job_inst_url", type="string", schema=StringItemSchema(description=_("任务url"))
-            ),
-        ]
-
     def get_ip_list(self, data, target_ip_list, executor, biz_cc_id):
         across_biz = data.get_one_of_inputs("job_across_biz", False)
         # 获取 IP

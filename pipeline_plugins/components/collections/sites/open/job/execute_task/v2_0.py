@@ -15,12 +15,11 @@ from functools import partial
 
 from django.utils.translation import ugettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import StringItemSchema
 
 from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 
-from ..base import GetJobHistoryResultMixin, get_job_tagged_ip_dict_complex
+from ..base import GetJobHistoryResultMixin, get_job_tagged_ip_dict_complex, job_tagged_ip_schema
 from .execute_task_base import JobExecuteTaskServiceBase
 
 __group_name__ = _("作业平台(JOB)")
@@ -37,17 +36,10 @@ class JobExecuteTaskService(JobExecuteTaskServiceBase, GetJobHistoryResultMixin)
     def outputs_format(self):
         return super().outputs_format() + [
             self.OutputItem(
-                name=_("JOB执行IP分组"),
+                name=_("JOB 执行 IP 分组"),
                 key="job_tagged_ip_dict",
-                type="string",
-                schema=StringItemSchema(
-                    description=_(
-                        '按照执行结果将 IP 进行分组：1. 使用 job_tagged_ip_dict["value"]["SUCCESS"]["TAGS"]["ALL"]  获取「执行成功」的 IP， '
-                        "ALL 代表所有 IP，可指定分组名获取特定分组的 IP ；"
-                        '2. 使用 job_tagged_ip_dict["value"]["SCRIPT_NOT_ZERO_EXIT_CODE"]["TAGS"]["ALL"]'
-                        " 获取「脚本返回值非零」的 IP"
-                    )
-                ),
+                type="object",
+                schema=job_tagged_ip_schema(grouped=True),
             ),
         ]
 
