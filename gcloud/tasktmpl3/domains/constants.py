@@ -179,36 +179,42 @@ def preview_node_inputs(
     return inputs
 
 
-def _system_constants_to_mako_str(value):
-    """
-    将内置系统变量(_system.xxx)转换为可用于mako渲染统计的变量(_system点xxx)
-    """
-    if isinstance(value, dict):
-        for k, v in value.items():
-            value[k] = _system_constants_to_mako_str(v)
-
-    if isinstance(value, list):
-        for i, v in enumerate(value):
-            value[i] = _system_constants_to_mako_str(v)
-
-    if isinstance(value, str):
-        return value.replace("_system.", "_system点") if "_system." in value else value
-
-    return value
+SYSTEM_CONSTANT_PREFIX = "${_system."
+SYSTEM_REF_IN_TEMPLATE_PATTERN = re.compile(r"(?<!\w)_system\.(\w+)")
 
 
-def _mako_str_to_system_constants(value):
-    """
-    将用于mako渲染统计的变量(_system点xxx)还原为内置系统变量(_system.xxx)
-    """
-    if isinstance(value, str):
-        return value.replace("_system点", "_system.") if "_system点" in value else value
+def _get_system_constant_keys(constants):
+    return {
+        key for key, const in constants.items()
+        if key.startswith(SYSTEM_CONSTANT_PREFIX) or const.get("source_type") == "system"
+    }
 
-    return value
+
+def _extract_references(value, system_constant_keys):
+    """提取 value 中引用的变量名（不含 ${}）"""
+    templates = ConstantTemplate(value).get_templates()
+    refs = set(ConstantTemplate(value).get_reference())
+
+    system_names = {key[2:-1] for key in system_constant_keys}
+    has_system_ref = False
+    for template in templates:
+        for attr in SYSTEM_REF_IN_TEMPLATE_PATTERN.findall(template):
+            has_system_ref = True
+            name = "_system.%s" % attr
+            if name in system_names:
+                refs.add(name)
+
+    # ${_system.xxx} 在 mako 里被解析为根名 _system，上面已按来源 key 统计，需去掉该根名
+    if has_system_ref and "${_system}" not in templates:
+        refs.discard("_system")
+
+    return refs
 
 
 def analysis_pipeline_constants_ref(pipeline_tree):
-    result = {key: {"activities": [], "conditions": [], "constants": []} for key in pipeline_tree.get("constants", {})}
+    constants = pipeline_tree.get("constants", {})
+    result = {key: {"activities": [], "conditions": [], "constants": []} for key in constants}
+    system_constant_keys = _get_system_constant_keys(constants)
 
     def ref_counter(key):
         return result.setdefault("${%s}" % key, {"activities": [], "conditions": [], "constants": []})
@@ -217,19 +223,13 @@ def analysis_pipeline_constants_ref(pipeline_tree):
         if act["type"] == "SubProcess":
             subproc_consts = act.get("constants", {})
             for key, info in subproc_consts.items():
-                value = _system_constants_to_mako_str(info["value"])
-                refs = ConstantTemplate(value).get_reference()
-                for r in refs:
-                    r = _mako_str_to_system_constants(r)
+                for r in _extract_references(info["value"], system_constant_keys):
                     ref_counter(r)["activities"].append(act_id)
 
         elif act["type"] == "ServiceActivity":
             act_data = act.get("component", {}).get("data", {})
             for data_item in act_data.values():
-                value = _system_constants_to_mako_str(data_item["value"])
-                refs = ConstantTemplate(value).get_reference()
-                for r in refs:
-                    r = _mako_str_to_system_constants(r)
+                for r in _extract_references(data_item["value"], system_constant_keys):
                     ref_counter(r)["activities"].append(act_id)
 
     for gateway in pipeline_tree.get("gateways", {}).values():
@@ -237,17 +237,28 @@ def analysis_pipeline_constants_ref(pipeline_tree):
             continue
 
         for condition_id, condition in gateway.get("conditions", {}).items():
-            value = _system_constants_to_mako_str(condition["evaluate"])
-            refs = ConstantTemplate(value).get_reference()
-            for r in refs:
-                r = _mako_str_to_system_constants(r)
+            for r in _extract_references(condition["evaluate"], system_constant_keys):
                 ref_counter(r)["conditions"].append(condition_id)
 
-    for key, const in pipeline_tree.get("constants", {}).items():
-        value = _system_constants_to_mako_str(const.get("value"))
-        refs = ConstantTemplate(value).get_reference()
+    for key, const in constants.items():
+        refs = _extract_references(const.get("value"), system_constant_keys)
+
+        # hide_conditions 处理变量被其他变量引用来控制显示与否的情况
+        hide_conditions = const.get("hide_condition") or []
+        if not isinstance(hide_conditions, (list, tuple)):
+            hide_conditions = []
+        for condition in hide_conditions:
+            if not isinstance(condition, dict):
+                continue
+            condition_key = condition.get("constant_key") or ""
+            if not isinstance(condition_key, str):
+                continue
+            if condition_key.startswith("${") and condition_key.endswith("}"):
+                condition_key = condition_key[2:-1]
+            if condition_key:
+                refs.add(condition_key)
+
         for r in refs:
-            r = _mako_str_to_system_constants(r)
             ref_counter(r)["constants"].append(key)
 
     return result
