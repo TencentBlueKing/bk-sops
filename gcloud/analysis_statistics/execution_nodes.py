@@ -20,10 +20,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from django.conf import settings
-from django.db.models import F
+from django.db.models import Count, F, Q
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.engine.models import History, Status
-from pipeline.eri.models import ExecutionHistory, State
+from pipeline.eri.models import ExecutionHistory, Process, State
 
 from gcloud.core.models import EngineConfig
 from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance, TaskFlowRelation
@@ -132,13 +132,20 @@ def definitions(tree, policy, parent="", depth=0):
             yield from definitions(node["pipeline"], policy, node_id, depth + 1)
 
 
-def exclusive_paths(tree):
-    """仅保留互斥网关所在层的连线，普通流程无需复制拓扑。"""
+def branch_paths(tree):
+    """只保留选择分支所需的拓扑，子流程单独判断。"""
     for node in tree.get("activities", {}).values():
         if node.get("type") == "SubProcess":
-            yield from exclusive_paths(node["pipeline"])
-    exclusive = {key for key, node in tree.get("gateways", {}).items() if node.get("type") == "ExclusiveGateway"}
-    if not exclusive:
+            yield from branch_paths(node["pipeline"])
+    gateways = tree.get("gateways", {})
+    # None 为互斥网关，条件并行记录配对汇聚 ID，旧快照未保存配对时用空串。
+    choices = {}
+    for key, node in gateways.items():
+        if node.get("type") == "ExclusiveGateway":
+            choices[key] = None
+        elif node.get("type") == "ConditionalParallelGateway":
+            choices[key] = node.get("converge_gateway_id") or ""
+    if not choices:
         return
     successors = defaultdict(list)
     incoming = defaultdict(int)
@@ -151,36 +158,153 @@ def exclusive_paths(tree):
         source, target = flow["source"], flow["target"]
         successors[source].append(target)
         incoming[target] += 1
-    yield exclusive, successors, incoming
+    yield choices, successors, incoming, (tree.get("end_event") or {}).get("id")
 
 
-def unvisited_nodes(paths, nodes, executions):
-    """单次互斥选择且能唯一确认已走分支时，排除其他分支到汇聚前的独占节点。"""
+def fork_counts(tasks, paths, grouped, checkpoint):
+    """条件并行每个选中的入口对应一个子进程。按根流程批量查，普通任务不查进程表。"""
+    roots = [
+        tasks[pk].pipeline_instance.instance_id
+        for pk, layers in paths.items()
+        if tasks[pk].engine_ver == EngineConfig.ENGINE_VER_V2
+        and any(
+            join is not None and key in grouped and any(target not in grouped for target in successors[key])
+            for choices, successors, *_ in layers
+            for key, join in choices.items()
+        )
+    ]
+    counts = defaultdict(dict)
+    for batch in batches(roots):
+        rows = (
+            Process.objects.filter(root_pipeline_id__in=batch, parent_id__gt=0)
+            .values("root_pipeline_id", "destination_id")
+            .annotate(
+                total=Count("pk"),
+                finished=Count("pk", filter=Q(dead=True)),
+                # 引擎在到达终点时先结束子进程，再由父进程执行汇聚。
+                # 只有入口就是汇聚点时，子进程的当前位置仍是终点。
+                direct=Count("pk", filter=Q(current_node_id=F("destination_id"))),
+            )
+        )
+        for row in rows:
+            if row["total"] == row["finished"]:
+                counts[row["root_pipeline_id"]][row["destination_id"]] = (row["total"], row["direct"])
+        checkpoint()
+    return counts
+
+
+def single_success(attempts):
+    if len(attempts) != 1:
+        return False
+    attrs = attempts[0].attrs
+    return (
+        attrs["node.status"] == "FINISHED"
+        and attrs["node.loop"] == 1
+        and not attrs["node.retry"]
+        and not attrs["node.skipped"]
+    )
+
+
+def branch_region(targets, successors, incoming, nodes, executions):
+    """从未命中入口推进，所有入边都来自该区域才继续。保留边界以校验实际汇聚位置。"""
+    pending = list(targets)
+    seen = defaultdict(int)
+    region = set()
+    while pending:
+        key = pending.pop()
+        seen[key] += 1
+        if seen[key] != incoming[key] or key in executions or key not in nodes or not successors.get(key):
+            continue
+        region.add(key)
+        pending.extend(successors[key])
+    return region, {key: seen[key] for key in seen.keys() - region}
+
+
+def finished_event(rows):
+    """结束事件仅作为路径证据，不生成节点 Span。"""
+    if len(rows) == 1:
+        row = rows[0]
+        if (
+            row.get("status") == "FINISHED"
+            and row["loop"] == 1
+            and not row["skip"]
+            and not row["retry"]
+            and row["archived_time"]
+            and row["started_time"]
+            and row["archived_time"] >= row["started_time"]
+        ):
+            return row["started_time"]
+
+
+def confirmed_parallel(join, exits, visited, nodes, executions, incoming, forks, started):
+    """用真实分叉数核对全部命中入口，不能由一条分支已执行推断其他分支未走。"""
+    if len(exits) != 1:
+        return False
+    boundary = next(iter(exits))
+    if (
+        (join and join != boundary)
+        or nodes.get(boundary, {}).get("node.type") != "ConvergeGateway"
+        or not single_success(executions.get(boundary, ()))
+        or executions[boundary][0].start < started
+    ):
+        return False
+    # 汇聚点执行过不代表直达边被选中，需单独核对子进程。
+    entries = visited - {boundary}
+    if any(incoming[key] != 1 or key not in executions for key in entries):
+        return False
+    total, direct = forks.get(boundary, (0, 0))
+    return total > 0 and direct <= 1 and (not direct or boundary in visited) and total == len(entries) + direct
+
+
+def confirmed_exclusive(visited, incoming, exits, executions, end, end_time, started):
+    if len(visited) != 1:
+        return False
+    target = next(iter(visited))
+    if incoming[target] == 1:
+        return True
+    if target != end and (not single_success(executions[target]) or executions[target][0].start < started):
+        return False
+    # 除网关的直达边外，汇聚点其他入边必须全来自未走区域。
+    if exits.get(target) != incoming[target] - 1:
+        return False
+    if len(exits) == 1:
+        return True
+    # 内嵌选择可能从旁路提前结束。结束事件还应有且仅有一条来自已走路径的入边。
+    return (
+        len(exits) == 2
+        and target != end
+        and end in exits
+        and exits[end] == incoming[end] - 1
+        and end_time is not None
+        and end_time >= executions[target][0].end
+    )
+
+
+def unvisited_nodes(paths, nodes, executions, grouped, forks):
     skipped = set()
-    for exclusive, successors, incoming in paths:
-        pending = []
-        for gateway in exclusive:
+    for choices, successors, incoming, end in paths:
+        end_time = finished_event(grouped.get(end, ()))
+        for gateway, join in choices.items():
             attempts = executions.get(gateway, ())
-            if len(attempts) != 1:
-                continue
-            attrs = attempts[0].attrs
-            if (
-                attrs["node.status"] != "FINISHED"
-                or attrs["node.loop"] != 1
-                or attrs["node.retry"]
-                or attrs["node.skipped"]
-            ):
+            if not single_success(attempts):
                 continue
             targets = successors[gateway]
-            visited = [target for target in targets if target in executions]
-            if len(visited) == 1 and incoming[visited[0]] == 1:
-                pending.extend(targets)
-        while pending:
-            key = pending.pop()
-            if key in executions or key in skipped or key not in nodes or incoming[key] != 1:
+            if len(targets) < 2 or len(set(targets)) != len(targets):
                 continue
-            skipped.add(key)
-            pending.extend(successors[key])
+            visited = {key for key in targets if key in executions}
+            if not visited and end in targets and end_time and end_time >= attempts[0].end:
+                visited.add(end)
+            if not visited or len(visited) == len(targets):
+                continue
+            region, exits = branch_region(set(targets) - visited, successors, incoming, nodes, executions)
+            if join is None:
+                confirmed = confirmed_exclusive(visited, incoming, exits, executions, end, end_time, attempts[0].end)
+            else:
+                confirmed = confirmed_parallel(
+                    join, exits, visited, nodes, executions, incoming, forks, attempts[0].end
+                )
+            if confirmed:
+                skipped.update(region)
     # definitions 按父容器在前的顺序生成，未进入的子流程内也不会执行。
     if skipped:
         for key, attrs in nodes.items():
@@ -352,7 +476,7 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
             snapshot = instance._meta.get_field("execution_snapshot")
             release = pk != root.pk or not snapshot.is_cached(instance)
             nodes_by_task[pk] = dict(definitions(instance.execution_data, policy))
-            paths[pk] = list(exclusive_paths(instance.execution_data))
+            paths[pk] = list(branch_paths(instance.execution_data))
             # 执行快照含完整插件参数，后续只需节点定义和状态。
             if release:
                 snapshot.delete_cached_value(instance)
@@ -368,13 +492,20 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
             checkpoint()
         if row["started_time"] or row["archived_time"]:
             grouped[row["node_id"]].append(row)
+    forks = fork_counts(tasks, paths, grouped, checkpoint)
     executions = {}
     unknown_nodes = unvisited = 0
     empty_root = False
     for pk in list(nodes_by_task):
         definitions_for_task = nodes_by_task.pop(pk)
         executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes, checkpoint)
-        skipped = unvisited_nodes(paths.pop(pk), definitions_for_task, executions[pk])
+        skipped = unvisited_nodes(
+            paths.pop(pk),
+            definitions_for_task,
+            executions[pk],
+            grouped,
+            forks.get(tasks[pk].pipeline_instance.instance_id, {}),
+        )
         unvisited += len(skipped)
         unknown_nodes += len(definitions_for_task) - len(executions[pk]) - len(skipped)
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
