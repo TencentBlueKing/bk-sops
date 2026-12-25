@@ -167,18 +167,37 @@ def build_spans(task, context, resource, collected=None):
         attempts = list(collect_attempts(task, completeness, policy))
     else:
         attempts, completeness = collected
+    context_reason = None
     if context.get("start_unconfirmed"):
-        completeness["async_task.context_complete"] = False
+        context_reason = "start_unconfirmed"
     elif task.create_method == "clocked":
         known_source = context.get("source") not in (None, "unknown")
         completeness["async_task.context_complete"] = known_source and context.get("planned_ms") is not None
+        if not completeness["async_task.context_complete"]:
+            context_reason = "clocked_context_missing"
     if agent_expected:
         identified = bool(context.get("agent") and context.get("executor"))
         completeness["async_task.agent_identified"] = identified
-        if not identified or not context.get("upstream"):
-            completeness["async_task.context_complete"] = False
-    if not completeness.get("async_task.context_complete", True) and completeness["async_task.data_complete"]:
-        completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
+        if not identified:
+            context_reason = context_reason or "agent_unidentified"
+        elif not context.get("upstream"):
+            context_reason = context_reason or "upstream_missing"
+    if context_reason:
+        completeness["async_task.context_complete"] = False
+        if completeness["async_task.data_complete"]:
+            completeness.update({"async_task.data_complete": False, "async_task.data_completeness": "unknown"})
+
+    # 仅汇总携带一个固定枚举。已证实的缺口优先，其他问题仍可从计数和上下文字段组合查询。
+    if completeness.get("async_task.missing_child_count"):
+        reason = "missing_child"
+    elif completeness.get("async_task.missing_node_count"):
+        reason = "missing_execution"
+    elif context_reason:
+        reason = context_reason
+    elif completeness.get("async_task.unknown_node_count"):
+        reason = "node_path_unconfirmed"
+    else:
+        reason = None
     for attempt in attempts:
         state = attempt.attrs["node.status"]
         yield span(
@@ -196,6 +215,7 @@ def build_spans(task, context, resource, collected=None):
     duration = effective_ms(attempts, start, end, policy["excluded"]) if success else 0
     fields = {
         **completeness,
+        "async_task.unknown_reason": reason,
         # 上游父 Span 可能已过预聚合窗口，原始汇总仍可直接回查调用方。
         "async_task.upstream_trace_id": context.get("trace_id") if context.get("upstream") else None,
         "async_task.upstream_span_id": context.get("parent_id") if context.get("upstream") else None,
