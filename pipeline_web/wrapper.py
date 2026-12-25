@@ -436,12 +436,13 @@ class PipelineTemplateWebWrapper(object):
                 draw_pipeline(tree)
 
     @classmethod
-    def import_templates(cls, template_data, override=False, tid_to_reuse=None):
+    def import_templates(cls, template_data, override=False, tid_to_reuse=None, create_only=()):
         """
         导入模板数据
         @param template_data: 模板数据
         @param override: 是否复用数据中的模板 ID
         @param tid_to_reuse: 能够重用的模板 ID
+        @param create_only: 仅校验了新建权限的版本，若被并发导入占用则回滚，不能转为更新
         @return: 模板导入后模板数据旧 ID -> 新 ID 的映射
         """
         template_data_copy = copy.deepcopy(template_data)
@@ -644,7 +645,10 @@ class PipelineTemplateWebWrapper(object):
                 if tid in referenced:
                     cls._update_or_create_version_single(tid, template)
                 defaults = cls._kwargs_for_template_dict(template_dict, include_str_id=False)
-                pipeline_template, _ = PipelineTemplate.objects.update_or_create(template_id=tid, defaults=defaults)
+                if tid in create_only:
+                    pipeline_template = PipelineTemplate.objects.create(template_id=tid, **defaults)
+                else:
+                    pipeline_template, _ = PipelineTemplate.objects.update_or_create(template_id=tid, defaults=defaults)
                 saved[tid] = pipeline_template
                 temp_id_old_to_new[template_dict.get("old_id", tid)] = tid
 
