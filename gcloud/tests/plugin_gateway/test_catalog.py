@@ -558,6 +558,15 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
         self.assertEqual(detail["outputs"][0]["type"], "list")
         self.assertEqual(detail["outputs"][0]["desc"], "成功主机")
         self.assertEqual(detail["outputs"][0]["description"], "成功主机")
+        detail["output_schema"]["properties"]["hosts"]["items"].clear()
+        self.assertEqual(hosts["items"], {"$ref": "#/definitions/Host"})
+        self.assertEqual(detail["outputs"][0]["schema"], hosts)
+
+        for properties in (None, [], ["invalid"]):
+            get_detail.return_value = {"outputs": {"properties": properties}}
+            detail = PluginGatewayCatalogService.get_plugin_detail(self.request, "demo", version="1.0")
+            self.assertEqual(detail["outputs"], [])
+            self.assertEqual(detail["output_schema"], {"properties": properties})
 
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService._get_plugin_detail_schema")
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService.get_plugin_reference")

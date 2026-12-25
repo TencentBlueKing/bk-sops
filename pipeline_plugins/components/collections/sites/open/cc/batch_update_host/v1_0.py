@@ -157,7 +157,10 @@ class CCBatchUpdateHostService(BasePluginService, CCPluginIPMixin):
     def outputs_format(self):
         return [
             self.OutputItem(
-                name=_("不合法的IP"), key="invalid_ip", type="string", schema=StringItemSchema(description=_("不合法的IP"))
+                name=_("不合法的IP"),
+                key="invalid_ip",
+                type="string",
+                schema=StringItemSchema(description=_("兼容旧模板的保留字段，当前版本仅在错误信息中报告 IP 查询失败")),
             ),
         ]
 

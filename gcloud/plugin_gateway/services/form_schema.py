@@ -54,7 +54,10 @@ def convert_json_schema_fields(schema, required=None, *, include_schema=False):
 
     required_fields = set(required if required is not None else schema.get("required") or [])
     fields = []
-    for key, field_schema in (schema.get("properties") or {}).items():
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return []
+    for key, field_schema in properties.items():
         field_schema = field_schema if isinstance(field_schema, dict) else {}
         field = _build_uniform_field(
             key=key,

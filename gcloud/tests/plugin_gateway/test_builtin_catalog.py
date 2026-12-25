@@ -31,6 +31,25 @@ class TestBuiltinOutputs(TestCase):
         self.assertTrue(row["properties"]["cc_transfer_host_ip"]["description"])
         self.assertEqual(schemas["transfer_host_module_failed"]["items"]["type"], "string")
 
+    def test_monitor_and_nodeman_output_variants(self):
+        from pipeline_plugins.components.collections.sites.open.monitor.alarm_shield_disable.v1_0 import (
+            MonitorAlarmShieldDisableService,
+        )
+        from pipeline_plugins.components.collections.sites.open.nodeman.plugin_operate.v2_0 import (
+            NodemanPluginOperateService,
+        )
+
+        monitor = {field.key: field.schema.as_dict() for field in MonitorAlarmShieldDisableService().outputs_format()}
+        self.assertEqual(monitor["data"]["type"], "object")
+        result = monitor["data"]["properties"]["result"]
+        self.assertEqual(result["type"], ["object", "string"])
+        self.assertTrue(result["properties"]["id"]["description"])
+        nodeman = {field.key: field.as_dict() for field in NodemanPluginOperateService().outputs_format()}
+        self.assertEqual(nodeman["job_id"]["type"], "int")
+        self.assertEqual(nodeman["job_id"]["schema"]["type"], ["integer", "string"])
+        self.assertEqual(nodeman["job_url"]["schema"]["type"], ["string", "array"])
+        self.assertEqual(nodeman["job_url"]["schema"]["items"]["type"], "string")
+
     def test_job_batch_outputs_follow_version(self):
         from pipeline_plugins.components.collections.sites.open.job.fast_push_file.v2_0 import (
             JobFastPushFileService as PushV2,

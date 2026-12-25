@@ -86,11 +86,7 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
                 name=_("JOB全局变量"),
                 key="log_outputs",
                 type="object",
-                schema=JobLogOutputSchema(
-                    description=_(
-                        "输出日志中提取的全局变量，日志中形如 <SOPS_VAR>key:val</SOPS_VAR> 的变量会被提取到 log_outputs['key'] 中，值为 val"
-                    ),
-                ),
+                schema=JobLogOutputSchema(description=_("兼容旧模板的保留字段，文本上传不提取日志变量")),
             ),
             self.OutputItem(
                 name=_("JOB任务ID"),
