@@ -309,8 +309,13 @@ def report(task):
     context = read_context(task.extra_info)
     if task.create_method in GATEWAY_CREATE_METHODS and not context.get("start_source"):
         # 短任务可能在启动者回写前归档。仅在此场景重读，不等待、不猜测启动者。
-        task.refresh_from_db(fields=["extra_info"])
-        context = read_context(task.extra_info)
+        try:
+            task.refresh_from_db(fields=["extra_info"])
+        except task.DoesNotExist:
+            # 采集期间已归档删除，沿用已知创建方及下方的启动未确认处理。
+            pass
+        else:
+            context = read_context(task.extra_info)
         if not context.get("start_source"):
             context = {"source": task.create_method, "creator_app": context.get("caller"), "start_unconfirmed": True}
     context["classification"] = policy

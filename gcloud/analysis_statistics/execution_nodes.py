@@ -161,7 +161,7 @@ def branch_paths(tree):
     yield choices, successors, incoming, (tree.get("end_event") or {}).get("id")
 
 
-def fork_counts(tasks, paths, grouped, checkpoint):
+def fork_evidence(tasks, paths, grouped, checkpoint):
     """条件并行每个选中的入口对应一个子进程。按根流程批量查，普通任务不查进程表。"""
     roots = [
         tasks[pk].pipeline_instance.instance_id
@@ -174,23 +174,26 @@ def fork_counts(tasks, paths, grouped, checkpoint):
         )
     ]
     counts = defaultdict(dict)
+    positions = defaultdict(set)
     for batch in batches(roots):
         rows = (
             Process.objects.filter(root_pipeline_id__in=batch, parent_id__gt=0)
-            .values("root_pipeline_id", "destination_id")
-            .annotate(
-                total=Count("pk"),
-                finished=Count("pk", filter=Q(dead=True)),
-                # 引擎在到达终点时先结束子进程，再由父进程执行汇聚。
-                # 只有入口就是汇聚点时，子进程的当前位置仍是终点。
-                direct=Count("pk", filter=Q(current_node_id=F("destination_id"))),
-            )
+            .values_list("root_pipeline_id", "destination_id", "current_node_id")
+            .annotate(total=Count("pk"), finished=Count("pk", filter=Q(dead=True)))
         )
-        for row in rows:
-            if row["total"] == row["finished"]:
-                counts[row["root_pipeline_id"]][row["destination_id"]] = (row["total"], row["direct"])
+        for root, join, current, count, finished in rows.iterator():
+            if current:
+                positions[root].add(current)
+            # 任何一组仍有活动进程，整个汇聚点都不能用于推断。
+            previous = counts[root].get(join, (0, 0))
+            if previous is None or count != finished:
+                counts[root][join] = None
+                continue
+            total, direct = previous
+            # 引擎在到达终点时先结束子进程，只有直达汇聚时当前位置仍是终点。
+            counts[root][join] = (total + count, direct + (count if current == join else 0))
         checkpoint()
-    return counts
+    return counts, positions
 
 
 def single_success(attempts):
@@ -252,16 +255,33 @@ def confirmed_parallel(join, exits, visited, nodes, executions, incoming, forks,
     entries = visited - {boundary}
     if any(incoming[key] != 1 or key not in executions for key in entries):
         return False
-    total, direct = forks.get(boundary, (0, 0))
+    total, direct = forks.get(boundary) or (0, 0)
     return total > 0 and direct <= 1 and (not direct or boundary in visited) and total == len(entries) + direct
 
 
-def confirmed_exclusive(visited, incoming, exits, executions, end, end_time, started):
-    if len(visited) != 1:
+def observed_shared_path(visited, incoming, exits, executions, successors, started):
+    """互斥出口既有独占入口，又有直达共享节点时，沿已执行的单一路径核实汇合。"""
+    entries = [key for key in visited if incoming[key] == 1]
+    if len(entries) != 1:
         return False
-    target = next(iter(visited))
-    if incoming[target] == 1:
-        return True
+    current = entries[0]
+    shared = next(iter(visited - {current}))
+    # 共享节点应仅有直达边、已走路径末边和未走区域的出边。
+    if exits != {shared: incoming[shared] - 2}:
+        return False
+    while True:
+        attempts = executions.get(current, ())
+        if not single_success(attempts) or attempts[0].start < started:
+            return False
+        if current == shared:
+            return True
+        if incoming[current] != 1 or len(successors[current]) != 1:
+            return False
+        started = attempts[0].end
+        current = successors[current][0]
+
+
+def inferred_direct_exit(target, incoming, exits, executions, end, end_time, started):
     if target != end and (not single_success(executions[target]) or executions[target][0].start < started):
         return False
     # 除网关的直达边外，汇聚点其他入边必须全来自未走区域。
@@ -280,8 +300,15 @@ def confirmed_exclusive(visited, incoming, exits, executions, end, end_time, sta
     )
 
 
-def unvisited_nodes(paths, nodes, executions, grouped, forks):
+def unvisited_nodes(paths, nodes, executions, grouped, forks, positions):
     skipped = set()
+    inferred = False
+    # 子进程停在容器内部，也能证明进入过该容器。每个祖先只补一次。
+    for key in tuple(positions):
+        parent = nodes.get(key, {}).get("node.parent_id")
+        while parent and parent not in positions:
+            positions.add(parent)
+            parent = nodes[parent]["node.parent_id"]
     for choices, successors, incoming, end in paths:
         end_time = finished_event(grouped.get(end, ()))
         for gateway, join in choices.items():
@@ -297,12 +324,25 @@ def unvisited_nodes(paths, nodes, executions, grouped, forks):
             if not visited or len(visited) == len(targets):
                 continue
             region, exits = branch_region(set(targets) - visited, successors, incoming, nodes, executions)
-            if join is None:
-                confirmed = confirmed_exclusive(visited, incoming, exits, executions, end, end_time, attempts[0].end)
-            else:
+            # 即使分叉数吻合，进程位置也可能证明缺记录的分支执行过。
+            if not region or not positions.isdisjoint(region):
+                continue
+            if join is not None:
                 confirmed = confirmed_parallel(
                     join, exits, visited, nodes, executions, incoming, forks, attempts[0].end
                 )
+            elif len(visited) == 2:
+                confirmed = observed_shared_path(visited, incoming, exits, executions, successors, attempts[0].end)
+            elif len(visited) == 1:
+                target = next(iter(visited))
+                confirmed = incoming[target] == 1
+                if not confirmed:
+                    confirmed = inferred_direct_exit(
+                        target, incoming, exits, executions, end, end_time, attempts[0].end
+                    )
+                    inferred = inferred or confirmed
+            else:
+                continue
             if confirmed:
                 skipped.update(region)
     # definitions 按父容器在前的顺序生成，未进入的子流程内也不会执行。
@@ -310,7 +350,7 @@ def unvisited_nodes(paths, nodes, executions, grouped, forks):
         for key, attrs in nodes.items():
             if key not in executions and attrs.get("node.parent_id") in skipped:
                 skipped.add(key)
-    return skipped
+    return skipped, inferred
 
 
 def batches(keys):
@@ -492,20 +532,24 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
             checkpoint()
         if row["started_time"] or row["archived_time"]:
             grouped[row["node_id"]].append(row)
-    forks = fork_counts(tasks, paths, grouped, checkpoint)
+    forks, positions = fork_evidence(tasks, paths, grouped, checkpoint)
+    branch_inferred = False
     executions = {}
     unknown_nodes = unvisited = 0
     empty_root = False
     for pk in list(nodes_by_task):
         definitions_for_task = nodes_by_task.pop(pk)
         executions[pk] = task_attempts(tasks[pk], definitions_for_task, grouped, missing_nodes, checkpoint)
-        skipped = unvisited_nodes(
+        root_id = tasks[pk].pipeline_instance.instance_id
+        skipped, inferred = unvisited_nodes(
             paths.pop(pk),
             definitions_for_task,
             executions[pk],
             grouped,
-            forks.get(tasks[pk].pipeline_instance.instance_id, {}),
+            forks.get(root_id, {}),
+            positions.pop(root_id, set()),
         )
+        branch_inferred = branch_inferred or inferred
         unvisited += len(skipped)
         unknown_nodes += len(definitions_for_task) - len(executions[pk]) - len(skipped)
         if definitions_for_task and not executions[pk] and tasks[pk].pipeline_instance.is_finished:
@@ -586,6 +630,7 @@ def collect_attempts(root, completeness=None, policy=None, checkpoint=None):
                 "async_task.data_completeness": quality,
                 "async_task.unknown_node_count": unknown_nodes,
                 "async_task.unvisited_node_count": unvisited,
+                "async_task.branch_inferred": branch_inferred,
                 "async_task.missing_child_count": missing_count,
                 "async_task.missing_node_count": len(missing_nodes),
             }
