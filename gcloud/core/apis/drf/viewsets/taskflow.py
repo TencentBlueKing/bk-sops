@@ -69,7 +69,7 @@ from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
-from gcloud.taskflow3.domains.task_count import count_task_tabs, invalidate_task_tabs, use_task_tabs, visible_tasks
+from gcloud.taskflow3.domains.task_count import count_task_tabs, preview_task_count, use_task_tabs
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance, TaskFlowRelation, TimeoutNodeConfig
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
@@ -208,9 +208,9 @@ class TaskFlowFilterSet(FilterSet):
 
 
 class TaskTabCountFilterSet(TaskFlowFilterSet):
-    # 仅在普通标签聚合时使用，创建方式由条件聚合处理，其他过滤条件沿用原接口。
+    # 仅用于已校验的普通主任务标签，以下两个条件由预览和聚合分别处理。
     class Meta(TaskFlowFilterSet.Meta):
-        exclude = ["create_method"]
+        exclude = ["create_method", "is_child_taskflow"]
 
 
 class TaskFlowInstancePermission(IamPermission, IAMMixin):
@@ -276,7 +276,9 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
 
 class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, generics.DestroyAPIView):
     serializer_class = TaskFlowInstanceSerializer
-    queryset = visible_tasks().order_by("-id")
+    queryset = TaskFlowInstance.objects.filter(
+        pipeline_instance__isnull=False, is_deleted=Value(0), pipeline_instance__is_expired=False
+    ).order_by("-id")
     iam_resource_helper = ViewSetResourceHelper(resource_func=res_factory.resources_for_task_obj, actions=TASK_ACTIONS)
     filter_class = TaskFlowFilterSet
     permission_classes = [permissions.IsAuthenticated, TaskFlowInstancePermission]
@@ -389,8 +391,14 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
             return Response({"count": self._get_queryset(request).count()})
 
         self.filter_class = TaskTabCountFilterSet
-        queryset = self._get_queryset(request)
-        return Response({"count": count_task_tabs(request, queryset, self.task_count_days)})
+        # 显式等值条件使 MySQL 能按现有项目、删除、子任务联合索引倒序取 ID。
+        queryset = self._get_queryset(request).filter(is_child_taskflow=Value(0))
+        if request.query_params["count_mode"] == "preview":
+            method = request.query_params.get("create_method")
+            if method:
+                queryset = queryset.filter(create_method=method)
+            return Response(preview_task_count(queryset, self.paginator.get_limit(request)))
+        return Response(count_task_tabs(request, queryset, self.task_count_days))
 
     @staticmethod
     def _inject_template_related_info(request, data):
@@ -498,7 +506,6 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
         serializer.validated_data["template_id"] = template.id
         # create taskflow
         serializer.save()
-        invalidate_task_tabs(self.request.user, serializer.instance.project_id)
         # crete auto retry strategy
         arn_creator = AutoRetryNodeStrategyCreator(
             taskflow_id=serializer.instance.id, root_pipeline_id=pipeline_instance.instance_id
@@ -543,7 +550,6 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
                 return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)
         origin_data = get_audit_snapshot(IAMMeta.TASK_RESOURCE, instance)
         self.perform_destroy(instance)
-        invalidate_task_tabs(request.user, instance.project_id)
         # 记录操作流水
         operate_record_signal.send(
             sender=RecordType.task.name,

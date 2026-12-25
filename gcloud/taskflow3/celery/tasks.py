@@ -35,7 +35,6 @@ from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED, CmsiSender, sen
 from gcloud.taskflow3.domains.callback import TaskCallBacker
 from gcloud.taskflow3.domains.dispatchers.node import NodeCommandDispatcher
 from gcloud.taskflow3.domains.node_timeout_strategy import node_timeout_handler
-from gcloud.taskflow3.domains.task_count import refresh_task_tabs
 from gcloud.taskflow3.models import (
     AutoRetryNodeStrategy,
     EngineConfig,
@@ -48,11 +47,6 @@ from gcloud.utils import crypto
 logger = logging.getLogger("celery")
 
 HOST_NAME = socket.gethostname()
-
-
-@task(ignore_result=True)
-def refresh_task_tab_counts(key, project_id, days, token):
-    refresh_task_tabs(key, project_id, days, token)
 
 
 @task

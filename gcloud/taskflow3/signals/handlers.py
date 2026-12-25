@@ -18,7 +18,6 @@ import logging
 from bamboo_engine import states as bamboo_engine_states
 from bk_monitor_report.reporter import MonitorReporter
 from django.conf import settings
-from django.db.models.signals import post_save
 from django.dispatch import receiver
 from pipeline.core.pipeline import Pipeline
 from pipeline.engine.signals import activity_failed, pipeline_end, pipeline_revoke
@@ -44,7 +43,6 @@ from gcloud.taskflow3.celery.tasks import (
     task_callback,
 )
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
-from gcloud.taskflow3.domains.task_count import mark_task_tabs_changed
 from gcloud.taskflow3.models import (
     AutoRetryNodeStrategy,
     EngineConfig,
@@ -57,12 +55,6 @@ from gcloud.taskflow3.utils import add_node_name_to_status_tree
 from gcloud.utils.json import safe_for_json
 
 logger = logging.getLogger("celery")
-
-
-@receiver(post_save, sender=TaskFlowInstance)
-def mark_created_task_tabs(sender, instance, created, raw=False, **kwargs):
-    if created and not raw and not instance.is_child_taskflow and not instance.is_deleted:
-        mark_task_tabs_changed(instance.project_id, instance.create_method)
 
 
 def _finish_taskflow_and_send_signal(instance_id, sig, task_success=False):

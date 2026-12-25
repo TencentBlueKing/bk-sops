@@ -82,7 +82,13 @@ class TestTaskInstanceView(
     def test_task_count_tabs_match_original_filters(self):
         project_id = self.test_project.id
         url = self.task_url + "task_count/"
-        params = {"project__id": project_id, "is_child_taskflow": "false", "limit": 15, "offset": 0}
+        params = {
+            "project__id": project_id,
+            "is_child_taskflow": "false",
+            "limit": 15,
+            "offset": 0,
+            "count_mode": "total",
+        }
         tasks = [
             TaskFlowInstance(project_id=project_id, pipeline_instance=self.pipeline_instance, **attrs)
             for attrs in [
@@ -102,7 +108,7 @@ class TestTaskInstanceView(
         def count(expected, **extra):
             response = self.client.get(url, {**params, **extra})
             self.assertTrue(response.data["result"])
-            self.assertEqual(response.data["data"], {"count": expected})
+            self.assertEqual(response.data["data"]["count"], expected)
 
         # 在 SQLite 上执行相同的参数化聚合 SQL，MySQL 优化提示会被当作注释。
         with self.settings(redis_inst=redis), patch.object(
@@ -130,7 +136,12 @@ class TestTaskInstanceView(
         PipelineInstance.objects.filter(pk=self.pipeline_instance.pk).update(
             create_time=datetime.datetime.now() - timedelta(days=settings.TASK_LIST_STATUS_FILTER_DAYS + 1)
         )
-        params = {"project__id": project_id, "is_child_taskflow": "false", "create_method": "app"}
+        params = {
+            "project__id": project_id,
+            "is_child_taskflow": "false",
+            "create_method": "app",
+            "count_mode": "preview",
+        }
         url = self.task_url + "task_count/"
         with self.settings(redis_inst=FakeRedis()):
             self.assertEqual(self.client.get(url, params).data["data"], {"count": 0})
@@ -138,55 +149,51 @@ class TestTaskInstanceView(
             self.assertEqual(self.client.get(url, params).data["data"], {"count": 1})
             self.assertEqual(self.client.get(url, {**params, "create_method": "api"}).data["data"], {"count": 0})
 
-    def test_task_count_new_page_after_api_creation(self):
+    def test_preview_uses_live_rows_across_page_boundaries_without_redis(self):
         pid = self.test_project.pk
-        params = {"project__id": pid, "is_child_taskflow": "false", "limit": 15, "offset": 0}
+        url = self.task_url + "task_count/"
+        params = {"project__id": pid, "is_child_taskflow": "false", "limit": 15, "count_mode": "preview"}
+
+        def preview(**extra):
+            return self.client.get(url, {**params, **extra}).data["data"]
+
+        def task(**attrs):
+            return TaskFlowInstance(project_id=pid, pipeline_instance=self.pipeline_instance, **attrs)
+
         redis = FakeRedis()
+        with self.settings(redis_inst=redis), patch.object(redis, "get", side_effect=AssertionError), patch.object(
+            redis, "pipeline", side_effect=AssertionError
+        ), self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(preview(create_method="clocked"), {"count": 0})
+            TaskFlowInstance.objects.bulk_create([task() for _ in range(14)])
+            self.assertEqual(preview(), {"count": 15})
+            api = task(create_method="api")
+            api.save()
+            self.assertEqual(preview(), {"count": 16})
+            self.assertEqual(preview(create_method="api"), {"count": 1})
+            TaskFlowInstance.objects.bulk_create([task() for _ in range(59)] + [task(is_child_taskflow=True)])
+            self.assertEqual(preview(), {"count": 75})
+            task().save()
+            self.assertEqual(preview(), {"minimum": 76})
+            self.assertEqual(preview(offset=30), {"minimum": 76})
+            self.assertEqual(preview(limit=100), {"count": 76})
+            self.assertEqual(preview(create_method="app"), {"count": 75})
+            self.assertEqual(preview(id=api.id), {"count": 1})
+            self.assertEqual(preview(count_mode=""), {"count": 76})
+            api.is_deleted = True
+            api.save()
+            self.assertEqual(preview(), {"count": 75})
+        self.assertEqual(redis.keys(), [])
 
-        def publish(_, n, key, expected, payload, ttl):
-            if redis.get(key) == expected.encode():
-                return redis.set(key, payload, ex=ttl)
-
-        def count(**extra):
-            response = self.client.get(self.task_url + "task_count/", {**params, **extra})
-            return response.data["data"]["count"]
-
+    def test_preview_caps_limit_and_legacy_caller_gets_complete_count(self):
+        pid = self.test_project.pk
+        url = self.task_url + "task_count/"
+        params = {"project__id": pid, "is_child_taskflow": "false", "limit": 10000}
         TaskFlowInstance.objects.bulk_create(
-            [TaskFlowInstance(project_id=pid, pipeline_instance=self.pipeline_instance) for _ in range(14)]
+            [TaskFlowInstance(project_id=pid, pipeline_instance=self.pipeline_instance) for _ in range(501)]
         )
-        with self.settings(redis_inst=redis), patch.object(redis, "eval", side_effect=publish), patch.object(
-            connection, "vendor", "mysql"
-        ):
-            self.assertEqual(count(), 15)
-            self.assertEqual(count(create_method="api"), 0)
-            with self.captureOnCommitCallbacks(execute=True):
-                TaskFlowInstance.objects.create(
-                    project_id=pid, pipeline_instance=self.pipeline_instance, create_method="api"
-                )
-                self.assertEqual(count(), 15)
-            self.assertEqual(count(), 16)
-            self.assertEqual(count(create_method="api"), 1)
-
-    def test_task_count_cleaner_marks_only_committed_projects(self):
-        from gcloud.contrib.cleaner import tasks as cleaner
-
-        redis = FakeRedis()
-        batch = [
-            {"id": i, "pipeline_instance__instance_id": str(i), "project_id": 1 if i < 20 else 2} for i in range(21)
-        ]
-        with self.settings(redis_inst=redis, ENABLE_CLEAN_EXPIRED_V2_TASK=True), patch.object(
-            cleaner, "filter_clean_task_instances", return_value=batch
-        ), patch.object(cleaner, "_clean_task_batch", side_effect=[RuntimeError("rollback"), None]), patch.object(
-            cleaner.time, "sleep"
-        ), self.assertLogs(
-            "root", "ERROR"
-        ), self.captureOnCommitCallbacks(
-            execute=True
-        ) as callbacks:
-            cleaner.clean_expired_v2_task_data.run()
-        self.assertEqual(len(callbacks), 1)
-        self.assertFalse(redis.exists(task_count._revision_key(1)))
-        self.assertTrue(redis.exists(task_count._revision_key(2)))
+        self.assertEqual(self.client.get(url, params).data["data"], {"count": 502})
+        self.assertEqual(self.client.get(url, {**params, "count_mode": "preview"}).data["data"], {"minimum": 501})
 
     def test_filter_failed_task_list(self):
         query_params = {

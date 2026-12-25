@@ -28,7 +28,6 @@ from gcloud.contrib.cleaner.models import ArchivedTaskInstance
 from gcloud.contrib.cleaner.pipeline.bamboo_engine_tasks import get_clean_pipeline_instance_data
 from gcloud.contrib.cleaner.signals import pre_delete_pipeline_instance_data
 from gcloud.core.models import ProjectConfig
-from gcloud.taskflow3.domains.task_count import mark_task_tabs_changed
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.utils.decorators import time_record
 
@@ -189,8 +188,6 @@ def clean_expired_v2_task_data():
             try:
                 with transaction.atomic():
                     _clean_task_batch(batch_pipeline_ids, batch_task_ids)
-                    for project_id in {item["project_id"] for item in ids[i : i + task_batch_size]}:
-                        mark_task_tabs_changed(project_id)
             except Exception as e:
                 logger.exception(f"[clean_expired_v2_task_data] Error cleaning batch {batch_task_ids}: {e}")
                 # 继续处理下一批，不要因为一批失败而停止所有清理
