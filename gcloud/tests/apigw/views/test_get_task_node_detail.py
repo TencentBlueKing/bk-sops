@@ -128,6 +128,7 @@ class GetTaskNodeDetailAPITest(APITest):
         task = get_task.return_value
         task.engine_ver = 2
         task.pipeline_instance.execution_data = {"activities": {}}
+        task._validate_node_query = TaskFlowInstance._validate_node_query.__get__(task)
         task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
         states.return_value = MagicMock(result=True, data={})
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
@@ -170,6 +171,7 @@ class GetTaskNodeDetailAPITest(APITest):
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
         task = get_task.return_value
         task.engine_ver = 1
+        task._validate_node_query = TaskFlowInstance._validate_node_query.__get__(task)
         task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
         child = self._node_pipeline()
         task.pipeline_instance.execution_data = dict(child, activities={"sub": {"pipeline": child}})
@@ -206,6 +208,7 @@ class GetTaskNodeDetailAPITest(APITest):
     def test_missing_past_loop_and_empty_current_retries(self, format_status, v2, v1, get_task, get_project):
         url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
         task = get_task.return_value
+        task._validate_node_query = TaskFlowInstance._validate_node_query.__get__(task)
         task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
         task.pipeline_instance.execution_data = self._node_pipeline()
         v1.get_status_tree.return_value = {"loop": 2}
@@ -249,6 +252,7 @@ class GetTaskNodeDetailAPITest(APITest):
         task = get_task.return_value
         task.engine_ver = 2
         task.has_node.return_value = True
+        task._validate_node_query = TaskFlowInstance._validate_node_query.__get__(task)
         task.get_node_detail = TaskFlowInstance.get_node_detail.__get__(task)
         task.pipeline_instance.execution_data = {
             "start_event": {"id": "start"},

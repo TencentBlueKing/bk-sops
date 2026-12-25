@@ -183,11 +183,11 @@ class BackFillTemplateVariableStatisticsTaskTestCase(TestCase):
             def count(self):
                 return len(self.data)
 
-            def __iter__(self):
-                return iter(self.data)
-
             def __getitem__(self, item):
                 return self.data[item]
+
+            def __iter__(self):
+                return iter(self.data)
 
         all_common_template = [
             MagicMock(project_id=-1, id=1, pipeline_tree=self.tree, is_deleted=False),

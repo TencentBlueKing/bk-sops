@@ -1659,6 +1659,10 @@ const en = {
     '终止任务将停止执行任务，但执行中节点将运行完成': 'Terminating a task will stop executing tasks, but executing nodes will run to completion',
     '确定继续往后执行?': 'Want to continue?',
     '删除变量将导致所有变量引用失效，请及时检查并更新节点配置': 'Deleting a variable will cause all variable references to become invalid. Please check and update node setttings.',
+    '该变量被引用': 'The variable is referenced ',
+    '处，删除后将导致以下引用失效：': ' place(s), and the following references will become invalid:',
+    '该变量暂未被引用': 'The variable is not referenced yet',
+    '变量引用信息查询失败，请稍后重试': 'Failed to query variable references, please try again later',
     '此流程无执行方案，无需选择': 'No node-group',
     '最近 x 次成功执行耗时': 'Time Cost for the last {num} successful records',
     '暂无成功执行历史': 'No Records',
@@ -2027,7 +2031,8 @@ const en = {
     '流程更新': 'Process Update',
     '全租户': 'All Tenants',
     '是否全租户': 'All Tenants',
-    '本批导入流程全部设为全租户': 'Set all imported flows to all tenants'
+    '本批导入流程全部设为全租户': 'Set all imported flows to all tenants',
+    '请输入ID/流程名': 'Please enter ID/Process Name'
 }
 
 export default en

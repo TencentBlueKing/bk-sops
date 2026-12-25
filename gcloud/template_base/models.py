@@ -10,7 +10,9 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import copy
 import json
+import logging
 from collections import defaultdict
 
 from django.apps import apps
@@ -23,7 +25,14 @@ from pipeline.models import PipelineTemplate, TemplateCurrentVersion, TemplateRe
 from gcloud import err_code
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.conf import settings
-from gcloud.constants import CLOCKED_TASK_NOT_STARTED, COMMON, PROJECT, TASK_CATEGORY, TEMPLATE_EXPORTER_VERSION
+from gcloud.constants import (
+    CLOCKED_TASK_NOT_STARTED,
+    COMMON,
+    PROJECT,
+    TASK_CATEGORY,
+    TEMPLATE_EXPORTER_VERSION,
+    TENANT_MODE_SINGLE,
+)
 from gcloud.core.utils import convert_readable_username
 from gcloud.exceptions import FlowExportError
 from gcloud.iam_auth.backends import backend_class
@@ -35,6 +44,8 @@ from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
 from pipeline_web.scheme_import import SchemeImportError
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
+
+logger = logging.getLogger("root")
 
 
 class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin):
@@ -91,7 +102,8 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         except SubprocessExpiredError as e:
             raise FlowExportError(str(e))
 
-        all_template_ids = set(pipeline_temp_data["template"].keys())
+        # 同一流程模板可能因为引用了多个版本而以不同的导出键存在，这里需要取回其原始模板 ID
+        all_template_ids = {template_info["template_id"] for template_info in pipeline_temp_data["template"].values()}
         additional_template_id = all_template_ids - set(pipeline_template_id_list)
         subprocesses = self.filter(pipeline_template_id__in=additional_template_id)
         if template_source_type == PROJECT:
@@ -233,6 +245,60 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             template_id = template_data["template"][str(task_template_id)]["pipeline_template_str_id"]
             tid_to_reuse[template_id] = template_to_be_replaced["template_id"]
 
+        # 多版本子流程兼容：同一子流程被多个父流程按不同版本引用时，pipeline 层会为其生成两个导出键
+        # （原始 template_id 与版本专属 uniqid），但业务层按 template_id 去重只会生成一条业务记录，
+        # 导致其中一个版本的 PipelineTemplate 在导入后成为孤儿（无对应业务记录），
+        # 后续展示/创建任务走 replace_template_id(reverse=True) 时会 .get() 抛 DoesNotExist 而 500。
+        # 这里为孤儿 PipelineTemplate 补齐对应的业务记录（拷贝同原始 template_id 的兄弟业务记录）。
+        pipeline_export_keys = set(template_data["pipeline_template_data"]["template"].keys())
+        business_export_keys = {td["pipeline_template_str_id"] for td in template.values()}
+        orphan_export_keys = pipeline_export_keys - business_export_keys
+        if orphan_export_keys:
+            source_by_original_id = {}
+            for td in template.values():
+                source_by_original_id.setdefault(td["pipeline_template_id"], td)
+            for orphan_key in orphan_export_keys:
+                pipeline_info = template_data["pipeline_template_data"]["template"][orphan_key]
+                source = source_by_original_id.get(pipeline_info["template_id"])
+                if source is None or str(orphan_key).isdigit() or orphan_key in tid_to_reuse.values():
+                    # 正常情况下孤儿导出键必然能通过 template_id 找到同源的兄弟业务记录；找不到说明导出数据
+                    # 不完整或已损坏。此处不做静默跳过（会得到不完整的导入结果，后续展示/执行时再报 500），
+                    # 直接返回明确错误给前端，便于定位问题。
+                    message = _(
+                        "流程导入失败: 导出数据中的子流程(export_key={export_key}, template_id={template_id})"
+                        "找不到对应的原始业务记录, 导出文件可能已损坏或不完整 | _perform_import"
+                    ).format(export_key=orphan_key, template_id=pipeline_info["template_id"])
+                    logger.error(message)
+                    return {
+                        "result": False,
+                        "message": message,
+                        "data": None,
+                        "code": err_code.UNKNOWN_ERROR.code,
+                    }
+                # 版本导出键没有业务 ID，不能沿用按业务 ID 做过的覆盖检查。
+                # 重复导入只允许复用同一项目或租户内的子流程，先检查再改写快照。
+                if override and PipelineTemplate.objects.select_for_update().filter(template_id=orphan_key).exists():
+                    fields = defaults_getter(source)
+                    if "project" in fields:
+                        scope = {"project": fields["project"]}
+                    else:
+                        scope = {"tenant_id": fields["tenant_id"]}
+                        scope["tenant_mode"] = TENANT_MODE_SINGLE
+                    if not self.filter(pipeline_template_id=orphan_key, **scope).select_for_update().exists():
+                        return {
+                            "result": False,
+                            "message": _("子流程版本已被其他流程占用，无法覆盖导入"),
+                            "data": None,
+                            "code": err_code.INVALID_OPERATION.code,
+                        }
+                orphan_dict = copy.deepcopy(source)
+                orphan_dict["pipeline_template_str_id"] = orphan_key
+                template[orphan_key] = orphan_dict
+                # 让导入确认/结果展示也能感知到这条新流程
+                check_info["new_template"].append(
+                    {"id": orphan_key, "name": pipeline_info.get("name", source.get("name", ""))}
+                )
+
         # import pipeline template first
         try:
             with transaction.atomic():
@@ -250,7 +316,8 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         restored = []
         deleted_ids = set()
         if override:
-            deleted = self.model.objects.filter(id__in=list(template.keys()), is_deleted=True)
+            numeric_keys = [key for key in template if str(key).isdigit()]
+            deleted = self.model.objects.filter(id__in=numeric_keys, is_deleted=True)
             deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
 
         new_pipeline_template_id__old_tid_map = {}
@@ -260,7 +327,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             template_dict["pipeline_template_id"] = new_pipeline_template_id
             defaults = defaults_getter(template_dict)
             # use update or create to avoid id conflict
-            if override:
+            if override and str(tid).isdigit():
                 obj, created = self.update_or_create(id=tid, defaults=defaults)
                 if created:
                     new_objects_template_ids.add(new_pipeline_template_id)
@@ -268,8 +335,26 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
                     restored.append(obj)
                     new_objects_template_ids.add(new_pipeline_template_id)
             else:
-                new_objects.append(self.model(**defaults))
-                new_objects_template_ids.add(template_dict["pipeline_template_id"])
+                if override:
+                    # 孤儿导出键（多版本子流程新增记录）没有原始数字业务 ID 可按 id 复用，但 Pipeline 层对应的
+                    # 导出键是稳定的：同一份导出文件重复覆盖导入时，PipelineTemplateWebWrapper.import_templates
+                    # 会复用同一个 PipelineTemplate（template_id 不变），因此这里改为按 pipeline_template_id
+                    # 查找是否已存在对应业务记录并复用；否则会在每次覆盖导入时都新建一条业务记录，
+                    # 导致同一个 pipeline_template_id 对应多条业务记录，后续按 pipeline_template__template_id
+                    # 反查（如 replace_template_id(reverse=True)）会因 MultipleObjectsReturned 而 500。
+                    existing_obj = self.model.objects.filter(
+                        pipeline_template_id=template_dict["pipeline_template_id"]
+                    ).first()
+                    if existing_obj:
+                        for field_name, field_value in defaults.items():
+                            setattr(existing_obj, field_name, field_value)
+                        existing_obj.save()
+                    else:
+                        self.model.objects.create(**defaults)
+                        new_objects_template_ids.add(template_dict["pipeline_template_id"])
+                else:
+                    new_objects.append(self.model(**defaults))
+                    new_objects_template_ids.add(template_dict["pipeline_template_id"])
 
         # update creator when templates are created
         PipelineTemplate.objects.filter(template_id__in=new_objects_template_ids).update(creator=operator)
@@ -315,6 +400,16 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             }
 
         id_map["template_recreated_info"] = template_recreated_info
+
+        if override:
+            # 孤儿业务记录（多版本子流程新增记录）没有原始数字业务 ID，check_info["new_template"] 中记录的
+            # "id" 是非数字的版本导出键（orphan_key）。flows 的键会被 audit_imported_templates() 等下游接口
+            # 执行 int() 转换，非数字键会直接抛异常并导致本次导入的整批审计事件都不产生。
+            # 这里改用真实创建/复用的业务 ID 替换，版本导出键不再混入 flows。
+            for old_tid, recreated_info in template_recreated_info.get(template_source_type, {}).items():
+                if not str(old_tid).isdigit():
+                    flows.pop(old_tid, None)
+                    flows[recreated_info["id"]] = recreated_info["import_data"]["name"]
 
         return {
             "result": True,

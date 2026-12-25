@@ -1036,7 +1036,10 @@ class IAMSwitchTest(TestCase):
                 md5sum="new", data={"activities": {}, "gateways": {}, "flows": {}, "events": {}, "constants": {}}
             ),
         )
-        data = {"template": {"31": {"id": 31, "pipeline_template_str_id": "old"}}, "pipeline_template_data": {}}
+        data = {
+            "template": {"31": {"id": 31, "pipeline_template_str_id": "old"}},
+            "pipeline_template_data": {"template": {}},
+        }
         info = {"override_template": [], "new_template": [{"id": 31, "name": "import"}]}
         with self.captureOnCommitCallbacks(execute=True), patch.object(
             Wrapper, "import_templates", return_value={Wrapper.ID_MAP_KEY: {"old": "new"}}
@@ -1083,7 +1086,7 @@ class IAMSwitchTest(TestCase):
             new = self._template(kind + "new", "bob")
             data = {
                 "template": {str(obj.id): {"id": obj.id, "pipeline_template_str_id": "old"}},
-                "pipeline_template_data": {},
+                "pipeline_template_data": {"template": {}},
             }
             info = {"override_template": [], "new_template": [{"id": obj.id, "name": "import"}]}
             grant.reset_mock()
@@ -1118,7 +1121,10 @@ class IAMSwitchTest(TestCase):
                 original = self._template(key, "bob")
                 obj = model.objects.create(pipeline_template=original, is_deleted=case != "active", **defaults)
                 target = self._template(key + "new", "bob") if case == "restored_changed" else original
-                data = {"template": {str(obj.pk): {"pipeline_template_str_id": "source"}}, "pipeline_template_data": {}}
+                data = {
+                    "template": {str(obj.pk): {"pipeline_template_str_id": "source"}},
+                    "pipeline_template_data": {"template": {}},
+                }
                 info = {"override_template": [], "new_template": [{"id": obj.pk, "name": key}]}
                 with self.captureOnCommitCallbacks(execute=True), patch.object(
                     Wrapper, "import_templates", return_value={Wrapper.ID_MAP_KEY: {"source": target.template_id}}
@@ -1150,7 +1156,10 @@ class IAMSwitchTest(TestCase):
             ("common_flow", CommonTemplate, {}),
         ):
             ids = {str(i): self._template(kind + str(i), "bob").template_id for i in range(5)}
-            data = {"template": {k: {"pipeline_template_str_id": k} for k in ids}, "pipeline_template_data": {}}
+            data = {
+                "template": {k: {"pipeline_template_str_id": k} for k in ids},
+                "pipeline_template_data": {"template": {}},
+            }
             info = {"override_template": [], "new_template": [{"id": k, "name": v} for k, v in ids.items()]}
             batch.reset_mock()
             with self.captureOnCommitCallbacks(execute=True), patch.object(

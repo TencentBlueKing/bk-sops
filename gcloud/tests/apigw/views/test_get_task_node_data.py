@@ -112,6 +112,7 @@ class GetTaskNodeDataAPITest(APITest):
         task = get_task.return_value
         task.engine_ver = 2
         task.has_node.return_value = True
+        task._validate_node_query = TaskFlowInstance._validate_node_query.__get__(task)
         task.get_node_data = TaskFlowInstance.get_node_data.__get__(task)
         child = {
             "start_event": {"id": "start"},

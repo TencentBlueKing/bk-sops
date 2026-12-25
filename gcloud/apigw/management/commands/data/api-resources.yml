@@ -1187,7 +1187,7 @@ paths:
   /get_task_node_data/{bk_biz_id}/{task_id}/:
     get:
       operationId: get_task_node_data
-      description: 获取节点执行时实际的输入输出参数
+      description: 获取节点执行时实际的输入输出参数。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - task
       responses:
@@ -1269,8 +1269,7 @@ paths:
           type: string
           default: cmdb_biz
         required: false
-        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
-          ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
       - in: query
         name: node_id
         schema:
@@ -1314,7 +1313,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - task
       responses:
@@ -1822,10 +1821,52 @@ paths:
       operationId: get_template_schemes
       description: 获取模板的执行方案列表
       tags:
-        - 通用接口
-        - template
+      - 通用接口
+      - template
       responses:
-        default:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 成功与否
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
           description: ''
       parameters:
       - in: path
@@ -1846,8 +1887,7 @@ paths:
           type: string
           default: cmdb_biz
         required: false
-        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
-          ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
       - in: query
         name: with_constants
         schema:
@@ -2691,6 +2731,174 @@ paths:
         authConfig:
           userVerifiedRequired: true
         disabledStages: []
+  /create_template_scheme/{bk_biz_id}/{template_id}/:
+    post:
+      operationId: create_template_scheme
+      description: 创建流程模板的执行方案
+      tags:
+      - 通用接口
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码，0 表示成功
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                        description: 执行方案ID
+                      unique_id:
+                        type: string
+                        description: 执行方案唯一ID
+                      name:
+                        type: string
+                        description: 执行方案名称
+                      data:
+                        type: string
+                        description: 执行方案中包含的节点ID列表（JSON字符串）
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 操作是否成功
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
+          description: ''
+      parameters:
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              - data
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+                  description: 执行方案名称
+                data:
+                  oneOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                  description: 执行方案包含的节点ID列表，支持 JSON 字符串或字符串列表，节点必须为该流程 pipeline_tree 中真实存在且为可选（optional=true）的节点
+                scope:
+                  type: string
+                  default: cmdb_biz
+                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /{env.api_sub_path}apigw/create_template_scheme/{bk_biz_id}/{template_id}/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          userVerifiedRequired: true
+        disabledStages: []
+  /get_node_job_executed_log/{task_id}/{bk_biz_id}/:
+    get:
+      operationId: get_node_job_executed_log
+      description: 获取任务节点的作业平台(JOB)执行日志。使用当前用户的身份向作业平台查询日志，用户需具备任务查看权限和相应的作业日志查看权限。
+      tags: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                    description: true/false查询成功与否
+                  logs:
+                    type: string
+                    description: JOB平台执行日志内容
+                  message:
+                    type: string
+                    description: result=false时错误信息
+          description: ''
+      parameters:
+      - in: path
+        name: task_id
+        schema:
+          type: string
+        required: true
+        description: 任务ID
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 所属业务ID或项目ID，由 scope 决定
+      - in: query
+        name: node_id
+        schema:
+          type: string
+        required: true
+        description: 任务中节点ID
+      - in: query
+        name: target_ip
+        schema:
+          type: string
+        required: false
+        description: 目标IP，用于过滤指定机器的日志
+      - in: query
+        name: scope
+        schema:
+          type: string
+          default: cmdb_biz
+        required: false
+        description: bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: get
+          path: /{env.api_sub_path}apigw/get_node_job_executed_log/{task_id}/{bk_biz_id}/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
   /system/callback/{token}/:
     post:
       operationId: system_callback
@@ -3134,9 +3342,51 @@ paths:
       operationId: system_get_template_schemes
       description: 获取模板的执行方案列表
       tags:
-        - 通用接口
+      - 通用接口
       responses:
-        default:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 成功与否
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
           description: ''
       x-bk-apigateway-resource:
         isPublic: false
@@ -3148,11 +3398,33 @@ paths:
           path: /{env.api_sub_path}apigw/get_template_schemes/{bk_biz_id}/{template_id}/
           matchSubpath: false
           timeout: 0
-          upstreams: { }
-          transformHeaders: { }
+          upstreams: {}
+          transformHeaders: {}
         authConfig:
           userVerifiedRequired: false
-        disabledStages: [ ]
+        disabledStages: []
+      parameters:
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板ID
+      - name: with_constants
+        in: query
+        description: 是否需要返回执行方案的变量详情
+        schema:
+          type: string
+          default: 'false'
+          enum:
+          - 'true'
+          - 'false'
   /system/get_user_project_detail/{bk_biz_id}/:
     get:
       operationId: system_get_user_project_detail
@@ -7548,6 +7820,26 @@ paths:
                     type: array
                     items:
                       type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
       parameters:
       - in: path
         name: bk_biz_id
