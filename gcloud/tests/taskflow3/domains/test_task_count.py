@@ -22,6 +22,7 @@ from django.test import SimpleTestCase
 from fakeredis import FakeRedis
 from redis.exceptions import RedisError
 
+from gcloud.taskflow3.celery.tasks import refresh_task_tab_counts
 from gcloud.taskflow3.domains import task_count as tabs
 
 
@@ -47,7 +48,7 @@ class TaskCountTest(SimpleTestCase):
 
     def publish(self, script, numkeys, key, token, payload, ttl):
         if self.redis.get(key) == token.encode():
-            self.redis.set(key, payload, ex=ttl)
+            return self.redis.set(key, payload, ex=ttl)
 
     def request(self, extra="", project="1"):
         params = QueryDict("project__id={}&is_child_taskflow=false{}".format(project, extra))
@@ -64,6 +65,7 @@ class TaskCountTest(SimpleTestCase):
         self.assertFalse(tabs.use_task_tabs(SimpleNamespace(query_params=QueryDict("is_child_taskflow=false"))))
         for extra in [
             "&id=3",
+            "&user_type=user&creator_or_executor=user",
             "&task_instance_status=failed",
             "&create_method=mobile",
             "&project__id=1",
@@ -74,7 +76,7 @@ class TaskCountTest(SimpleTestCase):
         with self.settings(redis_inst=None):
             self.assertFalse(tabs.use_task_tabs(self.request()))
 
-    def test_share_across_tabs_and_pages_only(self):
+    def test_share_across_users_tabs_and_pages_within_tenant(self):
         del self.user.tenant_id
         self.assertEqual(self.count("&create_method=app"), 2)
         self.assertEqual(self.count("&offset=15&limit=30"), 10)
@@ -88,9 +90,10 @@ class TaskCountTest(SimpleTestCase):
         self.count()
         self.user.username = "other"
         self.count()
+        self.assertEqual(self._aggregate.call_count, 3)
         self.count(project="2")
         self.count(days=None)
-        self.assertEqual(self._aggregate.call_count, 6)
+        self.assertEqual(self._aggregate.call_count, 5)
 
     def test_waiter_reuses_result(self):
         with patch.object(self.redis, "get", side_effect=[b"pending:leader", json.dumps(self.values)]):
@@ -175,9 +178,124 @@ class TaskCountTest(SimpleTestCase):
         self.count(project="123", days=None)
         self.count(project="456")
         with patch.object(tabs.transaction, "on_commit", side_effect=lambda callback: callback()):
-            tabs.invalidate_task_tabs(self.user, 123)
+            tabs.invalidate_task_tabs(SimpleNamespace(username="another", tenant_id="tenant"), 123)
         self.count(project="456")
         self.assertEqual(self._aggregate.call_count, 3)
         self.count(project="123")
         self.count(project="123", days=None)
         self.assertEqual(self._aggregate.call_count, 5)
+
+    def change(self, method="api"):
+        with patch.object(tabs.transaction, "on_commit", side_effect=lambda callback: callback()):
+            tabs.mark_task_tabs_changed(1, method)
+
+    def test_writes_coalesce_and_refresh_only_after_read(self):
+        self.assertEqual(self.count("&limit=15"), 10)
+        with patch.object(refresh_task_tab_counts, "apply_async") as enqueue:
+            for method in ["api", "periodic", "clocked", "mcp"]:
+                self.change(method)
+            enqueue.assert_not_called()
+            self.assertEqual(self.count("&limit=15"), 10)
+            self.assertEqual(self.count("&create_method=api&limit=15"), 7)
+            enqueue.assert_called_once()
+            self._aggregate.assert_called_once()
+            self._aggregate.return_value = {"": 14, "app": 2, "api": 8, "periodic": 1, "clocked": 1}
+            with patch.object(tabs, "visible_tasks", return_value=Mock()):
+                refresh_task_tab_counts.run(*enqueue.call_args[1]["args"])
+            self.assertEqual(self.count("&limit=15"), 14)
+            self.assertEqual(self.count("&create_method=api&limit=15"), 8)
+            self.assertEqual(self._aggregate.call_count, 2)
+            enqueue.assert_called_once()
+
+    def test_new_page_supersedes_queued_refresh(self):
+        self.count("&limit=15")
+        with patch.object(refresh_task_tab_counts, "apply_async") as enqueue:
+            self.change()
+            self.count("&limit=15")
+            for _ in range(5):
+                self.change()
+            self._aggregate.return_value = {**self.values, "": 16, "api": 13}
+            self.assertEqual(self.count("&limit=15"), 16)
+            refresh_task_tab_counts.run(*enqueue.call_args[1]["args"])
+            self.assertEqual(self._aggregate.call_count, 2)
+
+    def test_cleanup_and_empty_tab_refresh_immediately(self):
+        self.assertEqual(self.count("&limit=15&create_method=clocked"), 0)
+        self.change("clocked")
+        self._aggregate.return_value = dict(self.values, clocked=1)
+        self.assertEqual(self.count("&limit=15&create_method=clocked"), 1)
+        self.change(None)
+        self._aggregate.return_value = self.values
+        self.assertEqual(self.count("&limit=15&create_method=clocked"), 0)
+
+    def test_refresh_failure_does_not_hold_old_count_for_five_minutes(self):
+        with patch("time.time", return_value=1700000000) as clock:
+            self.count("&limit=15")
+            self.change()
+            with patch.object(refresh_task_tab_counts, "apply_async", side_effect=RuntimeError), self.assertLogs(
+                "root", "WARNING"
+            ):
+                self.assertEqual(self.count("&limit=15"), 10)
+            clock.return_value += 16
+            self._aggregate.return_value = {**self.values, "": 11}
+            self.assertEqual(self.count("&limit=15"), 11)
+
+    def test_stale_worker_cannot_publish_after_delete(self):
+        self.count("&limit=15")
+        self.change()
+        with patch.object(refresh_task_tab_counts, "apply_async") as enqueue:
+            self.count("&limit=15")
+
+        def invalidate(qs):
+            with patch.object(tabs.transaction, "on_commit", side_effect=lambda callback: callback()):
+                tabs.invalidate_task_tabs(self.user, 1)
+            return self.values
+
+        self._aggregate.side_effect = invalidate
+        with patch.object(tabs, "visible_tasks", return_value=Mock()):
+            refresh_task_tab_counts.run(*enqueue.call_args[1]["args"])
+        self.assertIsNone(self.redis.get(tabs._key(self.user, 1, 180)))
+
+    def test_redis_failure_does_not_break_create(self):
+        with patch.object(self.redis, "pipeline", side_effect=RedisError), self.assertLogs("root", "WARNING"):
+            self.change()
+
+    def test_other_tab_writes_and_child_tasks_do_not_force_recount(self):
+        from gcloud.taskflow3.signals.handlers import mark_created_task_tabs
+
+        self.count("&limit=15&create_method=clocked")
+        child = SimpleNamespace(is_child_taskflow=True)
+        mark_created_task_tabs(None, child, created=True)
+        self.assertFalse(self.redis.exists(tabs._revision_key(1)))
+        self.change("api")
+        with patch.object(refresh_task_tab_counts, "apply_async") as enqueue:
+            self.assertEqual(self.count("&limit=15&create_method=clocked"), 0)
+            enqueue.assert_called_once()
+            self._aggregate.assert_called_once()
+
+    def test_revision_expiry_does_not_mask_a_later_write(self):
+        self.change()
+        self.count("&limit=15")
+        self.redis.delete(tabs._revision_key(1))
+        self.change()
+        self._aggregate.return_value = {**self.values, "": 11}
+        self.assertEqual(self.count("&limit=15"), 11)
+
+    def test_write_during_refresh_remains_visible_to_next_request(self):
+        self.count("&limit=15")
+        self.change()
+
+        def aggregate(qs):
+            self.change("clocked")
+            return self.values
+
+        with patch.object(refresh_task_tab_counts, "apply_async") as enqueue, patch.object(
+            tabs, "visible_tasks", return_value=Mock()
+        ):
+            self.count("&limit=15")
+            self._aggregate.side_effect = aggregate
+            refresh_task_tab_counts.run(*enqueue.call_args[1]["args"])
+            self._aggregate.side_effect = None
+            self._aggregate.return_value = dict(self.values, clocked=1)
+            self.assertEqual(self.count("&limit=15&create_method=clocked"), 1)
+            self.assertEqual(self._aggregate.call_count, 3)

@@ -69,7 +69,7 @@ from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.conf import TASK_ACTIONS
 from gcloud.iam_auth.utils import get_common_flow_allowed_actions_for_user, get_flow_allowed_actions_for_user
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
-from gcloud.taskflow3.domains.task_count import count_task_tabs, invalidate_task_tabs, use_task_tabs
+from gcloud.taskflow3.domains.task_count import count_task_tabs, invalidate_task_tabs, use_task_tabs, visible_tasks
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance, TaskFlowRelation, TimeoutNodeConfig
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.strings import standardize_name, standardize_pipeline_node_name
@@ -276,9 +276,7 @@ class TaskFlowInstancePermission(IamPermission, IAMMixin):
 
 class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, generics.DestroyAPIView):
     serializer_class = TaskFlowInstanceSerializer
-    queryset = TaskFlowInstance.objects.filter(
-        pipeline_instance__isnull=False, is_deleted=Value(0), pipeline_instance__is_expired=False
-    ).order_by("-id")
+    queryset = visible_tasks().order_by("-id")
     iam_resource_helper = ViewSetResourceHelper(resource_func=res_factory.resources_for_task_obj, actions=TASK_ACTIONS)
     filter_class = TaskFlowFilterSet
     permission_classes = [permissions.IsAuthenticated, TaskFlowInstancePermission]
