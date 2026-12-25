@@ -143,9 +143,7 @@ export const isAgentComponent = (component, inputProperties) => {
     const fields = ['command', 'input', 'session_code', 'chat_history', 'context', 'execute_kwargs']
     if (fields.every(key => Object.prototype.hasOwnProperty.call(inputProperties || data, key))) return true
 
-    // AIDev 内置模板的同步、异步版本，不能仅按插件前缀或流式能力判断。
     return /^(ai|aidev)-/.test(data.plugin_code?.value)
-        && ['1.0.0assistant', '2.0.0sse'].includes(data.plugin_version?.value)
 }
 
 /**

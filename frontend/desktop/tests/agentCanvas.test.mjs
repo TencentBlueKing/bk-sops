@@ -21,7 +21,7 @@ test('marks only remote plugins with the AIDev input schema without changing the
     assert.deepEqual(pipeline, before)
 })
 
-test('recognizes sparse AIDev snapshots without treating ordinary streaming plugins as agents', () => {
+test('recognizes sparse AIDev snapshots by plugin code regardless of version', () => {
     const plugin = (code, version) => ({
         code: 'remote_plugin',
         data: { plugin_code: { value: code }, plugin_version: { value: version }, input: {} }
@@ -35,7 +35,8 @@ test('recognizes sparse AIDev snapshots without treating ordinary streaming plug
     }
     assert.equal(formatCanvasData('execute', pipeline).locations[0].isAgent, true)
     assert.equal(isAgentComponent(plugin('aidev-demo', '1.0.0assistant')), true)
-    assert.equal(isAgentComponent(plugin('ai-report', '1.0.0')), false)
+    assert.equal(isAgentComponent(plugin('ai-report', '1.0.0')), true)
+    assert.equal(isAgentComponent({ code: 'remote_plugin', data: { plugin_code: { value: 'aidev-demo' } } }), true)
     assert.equal(isAgentComponent(plugin('report', '2.0.0sse')), false)
     assert.equal(isAgentComponent({ ...component, code: 'custom' }), false)
 })
