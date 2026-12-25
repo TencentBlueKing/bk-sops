@@ -35,7 +35,7 @@ class CCSupplierAccountTest(SimpleTestCase):
         request = self.send.call_args.kwargs
         return json.loads(request["data"]) if self.send.call_args.args[0] == "POST" else request["params"]
 
-    def test_all_community_cc_requests_omit_supplier(self):
+    def test_all_cc_requests_omit_supplier(self):
         apis = {name: api for name, api in vars(self.cc).items() if isinstance(api, ComponentAPI)}
         self.assertIn("search_business", apis)
         self.assertIn("get_biz_internal_module", apis)
@@ -130,16 +130,16 @@ class CCSupplierAccountTest(SimpleTestCase):
                 self.assertIn("bk_supplier_account", result["message"])
                 self.send.assert_not_called()
 
-    @override_settings(OPEN_VER="enterprise")
-    def test_enterprise_preserves_nested_fields(self):
+    @override_settings(OPEN_VER="other")
+    def test_other_versions_preserve_nested_fields(self):
         params = {"condition": {"bk_supplier_account": "0"}, "fields": ["bk_supplier_account"]}
         self.cc.search_set(params)
         self.assertEqual(self.payload(), params)
         self.cc.update_set(data={"bk_supplier_account": "0"})
         self.assertEqual(self.payload(), {"data": {"bk_supplier_account": "0"}})
 
-    @override_settings(OPEN_VER="enterprise")
-    def test_non_community_cc_keeps_supplier(self):
+    @override_settings(OPEN_VER="other")
+    def test_other_versions_keep_supplier(self):
         for api in [
             self.cc.search_business,
             self.cc.search_object_attribute,
@@ -154,3 +154,8 @@ class CCSupplierAccountTest(SimpleTestCase):
     def test_other_components_keep_supplier(self):
         self.client.jobv3.execute_job_plan(bk_supplier_account="legacy")
         self.assertEqual(self.payload(), {"bk_supplier_account": "legacy"})
+
+
+@override_settings(OPEN_VER="enterprise")
+class EnterpriseCCSupplierAccountTest(CCSupplierAccountTest):
+    pass

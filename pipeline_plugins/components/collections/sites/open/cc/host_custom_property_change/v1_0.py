@@ -110,7 +110,7 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
 
         # 删除规则中的属性会改变拼接后的主机属性值，必须在写入前提示用户。
         attribute_rules = (self.FileCode.host_rule, self.FileCode.set_rule, self.FileCode.module_rule)
-        if settings.OPEN_VER == "community" and any(
+        if settings.OPEN_VER in ("community", "enterprise") and any(
             rule["field_rule_code"] in attribute_rules and rule["field_content"] == "bk_supplier_account"
             for rule in hostname_rule
         ):

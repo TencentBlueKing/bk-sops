@@ -103,13 +103,14 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         )
 
     @override_settings(OPEN_VER="enterprise", ENABLE_IPV6=False)
-    def test_enterprise_keeps_host_account_from_cc(self):
+    def test_enterprise_uses_project_account_when_cc_omits_it(self):
         def get_hosts(username, biz_id, account, fields, ips):
+            self.assertNotIn("bk_supplier_account", fields)
             return [{k: v for k, v in host.items() if k in fields} for host in self.get_business_host_return]
 
         query = VarCmdbAttributeQuery(self.name, self.value, self.context, self.pipeline_data)
         with patch("pipeline_plugins.variables.collections.sites.open.cc.get_business_host", get_hosts):
             value = query.get_value()
 
-        self.assertEqual(value["1.1.1.1"]["bk_supplier_account"], "legacy")
-        self.assertNotIn("bk_supplier_account", value["1.1.1.2"])
+        self.assertEqual(value["1.1.1.1"]["bk_supplier_account"], self.supplier_account)
+        self.assertEqual(value["1.1.1.2"]["bk_supplier_account"], self.supplier_account)

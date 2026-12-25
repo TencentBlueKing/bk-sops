@@ -30,7 +30,7 @@ def _filters_by_supplier(condition):
     return any(_filters_by_supplier(value) for key, value in condition.items() if key != "value")
 
 
-def _prepare_community_request(params):
+def _prepare_cc_request(params):
     params.pop(SUPPLIER, None)
     for key, value in params.items():
         if (key in ("condition", "filter") or key.endswith("_filter")) and _filters_by_supplier(value):
@@ -63,13 +63,13 @@ def _prepare_community_request(params):
 
 
 class ComponentAPI(base.ComponentAPI):
-    """社区版 CC 7.3 不再接受开发商账号，旧版 ESB 在未传时使用默认账号。"""
+    """社区版和企业版 CC 7.3 不再接受开发商账号，旧版 ESB 在未传时使用默认账号。"""
 
     def _call(self, *args, **kwargs):
         params = dict(args[0]) if args and isinstance(args[0], dict) else {}
         params.update(kwargs)
-        if settings.OPEN_VER == "community":
-            error = _prepare_community_request(params)
+        if settings.OPEN_VER in ("community", "enterprise"):
+            error = _prepare_cc_request(params)
             if error:
                 return {"result": False, "message": error, "data": None}
         return super()._call(params)
