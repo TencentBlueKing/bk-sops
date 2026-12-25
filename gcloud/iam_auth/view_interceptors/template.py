@@ -152,29 +152,27 @@ class ImportInterceptor(ViewInterceptor):
             # check flow edit permission
             if check_info["override_template"]:
                 tids = [template_info["id"] for template_info in check_info["override_template"]]
+                requested_ids = {str(tid) for tid in tids}
+                edit_action = Action(IAMMeta.FLOW_EDIT_ACTION)
 
                 resources_list = res_factory.resources_list_for_flows(tids, tenant_id)
+                resources_map = {str(resources[0].id): resources for resources in resources_list}
 
-                if not resources_list:
-                    return
+                if not resources_list or not requested_ids.issubset(resources_map.keys()):
+                    raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, resources_list)
 
-                resources_map = {}
-                for resources in resources_list:
-                    resources_map[resources[0].id] = resources
-
-                edit_action = Action(IAMMeta.FLOW_EDIT_ACTION)
                 edit_request = Request(IAMMeta.SYSTEM_ID, subject, edit_action, [], {})
                 result = iam.batch_is_allowed(edit_request, resources_list)
                 if not result:
                     raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, resources_list)
 
-                not_allowed_list = []
-                for tid, allow in result.items():
-                    if not allow:
-                        not_allowed_list.append(resources_map[tid])
+                not_allowed_list = [resources for tid, resources in resources_map.items() if not result.get(tid)]
 
                 if not_allowed_list:
                     raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, not_allowed_list)
+
+        # 写入时复用本次请求已鉴权的清单，避免重新查询后把新建变成覆盖。
+        request.dat_import_check = check_info
 
 
 class AgentGenerateProcessInterceptor(ViewInterceptor):
