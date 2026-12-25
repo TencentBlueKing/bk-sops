@@ -31,7 +31,7 @@ from django.test import RequestFactory, TestCase, TransactionTestCase, override_
 from django.utils import timezone
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.trace import SpanKind, StatusCode
-from pipeline.eri.models import ExecutionHistory, State
+from pipeline.eri.models import ExecutionHistory, Process, State
 from pipeline.models import PipelineInstance, Snapshot
 
 from gcloud.analysis_statistics import execution_trace, tasks
@@ -280,6 +280,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.request.app.bk_app_code = caller
             attrs = self.spans(request_context(self.request))[-1].attributes
             self.assertNotIn("agent.info.code", attrs)
+            self.assertEqual(attrs["async_task.unknown_reason"], "agent_unidentified")
             self.assertFalse(attrs["async_task.agent_identified"])
             self.assertFalse(attrs["async_task.context_complete"])
             self.assertEqual(attrs["async_task.data_completeness"], "unknown")
@@ -293,6 +294,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.request.META.pop("HTTP_TRACEPARENT")
             attrs = self.spans(request_context(self.request))[-1].attributes
             self.assertFalse(attrs["async_task.context_complete"])
+            self.assertEqual(attrs["async_task.unknown_reason"], "upstream_missing")
             self.assertNotIn("async_task.upstream_trace_id", attrs)
 
     @override_settings(TASK_TRACE_AGENT_PLUGIN_PREFIXES=("aidev-",))
@@ -311,6 +313,390 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.assertEqual(self.spans()[-1].attributes["async_task.effective_duration_ms"], 5950)
         self.task.pipeline_instance.is_revoked = True
         self.assertEqual(self.spans()[-1].attributes["async_task.effective_duration_ms"], 0)
+
+    def set_graph(self, gateways, activities, edges, **extra):
+        graph = {
+            "gateways": gateways,
+            "activities": activities,
+            "flows": {str(i): {"source": src, "target": dst} for i, (src, dst) in enumerate(edges)},
+            **extra,
+        }
+        self.task.pipeline_instance.execution_snapshot = Snapshot.objects.create_snapshot(graph)
+        return graph
+
+    def test_lost_optional_path_is_distinguishable_from_observed_work(self):
+        self.set_graph(
+            {"g": {"type": "ExclusiveGateway"}},
+            {"optional": activity("job"), "shared": activity("job")},
+            [("g", "optional"), ("optional", "shared"), ("g", "shared")],
+        )
+        self.state("g", 0, 1)
+        optional = self.state("optional", 1, 61)
+        self.state("shared", 61, 62)
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.effective_duration_ms"], 61000)
+        self.assertFalse(root["async_task.branch_inferred"])
+
+        optional.delete()
+        with self.assertNumQueries(4):
+            spans = self.spans()
+        root = spans[-1].attributes
+        self.assertTrue(root["async_task.data_complete"])
+        self.assertTrue(root["async_task.branch_inferred"])
+        self.assertEqual(root["async_task.effective_duration_ms"], 1000)
+        self.assertTrue(all("async_task.branch_inferred" not in span.attributes for span in spans[:-1]))
+
+    def test_observed_exclusive_entry_also_reaches_direct_target(self):
+        self.set_graph(
+            {"g": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "mid", "b", "shared")},
+            [("g", "a"), ("a", "mid"), ("mid", "shared"), ("g", "b"), ("b", "shared"), ("g", "shared")],
+        )
+        self.state("g", 0, 1)
+        self.state("a", 1, 2)
+        mid = self.state("mid", 2, 3)
+        self.state("shared", 3, 4)
+        with self.assertNumQueries(4):
+            root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 1)
+        self.assertTrue(root["async_task.data_complete"])
+        self.assertFalse(root["async_task.branch_inferred"])
+        mid.delete()
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 2)
+
+    def test_exclusive_shared_target_requires_consistent_path(self):
+        self.set_graph(
+            {"g": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "b", "shared")},
+            [("g", n) for n in ("a", "b", "shared")] + [("a", "shared"), ("b", "shared")],
+        )
+        self.state("g", 0, 1)
+        self.state("a", 1, 3)
+        shared = self.state("shared", 3, 4)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 1)
+        State.objects.filter(pk=shared.pk).update(started_time=self.start + timedelta(seconds=2))
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 1)
+        self.set_graph(
+            {"g": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "b", "shared")},
+            [("g", n) for n in ("a", "b", "shared")] + [(n, "end") for n in ("a", "b", "shared")],
+        )
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 0)
+
+    def test_parallel_fork_count_matches_but_process_ended_on_other_branch(self):
+        self.set_graph(
+            {"g": {"type": "ConditionalParallelGateway"}, "join": {"type": "ConvergeGateway"}},
+            {n: activity("job") for n in ("a", "b", "tail")},
+            [("g", "a"), ("a", "join"), ("g", "b"), ("b", "tail"), ("tail", "join")],
+        )
+        self.state("g", 0, 1)
+        self.state("a", 1, 2)
+        self.state("join", 3, 4)
+        proc = Process.objects.create(
+            parent_id=1, root_pipeline_id="root", destination_id="join", current_node_id="a", dead=True, priority=1
+        )
+        self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+        for position in ("b", "tail"):
+            Process.objects.filter(pk=proc.pk).update(current_node_id=position)
+            with self.subTest(position=position), self.assertNumQueries(5):
+                root = self.spans()[-1].attributes
+                self.assertEqual(root["async_task.unknown_reason"], "node_path_unconfirmed")
+                self.assertEqual(root["async_task.unknown_node_count"], 2)
+                self.assertEqual(root["async_task.unvisited_node_count"], 0)
+
+    def test_direct_join_with_nested_and_unentered_subprocesses(self):
+        # 线上两次同模板 MCP 任务：主流程旁路 3 个定义，未进入的子流程内 2 个，已进入的子流程内旁路 2 个。
+        inner = self.set_graph(
+            {"inner": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("x", "y", "finish")},
+            [("inner", "x"), ("x", "y"), ("y", "finish"), ("inner", "finish")],
+        )
+        self.set_graph(
+            {"choice": {"type": "ExclusiveGateway"}, "join": {"type": "ConvergeGateway"}},
+            {
+                "a": activity("job"),
+                "b": activity("job"),
+                "unused": {
+                    "type": "SubProcess",
+                    "pipeline": {"activities": {"u": activity("job"), "v": activity("job")}},
+                },
+                "sub": {"type": "SubProcess", "pipeline": inner},
+            },
+            [("choice", "a"), ("a", "unused"), ("unused", "b"), ("b", "join"), ("choice", "join"), ("join", "sub")],
+        )
+        self.state("choice", 0, 1)
+        self.state("join", 1, 2)
+        self.state("sub", 2, 10)
+        self.state("inner", 3, 4)
+        self.state("finish", 5, 9)
+        self.task.create_method = "mcp"
+        with self.assertNumQueries(4):
+            spans = self.spans(request_context(self.request))
+        root = spans[-1].attributes
+        self.assertTrue(root["async_task.agent_identified"])
+        self.assertTrue(root["async_task.data_complete"])
+        self.assertEqual(root["async_task.unvisited_node_count"], 7)
+        self.assertTrue(root["async_task.branch_inferred"])
+        self.assertEqual(root["async_task.unknown_node_count"], 0)
+        self.assertEqual(root["async_task.effective_duration_ms"], 4000)
+        self.assertEqual(len(spans), 6)
+        self.assertNotIn("async_task.unknown_reason", root)
+
+    def test_nested_direct_join_and_missing_active_entry(self):
+        # 子流程内部直达共享节点。若另一分支中途出现执行记录，则不能掩盖入口记录的缺失。
+        inner = self.set_graph(
+            {"choice": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "b", "shared")},
+            [("choice", "a"), ("a", "b"), ("b", "shared"), ("choice", "shared")],
+        )
+        self.set_graph({}, {"sub": {"type": "SubProcess", "pipeline": inner}}, [])
+        self.state("sub", 0, 10)
+        self.state("choice", 1, 2)
+        self.state("shared", 6, 9)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 2)
+        self.state("b", 3, 4)
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unknown_node_count"], 1)
+        self.assertEqual(root["async_task.unknown_reason"], "node_path_unconfirmed")
+
+    def test_nested_choices_share_five_way_end_event(self):
+        gateways = {str(i): {"type": "ExclusiveGateway"} for i in range(4)}
+        edges = [(str(i), "end") for i in range(4)] + [(str(i), str(i + 1)) for i in range(3)]
+        self.set_graph(
+            gateways, {"last": activity("job")}, edges + [("3", "last"), ("last", "end")], end_event={"id": "end"}
+        )
+        self.state("0", 0, 1)
+        self.assertFalse(self.spans()[-1].attributes["async_task.data_complete"])
+        self.state("end", 2, 3)
+        spans = self.spans()
+        self.assertEqual(len(spans), 2)
+        self.assertEqual(spans[-1].attributes["async_task.unvisited_node_count"], 4)
+        self.assertTrue(spans[-1].attributes["async_task.branch_inferred"])
+        self.assertTrue(spans[-1].attributes["async_task.data_complete"])
+
+    def test_direct_join_rejects_earlier_or_unrelated_exit(self):
+        self.set_graph(
+            {"choice": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "shared", "outside")},
+            [("choice", "a"), ("a", "shared"), ("choice", "shared"), ("outside", "shared")],
+        )
+        self.state("outside", 0, 1)
+        self.state("choice", 2, 3)
+        shared = self.state("shared", 1, 2)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 1)
+        State.objects.filter(pk=shared.pk).update(
+            started_time=self.start + timedelta(seconds=4), archived_time=self.start + timedelta(seconds=5)
+        )
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 1)
+
+    def test_shared_entry_and_early_end_from_nested_choice(self):
+        # 两条线上流程的嵌套互斥网关：两支回到共享活动，第三支直接结束。
+        self.set_graph(
+            {"outer": {"type": "ExclusiveGateway"}, "inner": {"type": "ExclusiveGateway"}},
+            {key: activity("job") for key in ("a", "b", "c", "d", "shared", "last")},
+            [
+                ("outer", "shared"),
+                ("outer", "a"),
+                ("a", "inner"),
+                ("inner", "b"),
+                ("inner", "c"),
+                ("inner", "d"),
+                ("b", "shared"),
+                ("c", "shared"),
+                ("d", "end"),
+                ("shared", "last"),
+                ("last", "end"),
+            ],
+            end_event={"id": "end"},
+        )
+        self.state("outer", 0, 1)
+        self.state("shared", 1, 2)
+        self.state("last", 2, 3)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 5)
+        self.state("end", 3, 4)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 5)
+
+    def test_conditional_parallel_subprocess_direct_to_join(self):
+        # 外层并行仅进入第一个子流程，子流程的条件并行又直接汇聚。
+        inner = self.set_graph(
+            {
+                "cond": {"type": "ConditionalParallelGateway", "converge_gateway_id": "exit"},
+                "exit": {"type": "ConvergeGateway"},
+            },
+            {"x": activity("job")},
+            [("cond", "x"), ("cond", "exit"), ("x", "exit")],
+        )
+        self.set_graph(
+            {
+                "fork": {"type": "ConditionalParallelGateway", "converge_gateway_id": "join"},
+                "join": {"type": "ConvergeGateway"},
+            },
+            {
+                "a": {"type": "SubProcess", "pipeline": inner},
+                "b": {"type": "SubProcess", "pipeline": {"activities": {"y": activity("job")}}},
+            },
+            [("fork", "a"), ("fork", "b"), ("a", "join"), ("b", "join")],
+        )
+        self.state("fork", 0, 1)
+        self.state("a", 1, 4)
+        self.state("cond", 1, 2)
+        self.state("exit", 2, 3)
+        self.state("join", 4, 5)
+        proc = dict(parent_id=1, root_pipeline_id="root", priority=1, dead=True)
+        outer = Process.objects.create(destination_id="join", current_node_id="a", **proc)
+        child = Process.objects.create(destination_id="exit", current_node_id="x", **proc)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 1)
+        Process.objects.filter(pk=child.pk).update(current_node_id="exit")
+        with self.assertNumQueries(5):
+            root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 3)
+        self.assertTrue(root["async_task.data_complete"])
+        self.assertFalse(root["async_task.branch_inferred"])
+        Process.objects.filter(pk=outer.pk).update(current_node_id="y")
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unknown_node_count"], 2)
+        self.assertEqual(root["async_task.unvisited_node_count"], 1)
+
+    def test_repeated_choice_does_not_guess_which_round_took_the_branch(self):
+        # 线上循环先后走过多个出口。即使每次尝试都在，也没有逐轮分支记录。
+        self.set_graph(
+            {"choice": {"type": "ExclusiveGateway"}},
+            {n: activity("job") for n in ("a", "b", "c")},
+            [("choice", "a"), ("choice", "b"), ("choice", "c"), ("a", "choice"), ("b", "choice"), ("c", "end")],
+            end_event={"id": "end"},
+        )
+        self.state("choice", 6, 7, loop=3)
+        for loop, start in [(1, 0), (2, 3)]:
+            ExecutionHistory.objects.create(
+                node_id="choice",
+                version=f"v{loop}",
+                loop=loop,
+                retry=0,
+                skip=False,
+                started_time=self.start + timedelta(seconds=start),
+                archived_time=self.start + timedelta(seconds=start + 1),
+            )
+        self.state("a", 1, 2)
+        self.state("c", 7, 8)
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 0)
+        self.assertEqual(root["async_task.unknown_reason"], "node_path_unconfirmed")
+
+    def test_conditional_parallel_checks_forks_and_preserves_gaps(self):
+        self.set_graph(
+            {
+                "fork": {"type": "ConditionalParallelGateway", "converge_gateway_id": "join"},
+                "join": {"type": "ConvergeGateway"},
+            },
+            {n: activity("job") for n in ("a", "b", "c", "after")},
+            [("fork", n) for n in "abc"] + [(n, "join") for n in "abc"] + [("join", "after")],
+        )
+        self.state("fork", 0, 1)
+        self.state("a", 1, 4)
+        self.state("b", 2, 5)
+        self.state("join", 5, 6)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 0)
+        fork = dict(parent_id=1, root_pipeline_id="root", destination_id="join", priority=1)
+        Process.objects.create(dead=True, current_node_id="a", **fork)
+        child = Process.objects.create(dead=False, current_node_id="b", **fork)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unvisited_node_count"], 0)
+        Process.objects.filter(pk=child.pk).update(dead=True)
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 1)
+        self.assertEqual(root["async_task.unknown_node_count"], 1)
+        self.state("after", 6, 7)
+        self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+        Process.objects.create(dead=True, **fork)
+        self.assertEqual(self.spans()[-1].attributes["async_task.unknown_node_count"], 1)
+
+    def test_ten_way_conditional_parallel_with_nested_choices(self):
+        # 一个入口被选中。未走区域内还有互斥和条件并行，两个入口共用下游节点。
+        gateways = {
+            "fork": {"type": "ConditionalParallelGateway", "converge_gateway_id": "join"},
+            "join": {"type": "ConvergeGateway"},
+            "choice": {"type": "ExclusiveGateway"},
+            "inner": {"type": "ConditionalParallelGateway", "converge_gateway_id": "merge"},
+            "merge": {"type": "ConvergeGateway"},
+        }
+        activities = {str(i): activity("job") for i in range(8)}
+        activities.update({k: activity("job") for k in ["x", "y", "z", "shared"]})
+        edges = [("fork", str(i)) for i in range(8)] + [(str(i), "join") for i in range(8)]
+        edges.extend(
+            [
+                ("fork", "choice"),
+                ("fork", "inner"),
+                ("choice", "x"),
+                ("choice", "y"),
+                ("x", "shared"),
+                ("y", "shared"),
+                ("shared", "join"),
+                ("inner", "z"),
+                ("inner", "merge"),
+                ("z", "merge"),
+                ("merge", "join"),
+            ]
+        )
+        self.set_graph(gateways, activities, edges)
+        self.state("fork", 0, 1)
+        self.state("0", 1, 3)
+        self.state("join", 3, 4)
+        Process.objects.create(
+            parent_id=1, root_pipeline_id="root", current_node_id="0", destination_id="join", priority=1, dead=True
+        )
+        root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 14)
+        self.assertTrue(root["async_task.data_complete"])
+
+    def test_all_conditional_branches_present_do_not_query_processes(self):
+        self.set_graph(
+            {"fork": {"type": "ConditionalParallelGateway"}, "join": {"type": "ConvergeGateway"}},
+            {"a": activity("job"), "b": activity("job")},
+            [("fork", "a"), ("fork", "b"), ("a", "join"), ("b", "join")],
+        )
+        for i, key in enumerate(["fork", "a", "b", "join"]):
+            self.state(key, i, i + 1)
+        with self.assertNumQueries(4):
+            self.assertTrue(self.spans()[-1].attributes["async_task.data_complete"])
+
+    def test_nested_conditional_parallel_single_query_for_many_gateways(self):
+        gateways, activities, edges = {}, {}, []
+        for i in range(10):
+            fork, join, a, b = (f"{name}{i}" for name in ("fork", "join", "a", "b"))
+            gateways[fork] = {"type": "ConditionalParallelGateway"}
+            gateways[join] = {"type": "ConvergeGateway"}
+            activities.update({a: activity("job"), b: activity("job")})
+            edges.extend([(fork, a), (fork, b), (a, join), (b, join)])
+            if i:
+                edges.append((f"join{i-1}", fork))
+            self.state(fork, 3 * i, 3 * i + 1)
+            self.state(a, 3 * i + 1, 3 * i + 2)
+            self.state(join, 3 * i + 2, 3 * i + 3)
+            Process.objects.create(parent_id=1, root_pipeline_id="root", destination_id=join, priority=1, dead=True)
+        inner = self.set_graph(gateways, activities, edges)
+        self.set_graph({}, {"sub": {"type": "SubProcess", "pipeline": inner}}, [])
+        self.state("sub", 0, 31)
+        with self.assertNumQueries(5):
+            root = self.spans()[-1].attributes
+        self.assertEqual(root["async_task.unvisited_node_count"], 10)
+        self.assertTrue(root["async_task.data_complete"])
+
+    @patch.object(execution_trace, "export_task")
+    def test_legacy_mcp_and_split_start_reason_priority(self, send):
+        self.state("job", 0, 1)
+        for method, extra in (("mcp", None), ("api", json.dumps(capture(self.request)))):
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(create_method=method, extra_info=extra)
+            report_execution_trace(self.task.pk)
+            task, ctx, collected = send.call_args[0]
+            spans = list(execution_trace.build_spans(task, ctx, Resource({}), collected))
+            self.assertEqual(spans[-1].attributes["async_task.unknown_reason"], "start_unconfirmed")
+            self.assertEqual(spans[-1].attributes["async_task.unknown_node_count"], 1)
+            self.assertNotIn("async_task.unknown_reason", spans[0].attributes)
+            self.assertNotIn("agent.info.code", spans[-1].attributes)
+        self.state("approval", 2, 3, retry=1)
+        attrs = self.spans({"start_unconfirmed": True})[-1].attributes
+        self.assertEqual(attrs["async_task.data_completeness"], "incomplete")
+        self.assertEqual(attrs["async_task.unknown_reason"], "missing_execution")
+        self.assertFalse(attrs["async_task.context_complete"])
 
     def test_exclusive_branch_excludes_only_proven_unvisited_nodes(self):
         tree = {
@@ -355,13 +741,13 @@ class TaskTraceTest(TraceFixtures, TestCase):
         db.execute(
             """CREATE TABLE task_spans (name, app_code, tenant_id, execution_id, finish_time_ms,
             upstream_trace_id, upstream_span_id, agent_code, executor, task_status, data_completeness,
-            effective_duration_ms, node_count, node_execution_id)"""
+            effective_duration_ms, node_count, node_execution_id, branch_inferred)"""
         )
 
         def receive(span):
             a = span.attributes
             db.execute(
-                "INSERT INTO task_spans VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO task_spans VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     span.name,
                     a["app_code"],
@@ -377,6 +763,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
                     a.get("async_task.effective_duration_ms"),
                     a.get("async_task.node_count"),
                     a.get("node.execution_id"),
+                    a.get("async_task.branch_inferred"),
                 ),
             )
 
@@ -392,6 +779,11 @@ class TaskTraceTest(TraceFixtures, TestCase):
         for span in (approval, job, root, approval):
             receive(span)
         self.assertEqual(result(), ("complete", 5000))
+        db.execute("UPDATE task_spans SET branch_inferred=1 WHERE rowid=2")
+        self.assertEqual(result(), ("conflict", None))
+        for inferred in (1, None):
+            db.execute("UPDATE task_spans SET branch_inferred=?", (inferred,))
+            self.assertEqual(result(), ("complete", None))
         db.execute("UPDATE task_spans SET effective_duration_ms=42 WHERE rowid=2")
         self.assertEqual(result(), ("conflict", None))
 
@@ -487,6 +879,33 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(script.parent.span_id, sub.context.span_id)
         self.assertEqual(pause.attributes["node.task_id"], child.id)
         self.assertEqual(pause.attributes["node.subprocess_depth"], 1)
+
+    def test_independent_child_direct_exit_marks_root_inferred(self):
+        self.task = self.create_task("parent", {"sub": activity("subprocess_plugin")})
+        self.state("sub", 0, 100, "parent")
+        child = self.create_task("child", {}, True)
+        TaskFlowRelation.objects.create(root_task_id=self.task.id, parent_task_id=self.task.id, task_id=child.id)
+        TaskCallBackRecord.objects.create(
+            task_id=child.id, url="", extra_info=json.dumps({"node_id": "sub", "node_version": "vsub"})
+        )
+        snapshot = Snapshot.objects.create_snapshot(
+            {
+                "gateways": {"g": {"type": "ExclusiveGateway"}},
+                "activities": {"optional": activity("job"), "shared": activity("job")},
+                "flows": {
+                    "1": {"source": "g", "target": "optional"},
+                    "2": {"source": "optional", "target": "shared"},
+                    "3": {"source": "g", "target": "shared"},
+                },
+            }
+        )
+        PipelineInstance.objects.filter(pk=child.pipeline_instance_id).update(execution_snapshot=snapshot)
+        self.state("g", 0, 1, "child")
+        self.state("shared", 1, 2, "child")
+        root = self.spans()[-1].attributes
+        self.assertTrue(root["async_task.data_complete"])
+        self.assertTrue(root["async_task.branch_inferred"])
+        self.assertEqual(root["async_task.unvisited_node_count"], 1)
 
     def test_child_callback_and_invalid_parent_count_one_gap(self):
         self.task = self.create_task("parent", {"sub": activity("subprocess_plugin")})
@@ -608,6 +1027,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.assertNotIn("agent.info.code", root.attributes)
             self.assertFalse(root.attributes["async_task.context_complete"])
             self.assertFalse(root.attributes["async_task.data_complete"])
+            self.assertEqual(root.attributes["async_task.unknown_reason"], "clocked_context_missing")
             self.assertEqual(root.attributes["async_task.create_source"], "unknown")
 
     def test_partial_state_and_unvisited_branch_are_uncertain(self):
@@ -764,6 +1184,7 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.task = self.create_task("parent", {"sub": activity("subprocess_plugin")})
         state = self.state("sub", 0, 100, "parent")
         root = self.spans()[-1]
+        self.assertEqual(root.attributes["async_task.unknown_reason"], "missing_child")
         self.assertEqual(root.attributes["async_task.missing_child_count"], 1)
         self.assertFalse(root.attributes["async_task.data_complete"])
         self.assertEqual(root.attributes["async_task.data_completeness"], "incomplete")
@@ -1091,6 +1512,28 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertEqual(ctx["creator_app"], "ai-test")
         self.assertNotIn("agent", ctx)
         self.assertNotIn("trace_id", ctx)
+
+    @patch.object(execution_trace, "export_task")
+    def test_gateway_task_removed_before_start_refresh(self, send):
+        self.capture_task()
+        self.state("job", 0, 1)
+        self.state("approval", 1, 2)
+        collect = execution_trace.collect_attempts
+
+        def collect_then_archive(*args, **kwargs):
+            attempts = list(collect(*args, **kwargs))
+            TaskFlowInstance.objects.filter(pk=self.task.pk).delete()
+            return attempts
+
+        with patch.object(execution_trace, "collect_attempts", side_effect=collect_then_archive):
+            report_execution_trace(self.task.pk)
+        task, context, collected = send.call_args[0]
+        spans = list(execution_trace.build_spans(task, context, Resource({}), collected))
+        self.assertEqual(len(spans), 3)
+        self.assertEqual(context["creator_app"], "ai-test")
+        self.assertNotIn("agent", context)
+        self.assertNotIn("trace_id", context)
+        self.assertEqual(spans[-1].attributes["async_task.unknown_reason"], "start_unconfirmed")
 
     @patch.object(execution_trace, "export_task")
     def test_start_commits_during_collection(self, send):
