@@ -1184,7 +1184,10 @@ class TaskFlowInstance(models.Model):
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     def clone(self, username, **kwargs):
+        from gcloud.analysis_statistics.trace_context import without_trace_context
+
         clone_pipeline = self.pipeline_instance.clone(username, **kwargs)
+        self.extra_info = without_trace_context(self.extra_info)
         self.pk = None
         self.pipeline_instance = clone_pipeline
         if "create_method" in kwargs:
