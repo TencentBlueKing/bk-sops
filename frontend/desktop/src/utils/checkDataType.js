@@ -136,11 +136,14 @@ export const getDefaultValueFormat = (scheme) => {
     return valueFormat
 }
 
-// 画布和输出标题按 AIDev 输入参数识别智能体，仅用于展示。
-export const isAgentComponent = (component) => {
+// 仅用于画布图标和输出标题。任务快照可能只保留已填写的输入，首屏没有插件详情。
+export const isAgentComponent = (component, inputProperties) => {
     if (component?.code !== 'remote_plugin' || !component.data) return false
-    return ['command', 'input', 'session_code', 'chat_history', 'context', 'execute_kwargs']
-        .every(key => Object.prototype.hasOwnProperty.call(component.data, key))
+    const { data } = component
+    const fields = ['command', 'input', 'session_code', 'chat_history', 'context', 'execute_kwargs']
+    if (fields.every(key => Object.prototype.hasOwnProperty.call(inputProperties || data, key))) return true
+
+    return /^(ai|aidev)-/.test(data.plugin_code?.value)
 }
 
 /**
