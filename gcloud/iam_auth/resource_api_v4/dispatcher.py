@@ -24,6 +24,11 @@ def _error(request_id, code, message, status):
     return _response(request_id, error={"code": code, "message": message}, status=status)
 
 
+def unauthorized_response(request_id):
+    logger.warning("IAM V4 callback authentication failed, request_id=%s", request_id)
+    return _error(request_id, "UNAUTHORIZED", "gateway authentication failed", 401)
+
+
 @csrf_exempt
 def resource_callback(request):
     request_id = request.META.get("HTTP_X_REQUEST_ID", "")
@@ -34,8 +39,7 @@ def resource_callback(request):
     except CallbackTenantMissing:
         return _error(request_id, "TENANT_REQUIRED", "tenant header is required", 400)
     except CallbackUnauthorized:
-        logger.warning("IAM V4 callback authentication failed, request_id=%s", request_id)
-        return _error(request_id, "UNAUTHORIZED", "gateway authentication failed", 401)
+        return unauthorized_response(request_id)
 
     try:
         payload = json.loads(request.body)

@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import jwt
-from apigw_manager.apigw.authentication import ApiGatewayJWTAppMiddleware, ApiGatewayJWTGenericMiddleware
+from apigw_manager.apigw.authentication import ApiGatewayJWTAppMiddleware
 from apigw_manager.apigw.helper import Definition
 from apigw_manager.apigw.providers import JWTTokenInvalid
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -17,7 +17,7 @@ from gcloud.iam_auth.domains import IAM_V4_CALLBACK_PATH
 from gcloud.iam_auth.model_registration import ensure_switch_model
 from gcloud.iam_auth.model_validation import load_models
 from gcloud.iam_auth.resource_api_v4.dispatcher import resource_callback
-from gcloud.utils.middleware import ApiGatewayJWTUserMiddleware
+from gcloud.utils.middleware import ApiGatewayJWTMiddleware, ApiGatewayJWTUserMiddleware
 
 
 class CallbackRouteTest(SimpleTestCase):
@@ -43,7 +43,7 @@ class GatewayCallbackTest(TestCase):
         cls.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     def setUp(self):
-        self.gateway = ApiGatewayJWTGenericMiddleware(
+        self.gateway = ApiGatewayJWTMiddleware(
             ApiGatewayJWTAppMiddleware(ApiGatewayJWTUserMiddleware(resource_callback))
         )
         self.addCleanup(_thread_locals.__dict__.clear)
@@ -82,14 +82,43 @@ class GatewayCallbackTest(TestCase):
         with patch.object(self.gateway.provider.public_key_provider, "provide", return_value=self.key.public_key()):
             return self.gateway(request)
 
-    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
-    def test_rejects_wrong_signature(self):
+    def test_wrong_signature_returns_401_before_resource_lookup(self):
         wrong_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        token = jwt.encode({"app": {"app_code": "bk_audit", "verified": True}}, wrong_key, algorithm="RS512")
-        request = RequestFactory().post(IAM_V4_CALLBACK_PATH, HTTP_X_BKAPI_JWT=token, HTTP_X_BK_TENANT_ID="default")
-        with patch.object(self.gateway.provider.public_key_provider, "provide", return_value=self.key.public_key()):
-            with self.assertRaises(JWTTokenInvalid):
-                self.gateway(request)
+        token = jwt.encode(
+            {"app": {"app_code": "bk_audit", "verified": True, "tenant_mode": "global"}},
+            wrong_key,
+            algorithm="RS512",
+            headers={"kid": "bk-sops"},
+        )
+        with patch(
+            "apigw_manager.apigw.providers.CachePublicKeyProvider.provide", return_value=self.key.public_key()
+        ), patch("gcloud.iam_auth.resource_api_v4.dispatcher.PROVIDERS") as providers:
+            for multi in (False, True):
+                with self.subTest(multi=multi), override_settings(ENABLE_MULTI_TENANT_MODE=multi):
+                    response = self.client.post(
+                        IAM_V4_CALLBACK_PATH,
+                        {"type": "project", "method": "list_instance", "page": {"page": 1, "page_size": 20}},
+                        content_type="application/json",
+                        HTTP_X_BKAPI_JWT=token,
+                        HTTP_X_BK_TENANT_ID="default",
+                        HTTP_X_REQUEST_ID="invalid-signature",
+                    )
+                    self.assertEqual(response.status_code, 401)
+                    self.assertEqual(response.json()["error"]["code"], "UNAUTHORIZED")
+                    self.assertEqual(response["X-Request-Id"], "invalid-signature")
+            providers.__getitem__.assert_not_called()
+
+    def test_invalid_jwt_handling_is_limited_to_v4_callback_post(self):
+        for version, method, path in (
+            ("v3", "POST", "/iam/resource/api/v1/"),
+            ("v3", "POST", IAM_V4_CALLBACK_PATH),
+            ("v4", "POST", "/apigw/get_task_list/"),
+            ("v4", "GET", IAM_V4_CALLBACK_PATH),
+        ):
+            with self.subTest(version=version, method=method, path=path), override_settings(IAM_VERSION=version):
+                request = RequestFactory().generic(method, path, HTTP_X_BKAPI_JWT="invalid")
+                with self.assertRaises(JWTTokenInvalid):
+                    self.gateway(request)
 
     def test_signed_list_and_fetch_are_tenant_scoped(self):
         for multi in (False, True):

@@ -11,14 +11,20 @@ class CallbackTenantMissing(Exception):
     pass
 
 
+def is_v4_callback_request(request):
+    return (
+        settings.IAM_VERSION == "v4"
+        and getattr(request, "path_info", None) == IAM_V4_CALLBACK_PATH
+        and request.method == "POST"
+    )
+
+
 def is_gateway_callback(request):
     # 只信任 APIGW 中间件验签后写入的身份，不能使用调用方自行传入的应用编码。
     jwt = getattr(request, "jwt", None)
     app = getattr(request, "app", None)
     return (
-        settings.IAM_VERSION == "v4"
-        and getattr(request, "path_info", None) == IAM_V4_CALLBACK_PATH
-        and request.method == "POST"
+        is_v4_callback_request(request)
         and jwt is not None
         and jwt.gateway_name == settings.BK_APIGW_NAME
         and app is not None
