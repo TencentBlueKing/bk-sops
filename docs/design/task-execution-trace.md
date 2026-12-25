@@ -42,7 +42,7 @@
 
 网关优先使用合法的 W3C `traceparent`，缺失时尝试使用当前请求 Span，均不可用时按执行实例生成稳定 Trace ID。一键创建并启动和分步启动均使用 Celery 消息头传递启动者，兼容协议 2 异步消费与直接调用，只有启动成功的请求可以更新归属。API 或 MCP 创建的任务由 Web 成功启动时，记录 `async_task.start_source=web`，保留创建时的应用、已识别的 Agent 及上游链路。实际执行人取自任务实例，省略启动应用字段。若创建上下文缺失，任务的 `create_info` 仅用于回填网关应用编码，不据此推断 Agent。
 
-网关创建任务时将可信调用上下文随原有 INSERT 写入 `TaskFlowInstance.extra_info._apm_context`，保留原有全局变量键名等字段。启动成功后按主键和原字段值更新，遇到并发修改或写入失败时放弃本次更新。短任务若在启动结果写回前归档，导出在收集节点后重新读取一次。仍未确认时保留创建方，省略 Agent、启动应用及上游链路，标记 `async_task.context_complete=false`。不向流程变量、任务详情、克隆任务和历史归档复制内部字段。
+网关创建任务时将可信调用上下文随原有 INSERT 写入 `TaskFlowInstance.extra_info._apm_context`，保留原有全局变量键名等字段。启动成功后按主键和原字段值更新，遇到并发修改或写入失败时放弃本次更新。短任务若在启动结果写回前归档，导出在收集节点后重新读取一次。仍未确认（含重读前任务已被归档删除）时保留创建方，省略 Agent、启动应用及上游链路，标记 `async_task.context_complete=false`。不向流程变量、任务详情、克隆任务和历史归档复制内部字段。
 
 Web 和网关预约在已有的一次性定时消息 kwargs 中携带来源，预约业务参数和导出模板保持原样。实际触发时随新任务一并写入上下文和最终计划时间。旧预约缺少来源时填 `unknown`。旧任务只在预约 ID、项目和任务 ID 一致时回查计划时间。网关请求、响应和权限保持原样。
 
@@ -56,19 +56,20 @@ Web 和网关预约在已有的一次性定时消息 kwargs 中携带来源，�
 - 历史表无独立状态时，按下一次执行是否同轮推断重试前失败或重入前完成。无法判断时标记 UNKNOWN。节点执行人代理、单个插件内部的等待分段无法仅凭归档表还原。不导出节点输入输出、脚本、回调正文和错误详情。
 - `async_task.data_completeness` 区分三种情况。`complete` 表示未发现缺口，`incomplete` 表示有明确缺失，例如成功调用独立子流程却没有对应子任务、仅剩执行历史而缺少当前状态，或循环与重试次数表明执行记录有缺口。`unknown` 表示无法确认，例如部分节点没有状态，可能是未执行的分支，也可能是记录已清理。只有 `complete` 对应 `async_task.data_complete=true`。
 - V1 按节点累计重试数和实际执行轮次核对记录，V2 按每轮的重试序号核对记录。跳过标记不能代替跳过前的失败执行。相同任务、相同节点的多处缺口只计一次。独立子任务回调指向的父节点缺失时，按父任务和父节点 ID 去重。部分记录丢失且没有计数或状态证据时，无法仅凭剩余记录判断缺口。
-- `async_task.unknown_node_count` 统计无法确定是否执行的节点定义数，不作为已丢失的数量。`async_task.missing_child_count` 和 `async_task.missing_node_count` 反映可识别的缺口。保留可用明细，工时只覆盖已知区间，精确核算建议只使用 `complete`。需在清理根任务执行快照之前导出。
+- `async_task.unknown_node_count` 统计无法确定是否执行的节点定义数，不作为已丢失的数量。`async_task.missing_child_count` 和 `async_task.missing_node_count` 反映可识别的缺口。保留可用明细，工时只覆盖已知区间，严格核算还需同时满足 `data_completeness=complete` 和 `branch_inferred=false`。需在清理根任务执行快照之前导出。
 - 节点 ID 每 500 个分批查历史，内嵌子流程按时间二分定位父节点，独立子流程按回调版本关联。每批导出至多 256 条 Span，汇总在最后一批。组装内存仍随执行记录总数增长。
 
 - `async_task.unknown_reason` 只在非完整的汇总 Span 上给出一个主因。按优先级依次为缺失独立子任务 `missing_child`、节点执行历史或父节点缺口 `missing_execution`（这两类属于 `incomplete`）、启动来源未确认 `start_unconfirmed`、预约来源或计划时间缺失 `clocked_context_missing`、Agent 身份或执行人不明 `agent_unidentified`、缺少可信上游 `upstream_missing`、节点路径无法确认 `node_path_unconfirmed`。同时存在多个原因时，结合各缺口计数及上下文标记排查。任务是否成功仍看 `async_task.status`。
-- `async_task.unvisited_node_count` 记录根据执行状态和流程拓扑推断未经过的节点，包括未进入的子流程。单次成功的互斥网关可通过独占入口识别已走分支。直接到达多入边节点或结束事件时，要求其他入边均来自未走区域，且时间顺序一致。旁路如可提前结束，还需核实结束事件及其入边。若一整条路径的状态和历史都被清除，可能与直接到达出口无法区分。此统计用于观测，不作为审计凭据。
-- 条件并行可以命中多个分支。仅对含条件并行的 V2 根流程在统计进程按根流程 ID 分批查询进程数（每批最多 500 个），核对已结束的子进程数、已执行的独占入口数和汇聚状态。直达汇聚的分支需要子进程当前位置和终点相同。证据不足、循环重试、跳过、汇聚后缺口仍保守处理。不新增执行链路读写，不为未执行节点生成 Span。
+- `async_task.unvisited_node_count` 记录根据执行状态和流程拓扑推断未经过的节点，包括未进入的子流程。单次成功的互斥网关可通过独占入口识别已走分支。若同时观察到一个独占入口和一个共享出口，需沿单一路径验证每个节点单次成功、时间有序，且共享出口的其余入边均有解释。直接到达多入边节点或结束事件时，要求其他入边均来自未走区域，且时间顺序一致。旁路如可提前结束，还需核实结束事件及其入边。
+- 仅汇总 Span 携带 `async_task.branch_inferred`。若根任务、内嵌子流程或独立子任务中有任何互斥分支仅靠共享出口或结束事件推断为直达，该值为 `true`。整条旁路的状态和历史被清理后也可能呈现相同结果，因此保留 `complete` 用于观测，严格核算排除此类工时。`false` 仅表示没有采用这种推断，仍需检查完整性。
+- 条件并行可以命中多个分支。仅当 V2 条件并行存在缺少记录的入口时，统计进程才按根流程 ID 分批查询（每批最多 500 个根流程）。按汇聚点和当前位置统计进程数，核对已结束的子进程数、已执行的独占入口数和汇聚状态。直达汇聚的分支需要子进程当前位置和终点相同。若子进程位置落在拟排除的分支或其中的子流程内，即使数量吻合也保留路径不确定。证据不足、循环重试、跳过、汇聚后缺口仍保守处理。不新增执行链路读写，不为未执行节点生成 Span。
 
 ## 跨天核算及去重
 
 - 原始明细和汇总都带任务完成时间 `async_task.finish_time_ms`。按完成日分桶，扫描范围覆盖任务真实起止日期以及排队和上报延迟。不能只查完成日的节点开始时间。原始 Span 已超出保留期时无法仅从汇总恢复明细。
 - 汇总将有效上游请求的 Trace ID 和父 Span ID 另存为 `async_task.upstream_trace_id`、`async_task.upstream_span_id`。按这两个字段回查上游调用。核算不要求 Agent 父 Span 仍在同一预聚合窗口。
-- [对账 SQL](task-execution-trace.sql) 以展开后的原始明细视图 `task_spans` 为输入。列名去除 `async_task.` 前缀，`name` 取 Span 名称，`status` 改名为 `task_status`，`agent.info.code`、`agent.session.executor`、`node.execution_id` 分别映射为 `agent_code`、`executor`、`node_execution_id`，缺失值用 NULL。消费端按实际存储字段建立映射。
-- 每个租户、应用、执行实例只保留一行。相同汇总与重复节点不重复计入，缺汇总、明细数不符、汇总有冲突时分别返回 pending、partial、conflict。仅成功、完整、有明确 Agent 和上游的记录返回 `agent_duration_ms`。补齐后按同一唯一键更新，避免追加累计。部署时应单独监控上述异常状态及 unknown 占比。
+- [对账 SQL](task-execution-trace.sql) 以展开后的原始明细视图 `task_spans` 为输入。列名去除 `async_task.` 前缀，`name` 取 Span 名称，`status` 改名为 `task_status`，`agent.info.code`、`agent.session.executor`、`node.execution_id` 分别映射为 `agent_code`、`executor`、`node_execution_id`，缺失值用 NULL。消费端按实际存储字段建立映射，新增布尔列 `branch_inferred`，旧记录映射为 NULL，保留完整性结果但不计入严格工时。
+- 每个租户、应用、执行实例只保留一行。相同汇总与重复节点不重复计入，缺汇总、明细数不符、汇总有冲突时分别返回 pending、partial、conflict。仅成功、完整、有明确 Agent 和上游且 `branch_inferred=false` 的记录返回 `agent_duration_ms`。补齐后按同一唯一键更新，避免追加累计。部署时应单独监控上述异常状态及 unknown 占比。
 - 这套查询需要原始 Span 已入库。实际 APM 采集、保留期、跨天查询及统计任务需在目标环境验收，标准运维不会改动 APM 预聚合。
 
 ## 上报失败时的行为
