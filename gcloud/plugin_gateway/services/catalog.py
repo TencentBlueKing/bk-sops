@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
@@ -20,7 +21,9 @@ from urllib.parse import urlsplit
 from cachetools import TTLCache, cached
 from django.conf import settings
 from django.urls import reverse
+from redis.exceptions import RedisError
 
+from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.plugin_gateway.constants import (
     PLUGIN_GATEWAY_ALL_CATEGORY,
     PLUGIN_SOURCE_BUILTIN,
@@ -35,6 +38,7 @@ from gcloud.plugin_gateway.services.builtin_catalog import BuiltinCatalogService
 from gcloud.plugin_gateway.services.context import PluginGatewayContextService
 from gcloud.plugin_gateway.services.form_schema import build_structured_form_schema, convert_json_schema_fields
 from gcloud.plugin_gateway.services.native_forms import build_third_party_forms
+from plugin_service import env
 from plugin_service.conf import PLUGIN_DISTRIBUTOR_NAME
 from plugin_service.exceptions import PluginServiceException
 from plugin_service.plugin_client import PluginServiceApiClient
@@ -46,6 +50,11 @@ class PluginGatewayCatalogService:
     POLLING_STATUS_KEY = "data.status"
     THIRD_PARTY_LIST_PAGE_SIZE = 200
     THIRD_PARTY_META_WORKERS = 8
+    _META_EXECUTOR = ThreadPoolExecutor(max_workers=THIRD_PARTY_META_WORKERS)
+    _PENDING_META = {}
+    _META_LOCK = RLock()
+    _CATALOG_LOCK = RLock()
+    _LIST_REQUEST_OPTIONS = {"timeout": (3, 10), "non_retry_statuses": (400, 401, 403, 404, 405, 410, 422)}
     APIGW_BACKEND_PATH_PREFIX = "/apigw"
     _THIRD_PARTY_REFERENCE_CACHE = TTLCache(maxsize=128, ttl=60)
     _THIRD_PARTY_REFERENCE_CACHE_LOCK = RLock()
@@ -75,15 +84,15 @@ class PluginGatewayCatalogService:
     def get_plugin_list(cls, request):
         meta = {"total": 0, "apis": []}
         plugin_source = request.GET.get("plugin_source")
-        for item in cls._list_plugins(plugin_source=plugin_source):
+        category = request.GET.get("category")
+        keyword = request.GET.get("key", "").strip().casefold()
+        for item in cls._list_plugins(plugin_source=plugin_source, category=category, keyword=keyword):
             if plugin_source and item.get("plugin_source") != plugin_source:
                 continue
 
-            category = request.GET.get("category")
             if category and category != PLUGIN_GATEWAY_ALL_CATEGORY["id"] and item.get("category") != category:
                 continue
 
-            keyword = request.GET.get("key", "").strip().casefold()
             if keyword and not any(
                 keyword in cls._stringify(item.get(field)).casefold() for field in ("id", "name", "plugin_code")
             ):
@@ -186,34 +195,136 @@ class PluginGatewayCatalogService:
         return detail
 
     @classmethod
-    def _list_plugins(cls, plugin_source=None):
+    def _list_plugins(cls, plugin_source=None, category=None, keyword=""):
+        filters = {}
+        if category and category != PLUGIN_GATEWAY_ALL_CATEGORY["id"]:
+            filters["category"] = category
+        if keyword:
+            filters["keyword"] = keyword
         if plugin_source == PLUGIN_SOURCE_BUILTIN:
             plugins = BuiltinCatalogService.list_plugins()
         elif plugin_source == PLUGIN_SOURCE_THIRD_PARTY:
-            plugins = cls._list_third_party_plugins()
+            plugins = cls._list_third_party_plugins(**filters)
         else:
-            plugins = BuiltinCatalogService.list_plugins() + cls._list_third_party_plugins()
+            plugins = BuiltinCatalogService.list_plugins() + cls._list_third_party_plugins(**filters)
 
         plugins = cls._filter_do_not_open_plugins(plugins)
         return sorted(plugins, key=lambda item: (item["name"], item["id"]))
 
     @classmethod
-    def _list_third_party_plugins(cls):
-        plugin_entries = cls._get_third_party_plugin_entries()
-        if not plugin_entries:
-            return []
+    def _list_third_party_plugins(cls, category=None, keyword=""):
+        plugin_entries = []
+        for plugin in cls._get_catalog_entries():
+            # 无标签时分类由插件 meta 决定，仍需参与最终过滤。
+            tag = plugin.get("tag_info")
+            code_name = cls._stringify(tag.get("code_name")) if isinstance(tag, dict) else ""
+            if category and code_name and code_name != category:
+                continue
+            if keyword and not any(keyword in cls._stringify(plugin[k]).casefold() for k in ("code", "name")):
+                continue
+            plugin_entries.append(plugin)
 
-        worker_count = min(cls.THIRD_PARTY_META_WORKERS, len(plugin_entries))
-        with ThreadPoolExecutor(max_workers=worker_count) as executor:
-            plugin_metas = executor.map(cls._get_plugin_meta_safely, [plugin["code"] for plugin in plugin_entries])
-
+        plugin_metas = [cls._submit_plugin_meta(p["code"]) for p in plugin_entries]
         plugins = []
-        for plugin, meta in zip(plugin_entries, plugin_metas):
-            plugin_reference = cls._build_third_party_plugin_reference(plugin, meta)
+        for plugin, future in zip(plugin_entries, plugin_metas):
+            plugin_reference = cls._build_third_party_plugin_reference(plugin, future.result())
             if plugin_reference:
                 plugins.append(plugin_reference)
 
         return sorted(plugins, key=lambda item: (item["name"], item["id"]))
+
+    @classmethod
+    def _get_catalog_entries(cls):
+        # 只共享部署清单。禁用名单、分类、搜索和访问地址始终按当次请求计算。
+        redis = getattr(settings, "redis_inst", None)
+        if env.USE_PLUGIN_SERVICE != "1":
+            return cls._get_third_party_plugin_entries()
+        if redis is None:
+            return cls._load_catalog_entries()
+
+        key = "plugin_gateway:catalog:v2:{}:{}:{}:{}:{}:{}".format(
+            get_current_tenant_id(),
+            settings.APP_CODE,
+            settings.ENVIRONMENT,
+            env.APIGW_ENVIRONMENT,
+            env.PAASV3_APIGW_API_HOST,
+            PLUGIN_DISTRIBUTOR_NAME,
+        )
+        entries = None
+        try:
+            with cls._CATALOG_LOCK:
+                # 同进程等待者不必反复竞争分布式锁。
+                cached_entries = redis.get(key)
+                if cached_entries is not None:
+                    return json.loads(cached_entries)
+                with redis.lock(key + ":lock", timeout=75, blocking_timeout=60):
+                    cached_entries = redis.get(key)
+                    if cached_entries is not None:
+                        return json.loads(cached_entries)
+                    entries = cls._load_catalog_entries()
+                    redis.setex(key, 60, json.dumps(entries))
+                    return entries
+        except (RedisError, json.JSONDecodeError):
+            logger.warning("[plugin_gateway] catalog cache unavailable", exc_info=True)
+            return entries if entries is not None else cls._load_catalog_entries()
+
+    @classmethod
+    def _load_catalog_entries(cls):
+        try:
+            return cls._get_deployed_entries()
+        except Exception:
+            logger.warning("[plugin_gateway] batch deployment query failed, using plugin list", exc_info=True)
+            return cls._get_third_party_plugin_entries()
+
+    @classmethod
+    def _get_deployed_entries(cls):
+        size = cls.THIRD_PARTY_LIST_PAGE_SIZE
+
+        tenant_id = get_current_tenant_id()
+
+        def get_page(offset):
+            result = PluginServiceApiClient.get_plugin_detail_list(
+                limit=size,
+                offset=offset,
+                distributor_code_name=PLUGIN_DISTRIBUTOR_NAME,
+                include_addresses=0,
+                tenant_id=tenant_id,
+                request_options={"timeout": (3, 15), "retry": False},
+            )
+            if not result.get("result"):
+                raise PluginGatewaySourceUnavailableError("batch plugin query failed")
+            data = result["data"]
+            total, items = data["count"], data["plugins"]
+            if (
+                type(total) is not int
+                or total < 0
+                or not isinstance(items, list)
+                or len(items) != min(size, total - offset)
+            ):
+                raise PluginGatewaySourceUnavailableError("invalid batch plugin page")
+            return total, items
+
+        total, first_page = get_page(0)
+        items = list(first_page)
+        if total > size:
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                for count, page in executor.map(get_page, range(size, total, size)):
+                    if count != total:
+                        raise PluginGatewaySourceUnavailableError("batch plugin count changed")
+                    items.extend(page)
+
+        entries = []
+        seen = set()
+        for item in items:
+            plugin = item["plugin"]
+            code = plugin["code"]
+            deployed = item["deployed_statuses"][env.APIGW_ENVIRONMENT]["deployed"]
+            if not code or code in seen or type(deployed) is not bool or "tag_info" not in plugin:
+                raise PluginGatewaySourceUnavailableError("invalid batch plugin detail")
+            seen.add(code)
+            if deployed:
+                entries.append({"code": code, "name": plugin["name"], "tag_info": plugin["tag_info"]})
+        return entries
 
     @classmethod
     def _get_third_party_plugin_entries(cls, search_term=None):
@@ -306,7 +417,7 @@ class PluginGatewayCatalogService:
     @staticmethod
     @cached(
         cache=_THIRD_PARTY_REFERENCE_CACHE,
-        key=lambda plugin_code: plugin_code,
+        key=lambda plugin_code: (get_current_tenant_id(), plugin_code),
         lock=_THIRD_PARTY_REFERENCE_CACHE_LOCK,
     )
     def _get_third_party_plugin_reference(plugin_code):
@@ -322,7 +433,7 @@ class PluginGatewayCatalogService:
             return None
         return PluginGatewayCatalogService._build_third_party_plugin_reference(
             plugin,
-            PluginGatewayCatalogService._get_plugin_meta(plugin_code),
+            PluginGatewayCatalogService._get_plugin_meta(plugin_code, get_current_tenant_id()),
         )
 
     @classmethod
@@ -370,22 +481,49 @@ class PluginGatewayCatalogService:
         return plugin_ids
 
     @staticmethod
-    @cached(cache=TTLCache(maxsize=64, ttl=60), key=lambda plugin_code: plugin_code, lock=RLock())
-    def _get_plugin_meta(plugin_code):
+    @cached(
+        cache=TTLCache(maxsize=2048, ttl=60),
+        key=lambda plugin_code, tenant_id, listing=False: (tenant_id, plugin_code, listing),
+        lock=RLock(),
+    )
+    def _get_plugin_meta(plugin_code, tenant_id, listing=False):
+        options = PluginGatewayCatalogService._LIST_REQUEST_OPTIONS if listing else {}
         try:
-            plugin_client = PluginServiceApiClient(plugin_code)
+            plugin_client = (
+                PluginServiceApiClient(plugin_code, tenant_id=tenant_id, request_options=options)
+                if listing
+                else PluginServiceApiClient(plugin_code, tenant_id=tenant_id)
+            )
         except PluginServiceException:
             return None
 
-        result = plugin_client.get_meta()
+        result = plugin_client.get_meta(**options)
         if not result.get("result"):
             return None
         return result.get("data", {})
 
-    @staticmethod
-    def _get_plugin_meta_safely(plugin_code):
+    @classmethod
+    def _submit_plugin_meta(cls, plugin_code):
+        tenant_id = get_current_tenant_id()
+        key = (tenant_id, plugin_code)
+
+        # 同一租户的相同插件共享进行中的请求，避免每个分类请求各创建一个线程池。
+        def discard(_):
+            with cls._META_LOCK:
+                cls._PENDING_META.pop(key, None)
+
+        with cls._META_LOCK:
+            if key in cls._PENDING_META:
+                return cls._PENDING_META[key]
+            future = cls._META_EXECUTOR.submit(cls._get_plugin_meta_safely, plugin_code, tenant_id)
+            cls._PENDING_META[key] = future
+            future.add_done_callback(discard)
+            return future
+
+    @classmethod
+    def _get_plugin_meta_safely(cls, plugin_code, tenant_id):
         try:
-            return PluginGatewayCatalogService._get_plugin_meta(plugin_code)
+            return cls._get_plugin_meta(plugin_code, tenant_id, listing=True)
         except Exception:
             logger.exception("[plugin_gateway] load third-party plugin meta failed plugin_code=%s", plugin_code)
             return None
@@ -393,12 +531,12 @@ class PluginGatewayCatalogService:
     @staticmethod
     @cached(
         cache=TTLCache(maxsize=128, ttl=60),
-        key=lambda plugin_code, version: "{}:{}".format(plugin_code, version),
+        key=lambda plugin_code, version: (get_current_tenant_id(), plugin_code, version),
         lock=RLock(),
     )
     def _get_plugin_detail_schema(plugin_code, version):
         try:
-            plugin_client = PluginServiceApiClient(plugin_code)
+            plugin_client = PluginServiceApiClient(plugin_code, tenant_id=get_current_tenant_id())
         except PluginServiceException as e:
             raise PluginGatewaySourceUnavailableError(str(e))
 

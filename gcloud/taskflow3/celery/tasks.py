@@ -30,6 +30,7 @@ import env
 import metrics
 from api.ai_sops_agent import AgentRequestType, BKSopsAgentClient
 from gcloud.constants import CallbackStatus
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.core.trace import CallFrom, start_trace
 from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED, CmsiSender, send_task_flow_message
 from gcloud.taskflow3.domains.callback import TaskCallBacker
@@ -69,8 +70,9 @@ def send_taskflow_message(task_id, msg_type, node_name="", use_root=False):
         logger.info("send_taskflow_message[taskflow_id=%s] task finished" % task_id)
 
 
-@current_app.task
-def prepare_and_start_task(task_id, project_id, username, tenant_id):
+@current_app.task(bind=True)
+def prepare_and_start_task(self, task_id, project_id, username, tenant_id=None):
+    tenant_id = resolve_task_tenant(tenant_id)
     try:
         task = TaskFlowInstance.objects.get(id=task_id, project_id=project_id, project__tenant_id=tenant_id)
     except TaskFlowInstance.DoesNotExist:
@@ -85,7 +87,13 @@ def prepare_and_start_task(task_id, project_id, username, tenant_id):
         project_id=task.project.id,
         call_from=CallFrom.BACKEND.value,
     ):
+        # Celery 5.2 协议 2 在 Worker 中将自定义消息头展开到 request，直接 apply 则保留 headers。
+        starter = self.request.get("sops_start_context") or (self.request.headers or {}).get("sops_start_context")
         result = task.task_action("start", username)
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
+            from gcloud.analysis_statistics.trace_context import record_start
+
+            record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(
                 task_id, project_id, result

@@ -601,7 +601,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
     def test_list_third_party_plugins_loads_meta_concurrently(self, mock_client_cls, mock_get_plugin_meta):
         meta_barrier = Barrier(2)
 
-        def load_meta(_plugin_code):
+        def load_meta(_plugin_code, tenant_id, listing):
             meta_barrier.wait(timeout=5)
             return {"description": "remote plugin", "versions": ["1.0.0"]}
 
@@ -631,7 +631,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
             {"code": "healthy_plugin", "name": "Healthy Plugin"},
         ]
 
-        def load_meta(plugin_code):
+        def load_meta(plugin_code, tenant_id, listing):
             if plugin_code == "broken_plugin":
                 raise ValueError("invalid metadata response")
             return {"description": "remote plugin", "versions": ["1.0.0"]}
@@ -726,7 +726,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
         )
 
         self.assertEqual(detail["id"], "bk_plugin_demo_1")
-        mock_get_plugin_meta.assert_called_once_with("bk_plugin_demo_1")
+        mock_get_plugin_meta.assert_called_once_with("bk_plugin_demo_1", "default")
         mock_client_cls.get_plugin_list.assert_called_once_with(
             search_term="bk_plugin_demo_1",
             limit=200,

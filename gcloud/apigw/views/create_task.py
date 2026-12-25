@@ -22,7 +22,13 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.analysis_statistics.trace_context import capture
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.schemas import APIGW_CREATE_TASK_PARAMS
 from gcloud.apigw.validators import CreateTaskValidator
 from gcloud.apigw.views.task_node_selector import (
@@ -55,7 +61,7 @@ from pipeline_web.parser.validator import validate_web_pipeline_tree
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw(exclude_responses=["data.pipeline_tree"])
+@compact_apigw_response(exclude_fields=["data.pipeline_tree"])
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -232,7 +238,7 @@ def create_task(request, template_id, project_id):
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )
@@ -250,7 +256,7 @@ def create_task(request, template_id, project_id):
         engine_ver=EngineConfig.objects.get_engine_ver(
             project_id=project.id, template_id=template_id, template_source=template_source
         ),
-        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
+        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys()), **capture(request)}),
     )
 
     # create callback url record

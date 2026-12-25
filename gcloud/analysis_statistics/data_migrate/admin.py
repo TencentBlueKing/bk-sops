@@ -19,7 +19,7 @@ from gcloud.analysis_statistics.data_migrate.models import MigrateLog
 @admin.register(MigrateLog)
 class TemplateNodeStatisticsAdmin(admin.ModelAdmin):
     list_display = (
-        "migrate_switch",
+        "migration_enabled",
         "migrate_num_once",
     )
     readonly_fields = (
@@ -45,3 +45,12 @@ class TemplateNodeStatisticsAdmin(admin.ModelAdmin):
         "instance_in_pipeline_count",
         "component_execute_data_count",
     )
+
+    @admin.display(boolean=True, ordering="migrate_switch", description="迁移任务开关")
+    def migration_enabled(self, obj):
+        return obj.migrate_switch
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == "migrate_switch":
+            kwargs.update(initial=False, label="迁移任务开关")
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
