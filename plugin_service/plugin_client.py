@@ -80,10 +80,12 @@ class PluginServiceApiClient:
         )
 
     @json_response_decoder
-    def get_meta(self):
+    def get_meta(self, **request_options):
         url = os.path.join(self.plugin_host, "meta")
         headers = self._build_tenant_header()
-        return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
+        return PluginServiceApiClient._request_api_and_error_retry(
+            url, method="get", headers=headers, **request_options
+        )
 
     @json_response_decoder
     def get_detail(self, version, **request_options):
@@ -283,7 +285,13 @@ class PluginServiceApiClient:
     @staticmethod
     @json_response_decoder
     def batch_get_paas_plugin_detailed_info(
-        environment=None, search_term=None, distributor_code_name=None, tenant_id=None, **kwargs
+        environment=None,
+        search_term=None,
+        distributor_code_name=None,
+        tenant_id=None,
+        *,
+        request_options=None,
+        **kwargs,
     ):
         """通过PaaS平台批量请求插件服务列表及对应详情"""
         url, headers = PluginServiceApiClient._prepare_paas_api_request(
@@ -294,7 +302,9 @@ class PluginServiceApiClient:
             params.update({"search_term": search_term})
         if distributor_code_name:
             params.update({"distributor_code_name": distributor_code_name})
-        return PluginServiceApiClient._request_api_and_error_retry(url, method="get", params=params, headers=headers)
+        return PluginServiceApiClient._request_api_and_error_retry(
+            url, method="get", params=params, headers=headers, **(request_options or {})
+        )
 
     @staticmethod
     @json_response_decoder
@@ -374,7 +384,7 @@ class PluginServiceApiClient:
         return url, headers
 
     @staticmethod
-    def _request_api_and_error_retry(url, method, *, retry=True, **kwargs):
+    def _request_api_and_error_retry(url, method, *, retry=True, non_retry_statuses=(), **kwargs):
         """请求API接口,失败进行重试"""
 
         # 从 kwargs 中取出 sensitive_data（用于日志掩码，不发送给插件服务）
@@ -420,6 +430,8 @@ class PluginServiceApiClient:
             try:
                 logger.info(f"[PluginServiceApiClient] {message}")
                 result = getattr(requests, method)(url, **kwargs)
+                if result.status_code in non_retry_statuses:
+                    return result
                 result.raise_for_status()
                 break
             except Exception as e:

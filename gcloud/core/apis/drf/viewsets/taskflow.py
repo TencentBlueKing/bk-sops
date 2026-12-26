@@ -74,6 +74,7 @@ from gcloud.iam_auth.utils import (
 )
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
+from gcloud.taskflow3.domains.task_count import count_task_tabs, preview_task_count, use_task_tabs
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance, TaskFlowRelation, TimeoutNodeConfig
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils import concurrent
@@ -262,6 +263,12 @@ class TaskFlowFilterSet(FilterSet):
         }
 
 
+class TaskTabCountFilterSet(TaskFlowFilterSet):
+    # 仅用于已校验的普通主任务标签，以下两个条件由预览和聚合分别处理。
+    class Meta(TaskFlowFilterSet.Meta):
+        exclude = ["create_method", "is_child_taskflow"]
+
+
 class TaskFlowInstancePermission(IamPermission, IAMMixin):
     actions = {
         "retrieve": IamPermissionInfo(
@@ -381,6 +388,7 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
 
         queryset = queryset.filter(project__tenant_id=request.user.tenant_id)
 
+        self.task_count_days = None if should_skip_date_filter else delta_time
         # 如果未配置跳过日期过滤，则应用日期过滤
         if not should_skip_date_filter:
             queryset = queryset.filter(pipeline_instance__create_time__gte=start_time)
@@ -449,8 +457,18 @@ class TaskFlowInstanceViewSet(GcloudReadOnlyViewSet, generics.CreateAPIView, gen
     )
     @action(methods=["GET"], detail=False)
     def task_count(self, request, *args, **kwargs):
-        queryset = self._get_queryset(request)
-        return Response({"count": queryset.count()})
+        if not use_task_tabs(request):
+            return Response({"count": self._get_queryset(request).count()})
+
+        self.filter_class = TaskTabCountFilterSet
+        # 显式等值条件使 MySQL 能按现有项目、删除、子任务联合索引倒序取 ID。
+        queryset = self._get_queryset(request).filter(is_child_taskflow=Value(0))
+        if request.query_params["count_mode"] == "preview":
+            method = request.query_params.get("create_method")
+            if method:
+                queryset = queryset.filter(create_method=method)
+            return Response(preview_task_count(queryset, self.paginator.get_limit(request)))
+        return Response(count_task_tabs(request, queryset, self.task_count_days))
 
     @staticmethod
     def _inject_template_related_info(request, data, project_id=None):

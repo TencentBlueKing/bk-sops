@@ -24,7 +24,6 @@ from pipeline.core.flow.io import ArrayItemSchema, ObjectItemSchema, StringItemS
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     cc_list_select_node_inst_id,
@@ -195,16 +194,26 @@ class CCBatchModuleUpdateService(BasePluginService):
     def outputs_format(self):
         return [
             self.OutputItem(
-                name=_("更新成功的数据"),
+                name=_("更新模块成功的配置列表"),
                 key="module_update_success",
-                type="string",
-                schema=StringItemSchema(description=_("更新成功的数据")),
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("更新模块成功的配置列表"),
+                    item_schema=ObjectItemSchema(
+                        description=_("成功处理的原始配置行"),
+                        property_schemas={
+                            "cc_module_select_text": StringItemSchema(description=_("待更新模块的拓扑路径")),
+                        },
+                    ),
+                ),
             ),
             self.OutputItem(
-                name=_("更新失败的数据"),
+                name=_("更新模块失败的错误信息列表"),
                 key="module_update_failed",
-                type="string",
-                schema=StringItemSchema(description=_("更新失败的数据")),
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("更新模块失败的错误信息列表"), item_schema=StringItemSchema(description=_("单条失败原因"))
+                ),
             ),
         ]
 

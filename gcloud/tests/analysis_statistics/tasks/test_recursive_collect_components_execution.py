@@ -12,13 +12,11 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.test import TestCase
-
 from pipeline.utils.uniqid import node_uniqid
 
-from gcloud.tests.mock import MockTaskFlowInstance, mock, MagicMock, MockTaskTemplate
-from gcloud.tests.mock_settings import TASKTEMPLATE_GET
 from gcloud.analysis_statistics.tasks import recursive_collect_components_execution
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.tests.mock import MagicMock, MockTaskFlowInstance, MockTaskTemplate, mock
 
 TEST_STATUS_TREE = (2, 0, 0)
 TEST_PROJECT_ID = "2"  # do not change this to non number
@@ -102,9 +100,12 @@ TEST_STATUS_TREE = {
 
 
 class TestRecursiveCollectComponentsExecution(TestCase):
-    @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=MockTaskTemplate()))
+    @mock.patch(
+        "gcloud.tasktmpl3.models.TaskTemplate.objects.filter",
+        MagicMock(**{"return_value.first.return_value": MockTaskTemplate()}),
+    )
     def test_recursive_collect_components_execution(self):
         assert_data_length = 2
         data = recursive_collect_components_execution(TEST_ACTIVIES, TEST_STATUS_TREE, TEST_TASK_INSTANCE)
-        TaskTemplate.objects.get.assert_called_with(pipeline_template=TEST_TASK_INSTANCE.pipeline_instance.template)
+        TaskTemplate.objects.filter.assert_called_with(pipeline_template=TEST_TASK_INSTANCE.pipeline_instance.template)
         self.assertEqual(assert_data_length, len(data))

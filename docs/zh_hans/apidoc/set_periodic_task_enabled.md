@@ -10,7 +10,7 @@
 |---------------|------------|--------|------------------|
 |   task_id    |   string     |   是   |  周期任务ID |
 |   bk_biz_id    |   string     |   是   |  任务所属业务ID |
-|   enabled    |   bool     |   否   | 该周期任务是否激活，不传则为 false |
+|   enabled    |   bool     |   是   | 必须传入 JSON 布尔值。`true` 激活，`false` 停用 |
 | scope | string | 否 | bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目|
 
 ### 请求参数示例

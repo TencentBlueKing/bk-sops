@@ -17,6 +17,7 @@ from celery import current_app
 from django.db import transaction
 from pipeline.models import MAX_LEN_OF_NAME
 
+from gcloud.analysis_statistics.trace_context import clocked_extra_info
 from gcloud.clocked_task.models import ClockedTask
 from gcloud.constants import CLOCKED_TASK_START_FAILED, CLOCKED_TASK_STARTED, TaskCreateMethod
 from gcloud.core.models import EngineConfig, Project
@@ -100,6 +101,7 @@ def clocked_task_start(clocked_task_id, *args, **kwargs):
                         template_id=clocked_task.template_id,
                         template_source=clocked_task.template_source,
                     ),
+                    **clocked_extra_info(clocked_task, kwargs),
                 )
                 logger.info(
                     f"[clocked_task_start] clocked task {clocked_task_id} create taskflow {taskflow_instance.id}"

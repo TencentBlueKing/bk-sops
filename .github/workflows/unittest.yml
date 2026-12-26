@@ -62,6 +62,8 @@ jobs:
         rm -rf pipeline/tests
         # run unittest
         python -m coverage run manage.py test
+        # Default discovery skips the contrib namespace package.
+        python -m coverage run --append manage.py test gcloud.tests.contrib.admin.diagnostics
     - name: Coverage export
       run: |
         # export xml

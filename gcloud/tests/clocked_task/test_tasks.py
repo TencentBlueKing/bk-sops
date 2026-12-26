@@ -28,6 +28,13 @@ class ClockedTaskStartTestCase(TestCase):
         clocked_task_start(-1)
 
     def test_success(self):
+        self.run_clocked({})
+
+    def test_trace_transferred_from_schedule_on_insert(self):
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=True):
+            self.run_clocked({"_apm_context": {"source": "api", "agent": "ai-test"}})
+
+    def run_clocked(self, message):
         task_params = {
             "description": "desc",
             "constants": "constants",
@@ -75,7 +82,7 @@ class ClockedTaskStartTestCase(TestCase):
         taskflow_instance_patcher.start()
         arn_creator_patcher.start()
 
-        clocked_task_start(task.id)
+        clocked_task_start(task.id, **message)
 
         project_patcher.stop()
         task_template_patcher.stop()
@@ -98,6 +105,18 @@ class ClockedTaskStartTestCase(TestCase):
             task_params.get("simplify_vars"),
             task_template.pipeline_tree,
         )
+        expected = {}
+        if message:
+            expected["extra_info"] = TaskFlowInstance.objects.create.call_args[1]["extra_info"]
+            self.assertEqual(
+                json.loads(expected["extra_info"])["_apm_context"],
+                {
+                    "source": "api",
+                    "agent": "ai-test",
+                    "clocked_id": task.pk,
+                    "planned_ms": int(task.plan_start_time.timestamp() * 1000),
+                },
+            )
         TaskFlowInstance.objects.create.assert_called_once_with(
             project=project,
             pipeline_instance="data",
@@ -109,6 +128,7 @@ class ClockedTaskStartTestCase(TestCase):
             flow_type="common",
             current_flow="execute_task",
             engine_ver=2,
+            **expected,
         )
         task.refresh_from_db()
         self.assertEqual(task.task_id, taskflow_instance.id)

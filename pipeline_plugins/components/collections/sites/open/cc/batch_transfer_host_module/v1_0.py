@@ -21,7 +21,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     CCPluginIPMixin,
@@ -72,16 +71,27 @@ class CCBatchTransferHostModule(BasePluginService, CCPluginIPMixin):
     def outputs_format(self):
         return [
             self.OutputItem(
-                name=_("更新成功的主机"),
-                key="set_update_success",
-                type="object",
-                schema=ObjectItemSchema(description=_("更新成功的主机"), property_schemas={}),
+                name=_("转移主机成功的配置列表"),
+                key="transfer_host_module_success",
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("转移主机成功的配置列表"),
+                    item_schema=ObjectItemSchema(
+                        description=_("成功处理的原始配置行"),
+                        property_schemas={
+                            "cc_transfer_host_ip": StringItemSchema(description=_("主机 IP")),
+                            "cc_transfer_host_target_module": StringItemSchema(description=_("目标模块路径")),
+                        },
+                    ),
+                ),
             ),
             self.OutputItem(
-                name=_("更新失败的主机"),
-                key="set_update_failed",
-                type="object",
-                schema=ObjectItemSchema(description=_("更新失败的主机"), property_schemas={}),
+                name=_("转移主机失败的错误信息列表"),
+                key="transfer_host_module_failed",
+                type="array",
+                schema=ArrayItemSchema(
+                    description=_("转移主机失败的错误信息列表"), item_schema=StringItemSchema(description=_("单条失败原因"))
+                ),
             ),
         ]
 

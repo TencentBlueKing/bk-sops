@@ -17,6 +17,7 @@ from iam.shortcuts import allow_or_raise_auth_failed
 from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.intercept import ViewInterceptor
+from gcloud.iam_auth.view_interceptors.apigw.project_view import ProjectViewInterceptor
 
 
 class GetTemplateInfoInterceptor(ViewInterceptor):
@@ -36,6 +37,7 @@ class GetTemplateInfoInterceptor(ViewInterceptor):
             allow_or_raise_auth_failed(iam, IAMMeta.SYSTEM_ID, subject, action, resources, cache=True)
 
         else:
+            ProjectViewInterceptor().process(request, *args, **kwargs)
             action = Action(IAMMeta.COMMON_FLOW_VIEW_ACTION)
             resources = res_factory.resources_for_common_flow(template_id, tenant_id)
             allow_or_raise_auth_failed(iam, IAMMeta.SYSTEM_ID, subject, action, resources, cache=True)

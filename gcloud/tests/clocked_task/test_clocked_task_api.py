@@ -24,7 +24,7 @@ from django_test_toolkit.mixins.blueking import LoginExemptMixin, StandardRespon
 from django_test_toolkit.mixins.drf import DrfPermissionExemptMixin
 from django_test_toolkit.testcases import ToolkitApiTestCase
 
-from gcloud.clocked_task.models import ClockedTask
+from gcloud.clocked_task.models import ClockedTask, DjangoCeleryBeatPeriodicTask
 from gcloud.clocked_task.serializer import ClockedTaskSerializer
 from gcloud.core.models import Project
 
@@ -112,6 +112,7 @@ class ClockedTaskTestCase(
         self.assertEqual(test_clocked_task.task_name, response.data["data"]["task_name"])
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
+    @patch("django.conf.settings.TASK_EXECUTION_TRACE_ENABLED", True)
     def test_create_clocked_task(self):
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
         task_serialized_data.pop("id")
@@ -127,6 +128,9 @@ class ClockedTaskTestCase(
         self.assertStandardSuccessResponse(response)
         new_task = ClockedTask.objects.filter(id=self.INITIAL_CLOCKED_TASK_NUMBER + 1).first()
         self.assertNotEqual(new_task, None)
+        scheduled = DjangoCeleryBeatPeriodicTask.objects.get(pk=new_task.clocked_task_id)
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
+        self.assertNotIn("_apm_context", json.loads(new_task.task_params))
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
     def test_create_clocked_task_with_multiple_appoint_method(self):

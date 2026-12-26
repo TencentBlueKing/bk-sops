@@ -32,7 +32,9 @@ def get_default_project_scope():
 
 class CommonTemplateManager(BaseTemplateManager):
     def import_operation_check(self, template_data):
-        data = super(CommonTemplateManager, self).import_operation_check(template_data)
+        data = super(CommonTemplateManager, self).import_operation_check(
+            template_data, version_scope={"tenant_id": get_current_tenant_id()}
+        )
 
         # business template cannot override common template
         has_business_template = any(
@@ -56,8 +58,8 @@ class CommonTemplateManager(BaseTemplateManager):
             template_id_list = list(self.all().values_list("id", flat=True))
         return super().export_templates(template_id_list, **kwargs)
 
-    def import_templates(self, template_data, override, operator=None):
-        check_info = self.import_operation_check(template_data)
+    def import_templates(self, template_data, override, operator=None, check_info=None):
+        check_info = check_info or self.import_operation_check(template_data)
 
         for template in template_data["pipeline_template_data"]["template"].values():
             fill_default_version_to_service_activities(template["tree"])
@@ -81,6 +83,7 @@ class CommonTemplateManager(BaseTemplateManager):
 
         return super(CommonTemplateManager, self)._perform_import(
             template_data=template_data,
+            version_scope={"tenant_id": get_current_tenant_id()},
             check_info=check_info,
             override=override,
             defaults_getter=defaults_getter,
@@ -91,7 +94,7 @@ class CommonTemplateManager(BaseTemplateManager):
         if not isinstance(template, CommonTemplate):
             template = self.get(id=template)
 
-        project_scope = template.extra_info.get("project_scope")
+        project_scope = template.extra_info.get("project_scope") or []
         if not ("*" in project_scope or project_id in project_scope):
             return {"result": False, "message": f"项目{project_id}不在公共流程{template.id}的使用范围内"}
         return {"result": True}

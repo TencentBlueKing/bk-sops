@@ -105,17 +105,6 @@ class AllBizJobFastPushFileService(BaseAllBizJobFastPushFileService):
             params_list.append(job_kwargs)
         return params_list
 
-    def outputs_format(self):
-        outputs_format_list = super(AllBizJobFastPushFileService, self).outputs_format()
-        return outputs_format_list + [
-            self.OutputItem(
-                name=_("执行失败的任务URL"),
-                key="failure_inst_url",
-                type="string",
-                schema=StringItemSchema(description=_("执行失败的任务URL")),
-            ),
-        ]
-
 
 class AllBizJobFastPushFileComponent(Component):
     name = _("业务集快速分发文件")

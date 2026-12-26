@@ -15,13 +15,14 @@ from functools import partial
 
 from django.utils.translation import gettext_lazy as _
 from pipeline.core.flow.activity import StaticIntervalGenerator
-from pipeline.core.flow.io import BooleanItemSchema, IntItemSchema, ObjectItemSchema, StringItemSchema
+from pipeline.core.flow.io import BooleanItemSchema, IntItemSchema, StringItemSchema
 
 from gcloud.conf import settings
 from gcloud.constants import JobBizScopeType
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
+from pipeline_plugins.components.collections.sites.open.job.base import JobLogOutputSchema
 from pipeline_plugins.components.collections.sites.open.job.ipv6_base import GetJobTargetServerMixin
 from pipeline_plugins.components.utils import get_job_instance_url
 
@@ -84,15 +85,7 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
                 name=_("JOB全局变量"),
                 key="log_outputs",
                 type="object",
-                schema=ObjectItemSchema(
-                    description=_(
-                        "输出日志中提取的全局变量，日志中形如 <SOPS_VAR>key:val</SOPS_VAR> 的变量会被提取到 log_outputs['key'] 中，值为 val"
-                    ),
-                    property_schemas={
-                        "name": StringItemSchema(description=_("全局变量名称")),
-                        "value": StringItemSchema(description=_("全局变量值")),
-                    },
-                ),
+                schema=JobLogOutputSchema(description=_("兼容旧模板的保留字段，文本上传不提取日志变量")),
             ),
             self.OutputItem(
                 name=_("JOB任务ID"),
@@ -105,6 +98,12 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
                 key="job_inst_url",
                 type="string",
                 schema=StringItemSchema(description=_("提交的任务在 JOB 平台的 URL")),
+            ),
+            self.OutputItem(
+                name=_("JOB 任务名称"),
+                key="job_inst_name",
+                type="string",
+                schema=StringItemSchema(description=_("提交的任务在 JOB 平台的实例名称")),
             ),
         ]
 

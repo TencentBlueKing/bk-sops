@@ -16,8 +16,8 @@ from django.views.decorators.http import require_GET
 
 from gcloud import err_code
 from gcloud.apigw.decorators import (
+    compact_apigw_response,
     mark_request_whether_is_trust,
-    mcp_apigw,
     project_inject,
     return_json_response,
     timezone_inject,
@@ -26,9 +26,9 @@ from gcloud.apigw.serializers import IncludeTemplateSerializer
 from gcloud.apigw.views.utils import format_template_list_data, logger
 from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import NON_COMMON_TEMPLATE_TYPES, PROJECT
-from gcloud.iam_auth.conf import FLOW_ACTIONS
+from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
 from gcloud.iam_auth.intercept import iam_intercept
-from gcloud.iam_auth.utils import get_flow_allowed_actions_for_user
+from gcloud.iam_auth.utils import get_flow_allowed_actions_for_user, get_gateway_common_flow_allowed_actions
 from gcloud.iam_auth.view_interceptors.apigw import ProjectViewInterceptor
 from gcloud.label.models import TemplateLabelRelation
 from gcloud.tasktmpl3.models import TaskTemplate
@@ -37,7 +37,7 @@ from gcloud.tasktmpl3.models import TaskTemplate
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw(exclude_responses=["data.[].auth_actions"])
+@compact_apigw_response(exclude_fields=["data.auth_actions"])
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -75,6 +75,11 @@ def get_template_list(request, project_id):
     else:
         filter_kwargs["tenant_id"] = tenant_id
         templates = CommonTemplate.objects.select_related("pipeline_template").filter(**filter_kwargs)
+        templates = [
+            template
+            for template in templates
+            if CommonTemplate.objects.check_template_project_scope(str(project.id), template)["result"]
+        ]
 
     template_list, template_id_list = format_template_list_data(
         templates,
@@ -88,9 +93,18 @@ def get_template_list(request, project_id):
     if include_labels:
         template_labels = TemplateLabelRelation.objects.fetch_templates_labels(template_id_list)
     # 注入用户有权限的actions
-    flow_allowed_actions = get_flow_allowed_actions_for_user(
-        request.user.username, FLOW_ACTIONS, template_id_list, tenant_id
-    )
+    if template_source in NON_COMMON_TEMPLATE_TYPES:
+        flow_allowed_actions = get_flow_allowed_actions_for_user(
+            request.user.username, FLOW_ACTIONS, template_id_list, tenant_id
+        )
+    else:
+        flow_allowed_actions = get_gateway_common_flow_allowed_actions(
+            request.user.username,
+            [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
+            template_id_list,
+            project_id=project.id,
+            tenant_id=tenant_id,
+        )
     for template_info in template_list:
         template_id = template_info["id"]
         template_info.setdefault("auth_actions", [])

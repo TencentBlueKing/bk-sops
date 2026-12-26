@@ -67,8 +67,8 @@
                     <div
                         v-if="location"
                         :key="randomKey"
-                        :class="['execute-info', { 'loading': loading }]"
-                        v-bkloading="{ isLoading: loading, opacity: 1, zIndex: 100 }">
+                        :class="['execute-info', { 'loading': loading && !refreshingPreview }]"
+                        v-bkloading="{ isLoading: loading && !refreshingPreview, opacity: 1, zIndex: 100 }">
                         <bk-tab
                             :active.sync="curActiveTab"
                             type="unborder-card"
@@ -79,6 +79,7 @@
                             <bk-tab-panel name="history" v-if="!isCondition" :label="$t('操作历史')"></bk-tab-panel>
                             <bk-tab-panel name="log" v-if="!isCondition" :label="$t('调用日志')"></bk-tab-panel>
                         </bk-tab>
+                        <OutputPreviewGuide v-if="previewGuide" :guide="previewGuide" />
                         <div class="scroll-area">
                             <task-condition
                                 v-if="isCondition"
@@ -129,12 +130,14 @@
                                     :loading="loading"
                                     :location="location"
                                     :is-ready-status="isReadyStatus"
+                                    :preview-enabled="followLatestLoop"
                                     :node-state="nodeState"
                                     :node-activity="nodeActivity"
                                     :execute-info="executeRecord"
                                     :node-detail-config="nodeDetailConfig"
                                     :not-performed-sub-node="notPerformedSubNode"
                                     :is-sub-process-node="isSubProcessNode"
+                                    @preview-guide="previewGuide = $event"
                                     @onTabChange="onTabChange">
                                 </ExecuteRecord>
                                 <ExecuteInfoForm
@@ -226,6 +229,7 @@
     </div>
 </template>
 <script>
+    import { OUTPUT_STREAM_PROTOCOL, previewExecutionChanged, previewOutputConfig, previewRefreshDelay } from '@/utils/outputStream.js'
     import i18n from '@/config/i18n/index.js'
     import TemplateCanvas from '@/components/common/TemplateCanvas/index.vue'
     import { mapState, mapActions } from 'vuex'
@@ -233,13 +237,15 @@
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js'
-    import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
+    import { checkDataType, getDefaultValueFormat, formatCanvasData } from '@/utils/checkDataType.js'
     import NodeTree from './NodeTree'
     import NodeOperationFlow from './ExecuteInfo/NodeOperationFlow.vue'
+    import OutputPreviewGuide from '@/components/common/OutputPreviewGuide.vue'
     import ExecuteRecord from './ExecuteInfo/ExecuteRecord.vue'
     import NodeLog from './ExecuteInfo/NodeLog.vue'
     import ExecuteInfoForm from './ExecuteInfo/ExecuteInfoForm.vue'
     import taskCondition from './taskCondition.vue'
+    import { executePluginFormScript } from '@/utils/pluginFormScript.js'
 
     const CancelToken = axios.CancelToken
     let source = CancelToken.source()
@@ -250,6 +256,7 @@
             NodeTree,
             NodeOperationFlow,
             ExecuteRecord,
+            OutputPreviewGuide,
             NodeLog,
             ExecuteInfoForm,
             taskCondition,
@@ -316,8 +323,13 @@
                 randomKey: '',
                 canvasRandomKey: null,
                 loading: true,
+                refreshingPreview: false,
                 isRenderOutputForm: false,
                 executeInfo: {},
+                outputStreamCapability: undefined,
+                previewPluginDetail: null,
+                nodeDetailRequest: 0,
+                previewRefreshTimer: null,
                 pluginOutputs: [],
                 historyInfo: [],
                 renderConfig: [],
@@ -332,8 +344,10 @@
                 },
                 loop: 1,
                 theExecuteTime: undefined,
+                followLatestLoop: true,
                 isReadyStatus: true,
                 curActiveTab: 'record',
+                previewGuide: null,
                 theExecuteRecord: 0,
                 executeRecord: {},
                 subFlowData: {},
@@ -349,6 +363,12 @@
             }
         },
         computed: {
+            canRefreshPreview () {
+                // 插件详情尚未返回时仍需跟进终态，明确不支持时停止补查。
+                const capability = this.executeInfo.outputStreamCapability
+                return !this.adminView && this.executeInfo.output_stream_enabled
+                    && (capability === undefined || capability?.protocol === OUTPUT_STREAM_PROTOCOL)
+            },
             ...mapState({
                 'atomFormConfig': state => state.atomForm.config,
                 'atomOutputConfig': state => state.atomForm.outputConfig,
@@ -375,7 +395,7 @@
                         }
                     })
                 }
-                return nodes[node_id] || { state: 'READY' }
+                return nodes[node_id] || { id: node_id, state: 'READY' }
             },
             displayStatus () {
                 let state = ''
@@ -515,44 +535,29 @@
             },
             canvasData () {
                 if (!this.subProcessPipeline) return {}
-                const { line, location, gateways, activities } = this.subProcessPipeline
-                const branchConditions = {}
-                for (const gKey in gateways) {
-                    const item = gateways[gKey]
-                    if (item.conditions) {
-                        branchConditions[item.id] = Object.assign({}, item.conditions)
-                    }
-                    if (item.default_condition) {
-                        const nodeId = item.default_condition.flow_id
-                        branchConditions[item.id][nodeId] = item.default_condition
-                    }
-                }
-                return {
-                    lines: line,
-                    locations: location.map(item => {
-                        const code = item.type === 'tasknode' ? activities[item.id].component.code : ''
-                        return { ...item, mode: 'execute', checked: true, code, ready: true }
-                    }),
-                    branchConditions
-                }
+                return formatCanvasData('execute', this.subProcessPipeline)
             }
         },
         watch: {
             nodeDetailConfig: {
                 handler (val) {
                     if (val.node_id !== undefined) {
+                        this.executeRecord = {}
+                        this.outputStreamCapability = undefined
+                        this.executeInfo = {}
                         this.loop = 1
                         this.theExecuteTime = undefined
+                        this.followLatestLoop = true
                         this.curActiveTab = 'record'
                         // 未执行的独立子流程节点
                         if (this.notPerformedSubNode) {
+                            this.nodeDetailRequest += 1
                             this.loading = false
                             this.subprocessLoading = false
                             this.randomKey = new Date().getTime()
                             const nodeInfo = this.getNodeInfo(this.nodeData, val.root_node, val.node_id)
                             nodeInfo.dynamicLoad = false
                         } else {
-                            this.executeInfo.state = ''
                             this.loadNodeInfo()
                         }
                     }
@@ -566,6 +571,14 @@
                     }
                 },
                 deep: true
+            },
+            realTimeState (current, previous) {
+                if (current.id !== previous.id || current.id !== this.executeInfo.id) return
+                if (!this.isThirdPartyNode || !this.canRefreshPreview) return
+                if (current.loop) this.loop = current.loop
+                if (this.followLatestLoop && previewExecutionChanged(current, previous)) {
+                    this.loadNodeInfo(true)
+                }
             },
             nodeDisplayStatus: {
                 handler (val) {
@@ -586,6 +599,8 @@
             }
         },
         beforeDestroy () {
+            clearTimeout(this.previewRefreshTimer)
+            this.nodeDetailRequest += 1
             if (source) {
                 source.cancel('cancelled')
             }
@@ -605,12 +620,18 @@
             ...mapActions('admin/', [
                 'taskflowNodeDetail'
             ]),
-            async loadNodeInfo () {
+            async loadNodeInfo (followLatest = false, retry = 0) {
+                clearTimeout(this.previewRefreshTimer)
+                const request = ++this.nodeDetailRequest
                 this.loading = true
+                this.refreshingPreview = followLatest
                 try {
                     this.renderConfig = []
-                    let respData = await this.getTaskNodeDetail()
+                    this.outputStreamCapability = undefined
+                    let respData = await this.getTaskNodeDetail(this.nodeDetailConfig, followLatest)
+                    if (request !== this.nodeDetailRequest) return
                     if (!respData) {
+                        if (followLatest) return
                         this.isReadyStatus = false
                         this.executeInfo = {}
                         this.theExecuteTime = undefined
@@ -621,7 +642,8 @@
                     this.isReadyStatus = ['RUNNING', 'SUSPENDED', 'FINISHED', 'FAILED'].indexOf(respData.state) > -1
 
                     await this.setFillRecordField(respData)
-                    if (this.theExecuteTime === undefined) {
+                    if (request !== this.nodeDetailRequest) return
+                    if (followLatest || this.theExecuteTime === undefined) {
                         this.loop = respData.loop
                         this.theExecuteTime = respData.loop
                     }
@@ -636,6 +658,7 @@
                         if (taskId) { // 子流程任务已执行才可以查详情和状态
                             // 获取子流程任务详情
                             await this.getSubprocessData(taskId, nodeInfo)
+                            if (request !== this.nodeDetailRequest) return
                             this.subprocessTasks[taskId] = {
                                 root_node,
                                 node_id
@@ -651,33 +674,63 @@
                     } else if (this.subProcessPipeline) {
                         this.subprocessLoading = false
                     }
+                    const selectedHistory = followLatest && this.theExecuteRecord < this.historyInfo.length
+                        && Number(this.executeRecord.loop) === Number(respData.loop) ? this.executeRecord.history_id : null
                     this.historyInfo = [respData]
                     if (respData.histories) {
                         this.historyInfo.unshift(...respData.histories)
                     }
                     // 记录当前循环下，总共执行的次数
-                    this.theExecuteRecord = this.historyInfo.length
-                    // 获取记录详情
-                    await this.onSelectExecuteRecord(this.theExecuteRecord)
+                    const selectedIndex = selectedHistory ? this.historyInfo.findIndex(item => item.history_id === selectedHistory) : -1
+                    if (selectedIndex >= 0) {
+                        this.theExecuteRecord = selectedIndex + 1
+                    } else {
+                        await this.onSelectExecuteRecord(this.historyInfo.length, !followLatest)
+                    }
+                    if (request !== this.nodeDetailRequest) return
                     this.executeInfo.name = this.location.name || NODE_DICT[this.location.type]
                     const { component_code: componentCode, version } = this.nodeDetailConfig
                     this.executeInfo.plugin_version = this.isThirdPartyNode ? respData.inputs.plugin_version : version
                     if (this.isThirdPartyNode) {
                         const resp = await this.loadPluginServiceAppDetail({ plugin_code: this.thirdPartyNodeCode })
+                        if (request !== this.nodeDetailRequest) return
                         this.executeInfo.plugin_name = resp.data.name
                     } else if (atomFilter.isConfigExists(componentCode, version, this.atomFormInfo)) {
                         const pluginInfo = this.atomFormInfo[componentCode][version]
                         this.executeInfo.plugin_name = `${pluginInfo.group_name}-${pluginInfo.name}`
                     }
                 } catch (e) {
-                    this.theExecuteTime = undefined
-                    this.executeInfo = {}
-                    this.historyInfo = []
+                    if (request !== this.nodeDetailRequest) return
+                    if (!followLatest) {
+                        this.theExecuteTime = undefined
+                        this.executeInfo = {}
+                        this.historyInfo = []
+                    }
                     console.log(e)
                 } finally {
-                    this.randomKey = new Date().getTime()
-                    this.loading = false
+                    if (request === this.nodeDetailRequest) {
+                        // 预览在选中记录时已挂载，重复重建会再次连接 SSE 或请求思考过程。
+                        if (!followLatest && this.executeRecord.outputStreamCapability?.protocol !== OUTPUT_STREAM_PROTOCOL) {
+                            this.randomKey = new Date().getTime()
+                        }
+                        this.refreshingPreview = false
+                        this.loading = false
+                        this.schedulePreviewRefresh(request, retry)
+                    }
                 }
+            },
+            // 首次详情晚于终态返回，或终态刷新失败时，状态监听不会再次触发。
+            schedulePreviewRefresh (request, retry) {
+                const { id } = this.executeInfo
+                if (!this.canRefreshPreview || !this.followLatestLoop || id !== this.nodeDetailConfig.node_id) return
+                const delay = previewRefreshDelay(this.executeInfo, this.realTimeState, retry)
+                if (!delay) return
+                this.previewRefreshTimer = setTimeout(() => {
+                    if (request === this.nodeDetailRequest && this.followLatestLoop && this.canRefreshPreview
+                        && previewRefreshDelay(this.executeInfo, this.realTimeState, retry)) {
+                        this.loadNodeInfo(true, retry + 1)
+                    }
+                }, delay)
             },
             close () {
                 this.$emit('close')
@@ -722,7 +775,7 @@
                     this.renderConfig = renderConfig.filter(item => keys.includes(item.tag_code))
                 } else if (componentCode) { // 任务节点需要加载标准插件
                     const pluginVersion = componentData.plugin_version?.value
-                    await this.getNodeConfig(componentCode, version, pluginVersion)
+                    await this.getNodeConfig(componentCode, version, pluginVersion, !this.adminView && record.output_stream_enabled)
                 }
                 inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
                     const scheme = Array.isArray(this.renderConfig) ? this.renderConfig.find(item => item.tag_code === cur) : null
@@ -809,15 +862,23 @@
                 this.$set(record, 'renderConfig', this.renderConfig)
                 this.$set(record, 'constants', constants)
                 this.$set(record, 'outputsInfo', outputsInfo)
+                if (this.isThirdPartyNode && !this.adminView && record.output_stream_enabled) {
+                    this.$set(record, 'outputStreamCapability', this.outputStreamCapability)
+                }
+                if (record.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) {
+                    const config = previewOutputConfig(this.pluginOutputs, this.constants, this.nodeDetailConfig.node_id)
+                    this.$set(record, 'outputAliases', config.outputAliases)
+                    this.$set(record, 'outputMediaTypes', config.outputMediaTypes)
+                }
                 this.$set(record, 'outputs', outputs)
                 this.$set(record, 'inputs', inputsInfo)
                 this.$set(record, 'failInfo', failInfo)
                 this.$set(record, 'last_time', tools.timeTransform(record.elapsed_time))
                 this.$set(record, 'isExpand', true)
             },
-            async getTaskNodeDetail (nodeConfig = this.nodeDetailConfig) {
+            async getTaskNodeDetail (nodeConfig = this.nodeDetailConfig, followLatest = false) {
                 try {
-                    let query = Object.assign({}, nodeConfig, { loop: this.theExecuteTime })
+                    let query = Object.assign({}, nodeConfig, { loop: followLatest ? undefined : this.theExecuteTime })
                     let res
 
                     // 非任务节点请求参数不传 component_code
@@ -842,63 +903,78 @@
                     console.log(e)
                 }
             },
-            async getNodeConfig (type, version, pluginVersion) {
-                if (
-                    atomFilter.isConfigExists(type, version, this.atomFormConfig)
+            async getNodeConfig (type, version, pluginVersion, includeExecutionPreview = false) {
+                const request = this.nodeDetailRequest
+                const cached = atomFilter.isConfigExists(type, version, this.atomFormConfig)
                     && atomFilter.isConfigExists(type, version, this.atomOutputConfig)
-                ) {
+                if (cached) {
                     this.renderConfig = this.atomFormConfig[type][version]
                     this.outputRenderConfig = this.atomOutputConfig[type][version]
                     this.isRenderOutputForm = true
-                } else {
-                    try {
-                        const res = await this.loadAtomConfig({ atom: type, version, scope: 'task' })
-                        // 第三方插件节点拼接输出参数
-                        if (this.isThirdPartyNode) {
+                    if (!this.isThirdPartyNode || !includeExecutionPreview) return
+                }
+                try {
+                    const res = cached ? null : await this.loadAtomConfig({ atom: type, version, scope: 'task' })
+                    if (request !== this.nodeDetailRequest) return
+                    // 第三方插件节点拼接输出参数
+                    if (this.isThirdPartyNode) {
+                        const pluginCode = this.thirdPartyNodeCode
+                        const key = JSON.stringify([pluginCode, pluginVersion])
+                        let detail = includeExecutionPreview && this.previewPluginDetail?.key === key
+                            ? this.previewPluginDetail.data : null
+                        if (!detail) {
                             const resp = await this.loadPluginServiceDetail({
-                                plugin_code: this.thirdPartyNodeCode,
+                                plugin_code: pluginCode,
                                 plugin_version: pluginVersion,
-                                with_app_detail: true
+                                with_app_detail: !cached
                             })
-                            if (!resp.result) return
-                            const { outputs: respsOutputs, forms, inputs } = resp.data
-                            // 输出参数
-                            const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
-                            const outputs = []
-                            for (const [key, val] of Object.entries(respsOutputs.properties)) {
-                                outputs.push({
-                                    name: val.title,
-                                    key,
-                                    type: val.type,
-                                    schema: { description: val.description || '--' }
-                                })
-                            }
-                            this.pluginOutputs = outputs
-                            this.outputRenderConfig = [...storeOutputs, ...outputs]
-                            // 设置host
-                            const { origin } = window.location
-                            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
-                            $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
-                            if (forms.renderform) {
-                                // 输入参数
-                                const renderFrom = forms.renderform
-                                /* eslint-disable-next-line */
-                                eval(renderFrom)
-                                const config = $.atoms[this.thirdPartyNodeCode]
-                                this.renderConfig = config || []
-                            } else {
-                                $.atoms[this.thirdPartyNodeCode] = inputs
-                                this.renderConfig = inputs || {}
-                                this.outputs = [] // jsonschema form输出参数
-                            }
-                            return
+                            if (request !== this.nodeDetailRequest || !resp.result) return
+                            detail = resp.data
+                            if (includeExecutionPreview) this.previewPluginDetail = { key, data: detail }
                         }
-                        this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
-                        if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
-                            this.outputRenderConfig = this.atomOutputConfig[type][version]
+                        const { outputs: respsOutputs, forms, inputs, output_stream: outputStream } = detail
+                        this.outputStreamCapability = includeExecutionPreview ? outputStream || null : undefined
+                        if (cached && outputStream?.protocol !== OUTPUT_STREAM_PROTOCOL) return
+                        // 输出参数
+                        const outputs = []
+                        for (const [key, val] of Object.entries(respsOutputs.properties)) {
+                            outputs.push({
+                                name: val.title,
+                                key,
+                                type: val.type,
+                                mediaType: val.contentMediaType,
+                                schema: { description: val.description || '--' }
+                            })
                         }
-                        this.isRenderOutputForm = res.isRenderOutputForm
-                    } catch (e) {
+                        this.pluginOutputs = outputs
+                        if (cached) return
+
+                        const storeOutputs = this.pluginOutput['remote_plugin']['1.0.0']
+                        this.outputRenderConfig = [...storeOutputs, ...outputs]
+                        // 设置host
+                        const { origin } = window.location
+                        const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`
+                        $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl
+                        if (forms.renderform) {
+                            // 输入参数
+                            const renderFrom = forms.renderform
+                            executePluginFormScript(renderFrom, this.thirdPartyNodeCode, this)
+                            const config = $.atoms[this.thirdPartyNodeCode]
+                            this.renderConfig = config || []
+                        } else {
+                            $.atoms[this.thirdPartyNodeCode] = inputs
+                            this.renderConfig = inputs || {}
+                            this.outputs = [] // jsonschema form输出参数
+                        }
+                        return
+                    }
+                    this.renderConfig = this.atomFormConfig[type] && this.atomFormConfig[type][version]
+                    if (res.isRenderOutputForm && this.atomOutputConfig[type]) {
+                        this.outputRenderConfig = this.atomOutputConfig[type][version]
+                    }
+                    this.isRenderOutputForm = res.isRenderOutputForm
+                } catch (e) {
+                    if (request === this.nodeDetailRequest && !cached) {
                         this.$bkMessage({
                             message: e,
                             theme: 'error',
@@ -993,8 +1069,7 @@
                             // 输入参数
                             $.atoms[plugin] = {}
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginFormScript(renderFrom, plugin, this)
                         } else {
                             $.atoms[plugin] = inputs
                         }
@@ -1026,21 +1101,25 @@
             },
             onSelectExecuteTime (time) {
                 this.theExecuteTime = time
+                this.followLatestLoop = Number(time) === Number(this.loop)
+                if (this.executeRecord.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL) this.executeRecord = {}
                 this.loadNodeInfo()
                 this.randomKey = new Date().getTime()
             },
-            async onSelectExecuteRecord (time) {
+            async onSelectExecuteRecord (time, refreshView = true) {
+                const request = this.nodeDetailRequest
                 this.theExecuteRecord = time
                 const record = this.historyInfo[time - 1]
                 if (record) {
                     if (!('isExpand' in record)) {
                         await this.setFillRecordField(record)
                     }
+                    if (request !== this.nodeDetailRequest || time !== this.theExecuteRecord) return
                     this.executeRecord = record
                 } else {
                     this.executeRecord = {}
                 }
-                this.randomKey = new Date().getTime()
+                if (refreshView) this.randomKey = new Date().getTime()
             },
             onNodeClick (node) {
                 let parentId = ''
@@ -1214,7 +1293,9 @@
                         this.handleDynamicLoad(node, true)
                     }
                     // 实时更新执行详情中的状态
-                    if (this.executeRecord.id === node.id) {
+                    // 预览以已加载的执行记录为准，避免正式输出就绪前关闭 SSE。
+                    const preview = this.executeRecord.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL
+                    if (this.executeRecord.id === node.id && !preview) {
                         this.executeRecord.state = nodeState
                     }
                     if (this.nodeDetailConfig.node_id === id && !this.executeRecord.finish_time) {
