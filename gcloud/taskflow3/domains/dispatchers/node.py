@@ -18,6 +18,7 @@ from typing import List, Optional
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
+from bamboo_engine.engine import Engine
 from bamboo_engine.eri import ContextValueType, NodeType, ScheduleType
 from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
@@ -163,8 +164,12 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         elif command == "pause":
             if state and (state.name != bamboo_engine_states.READY or state.started_time is not None):
                 return _("只能预约暂停尚未开始的节点")
-        elif not state or state.name != bamboo_engine_states.SUSPENDED or state.started_time:
-            return _("只能取消尚未开始的节点预约")
+        elif not state or state.name != bamboo_engine_states.SUSPENDED:
+            return _("只能取消已暂停的节点预约")
+        elif state.started_time is not None:
+            can_resume = getattr(Engine, "can_resume_started_appointment", None)
+            if node.type != NodeType.ServiceActivity or not can_resume or not can_resume(runtime):
+                return _("当前引擎无法安全恢复已启动节点的回调等待")
         return None
 
     @ensure_return_is_dict

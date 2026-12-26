@@ -479,6 +479,22 @@ class EntryGuardTest(TestCase):
             api.pause_node_appoint.assert_called_once()
             api.resume_node_appoint.assert_called_once()
 
+    def test_started_appointment_requires_engine_and_runtime_support(self):
+        dispatcher = node.NodeCommandDispatcher(2, "node")
+        with patch.object(node, "BambooDjangoRuntime") as runtime, patch.object(node, "bamboo_engine_api") as api:
+            runtime.return_value.get_node.return_value = SimpleNamespace(type=NodeType.ServiceActivity)
+            runtime.return_value.get_state_or_none.return_value = SimpleNamespace(name="SUSPENDED", started_time=1)
+            with patch.object(node.Engine, "can_resume_started_appointment", None, create=True):
+                self.assertFalse(dispatcher.dispatch("resume", "")["result"])
+            with patch.object(node.Engine, "can_resume_started_appointment", create=True) as supported:
+                supported.return_value = False
+                self.assertFalse(dispatcher.dispatch("resume", "")["result"])
+                api.resume_node_appoint.assert_not_called()
+                supported.return_value = True
+                dispatcher.dispatch("resume", "")
+                supported.assert_called_with(runtime.return_value)
+                api.resume_node_appoint.assert_called_once()
+
     def test_async_lookup_failure_rechecks_version_before_delivery(self):
         params = dict(engine_ver=2, node_id="node", node_version="v", callback_data={"value": 1})
         with patch.object(tasks.async_node_callback_retry, "apply_async") as enqueue, patch.object(
