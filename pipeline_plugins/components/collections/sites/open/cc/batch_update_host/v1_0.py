@@ -22,7 +22,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import CCPluginIPMixin, cc_format_prop_data
 from pipeline_plugins.components.utils import chunk_table_data, convert_num_to_str
 
@@ -165,7 +164,7 @@ class CCBatchUpdateHostService(BasePluginService, CCPluginIPMixin):
                 name=_("不合法的IP"),
                 key="invalid_ip",
                 type="string",
-                schema=StringItemSchema(description=_("不合法的IP")),
+                schema=StringItemSchema(description=_("兼容旧模板的保留字段，当前版本仅在错误信息中报告 IP 查询失败")),
             ),
         ]
 

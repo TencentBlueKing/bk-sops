@@ -558,6 +558,15 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
         self.assertEqual(detail["outputs"][0]["type"], "list")
         self.assertEqual(detail["outputs"][0]["desc"], "成功主机")
         self.assertEqual(detail["outputs"][0]["description"], "成功主机")
+        detail["output_schema"]["properties"]["hosts"]["items"].clear()
+        self.assertEqual(hosts["items"], {"$ref": "#/definitions/Host"})
+        self.assertEqual(detail["outputs"][0]["schema"], hosts)
+
+        for properties in (None, [], ["invalid"]):
+            get_detail.return_value = {"outputs": {"properties": properties}}
+            detail = PluginGatewayCatalogService.get_plugin_detail(self.request, "demo", version="1.0")
+            self.assertEqual(detail["outputs"], [])
+            self.assertEqual(detail["output_schema"], {"properties": properties})
 
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService._get_plugin_detail_schema")
     @patch("gcloud.plugin_gateway.services.catalog.PluginGatewayCatalogService.get_plugin_reference")
@@ -630,7 +639,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
     def test_list_third_party_plugins_loads_meta_concurrently(self, mock_client_cls, mock_get_plugin_meta):
         meta_barrier = Barrier(2)
 
-        def load_meta(_plugin_code):
+        def load_meta(_plugin_code, tenant_id, listing):
             meta_barrier.wait(timeout=5)
             return {"description": "remote plugin", "versions": ["1.0.0"]}
 
@@ -660,7 +669,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
             {"code": "healthy_plugin", "name": "Healthy Plugin"},
         ]
 
-        def load_meta(plugin_code):
+        def load_meta(plugin_code, tenant_id, listing):
             if plugin_code == "broken_plugin":
                 raise ValueError("invalid metadata response")
             return {"description": "remote plugin", "versions": ["1.0.0"]}
@@ -755,7 +764,7 @@ class PluginGatewayCatalogServiceTestCase(TestCase):
         )
 
         self.assertEqual(detail["id"], "bk_plugin_demo_1")
-        mock_get_plugin_meta.assert_called_once_with("bk_plugin_demo_1")
+        mock_get_plugin_meta.assert_called_once_with("bk_plugin_demo_1", "default")
         mock_client_cls.get_plugin_list.assert_called_once_with(
             search_term="bk_plugin_demo_1",
             limit=200,

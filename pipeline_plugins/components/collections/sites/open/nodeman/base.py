@@ -24,14 +24,12 @@ from pipeline.core.flow.io import ArrayItemSchema, IntItemSchema, ObjectItemSche
 from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex
+from packages.bkapi.bk_nodeman.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
+from pipeline_plugins.components.collections.sites.open.output_schema import OutputIdSchema
 from pipeline_plugins.components.utils.sites.open.utils import get_nodeman_job_url
 
 __group_name__ = _("节点管理(Nodeman)")
-
-from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex
-from packages.bkapi.bk_nodeman.shortcuts import get_client_by_username
-from pipeline_plugins.components.utils.sites.open.utils import get_nodeman_job_url
 
 
 class NodeManAsymmetricInterceptor(BaseAsymmetricInterceptor):
@@ -111,6 +109,15 @@ def get_nodeman_public_key(tenant_id, executor, logger):
         # 如果没有返回 cipher_type，说明本环境节点管理还没更新为国密适配版本，此时设置 cipher_type 为 RSA，向前兼容节点管理的接口行为
         "cipher_type": public_key_info.get("cipher_type") or AsymmetricCipherType.RSA.value,
     }
+
+
+class JobUrlSchema(StringItemSchema):
+    # 插件操作会生成每台主机的链接。接口也可能直接返回单个任务链接。
+    def as_dict(self):
+        schema = super().as_dict()
+        schema["type"] = ["string", "array"]
+        schema["items"] = StringItemSchema(description=_("单台主机的任务日志链接")).as_dict()
+        return schema
 
 
 class NodeManBaseService(BasePluginService):
@@ -199,13 +206,15 @@ class NodeManBaseService(BasePluginService):
                 name=_("任务 ID"),
                 key="job_id",
                 type="int",
-                schema=IntItemSchema(description=_("提交的任务的 job_id")),
+                schema=OutputIdSchema(legacy_type="int", description=_("提交的任务的 job_id")),
             ),
             self.OutputItem(
                 name=_("任务链接"),
                 key="job_url",
                 type="string",
-                schema=StringItemSchema(description=_("任务链接")),
+                schema=JobUrlSchema(
+                    description=_("接口返回的任务链接或按主机生成的链接列表"),
+                ),
             ),
             self.OutputItem(
                 name=_("安装成功个数"),
