@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 from bamboo_engine.eri import NodeType, ScheduleType
 from django.core.cache import cache
+from django.db import transaction
 from django.test import TestCase, override_settings
 from pipeline.eri.imp.service import ServiceWrapper
 from pipeline.eri.models import CallbackData, ExecutionData, Process, Schedule, State
@@ -207,7 +208,8 @@ class ChildDeliveryTest(TestCase):
         failed = State.objects.create(root_id="child", node_id="n", name="FAILED", version="1")
         tasks.task_callback(self.child.id, task_success=False)
         State.objects.filter(pk=self.parent_state.pk).update(name="FAILED")
-        Schedule.objects.create(node_id="parent", version="v", type=1, expired=True)
+        process = Process.objects.create(root_pipeline_id="root", current_node_id="parent", priority=1)
+        Schedule.objects.create(node_id="parent", version="v", type=1, expired=True, process_id=process.id)
         runtime = callback.BambooDjangoRuntime()
         runtime.set_execution_data_outputs("parent", {"task_id": self.child.pk, "ex_data": "failed"})
         self.child.has_node = MagicMock(return_value=True)
@@ -227,6 +229,42 @@ class ChildDeliveryTest(TestCase):
         self.assertTrue(tasks.task_callback(self.child.id, task_success=True))
         self.assertEqual(self.info()["last_failure"], "failed")
         self.assertTrue(self.info()["task_success"])
+
+    def test_parent_recovery_requires_original_sleeping_process(self):
+        State.objects.filter(pk=self.parent_state.pk).update(name="FAILED")
+        runtime = callback.BambooDjangoRuntime()
+        outputs = {"task_id": self.child.pk, "ex_data": "failed"}
+        runtime.set_execution_data_outputs("parent", outputs)
+        self.record.extra_info = json.dumps({**self.info(), "task_success": False})
+        self.record.save()
+        process = Process.objects.create(root_pipeline_id="root", current_node_id="parent", priority=1)
+        schedule = Schedule.objects.create(node_id="parent", version="v", type=1, expired=True, process_id=process.id)
+        for obj, fields in [
+            (process, {"dead": True}),
+            (process, {"frozen": True}),
+            (process, {"suspended": True}),
+            (process, {"asleep": False}),
+            (process, {"root_pipeline_id": "other"}),
+            (schedule, {"finished": True}),
+            (schedule, {"process_id": -1}),
+        ]:
+            with self.subTest(fields=fields), transaction.atomic():
+                type(obj).objects.filter(pk=obj.pk).update(**fields)
+                self.assertFalse(self.child.change_parent_task_node_state_to_running())
+                self.assertEqual(runtime.get_state("parent").name, "FAILED")
+                self.assertEqual(runtime.get_execution_data_outputs("parent"), outputs)
+                self.assertFalse(self.info()["task_success"])
+                self.assertTrue(Schedule.objects.get(pk=schedule.pk).expired)
+                transaction.set_rollback(True)
+
+        Schedule.objects.filter(pk=schedule.pk).update(scheduling=True)
+        self.assertFalse(tasks.task_callback(self.child.pk, task_success=True))
+        self.dispatch.assert_not_called()
+        self.assertEqual(runtime.get_state("parent").name, "FAILED")
+        Schedule.objects.filter(pk=schedule.pk).update(scheduling=False)
+        self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
+        self.assertEqual(runtime.get_state("parent").name, "RUNNING")
+        self.dispatch.assert_called_once()
 
     def test_review_rotates_and_skips_normal_waiting(self):
         State.objects.filter(pk=self.child_state.pk).update(name="RUNNING")

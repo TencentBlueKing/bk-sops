@@ -25,6 +25,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.models import ComponentModel
 from pipeline.core.constants import PE
 from pipeline.engine import states
+from pipeline.eri.models import Process as DBProcess
 from pipeline.eri.models import Schedule as DBSchedule
 from pipeline.eri.models import State as DBState
 from pipeline.eri.runtime import BambooDjangoRuntime
@@ -1176,7 +1177,21 @@ class TaskFlowInstance(models.Model):
             info = json.loads(record.extra_info)
             parent_node_id, parent_node_version = info["node_id"], info["node_version"]
             runtime = BambooDjangoRuntime()
+            parent_task_id = TaskFlowRelation.objects.get(task_id=self.id).parent_task_id
+            parent_task = TaskFlowInstance.objects.select_related("pipeline_instance").get(id=parent_task_id)
+            # 保留原失败现场，避免恢复后没有对应的进程接收回调。
+            try:
+                process = DBProcess.objects.select_for_update().get(current_node_id=parent_node_id, asleep=True)
+            except (DBProcess.DoesNotExist, DBProcess.MultipleObjectsReturned):
+                return False
+            if process.dead or process.frozen or process.suspended:
+                return False
             node_state = DBState.objects.select_for_update().get(node_id=parent_node_id)
+            if (
+                process.root_pipeline_id != node_state.root_id
+                or parent_task.pipeline_instance.instance_id != node_state.root_id
+            ):
+                return False
             if DBState.objects.filter(root_id=self.pipeline_instance.instance_id, name=states.FAILED).exists():
                 return False
             if DBState.objects.filter(node_id=node_state.root_id, name__in=[states.REVOKED, states.FINISHED]).exists():
@@ -1190,8 +1205,12 @@ class TaskFlowInstance(models.Model):
             data_outputs = runtime.get_execution_data_outputs(parent_node_id)
             if data_outputs.get("task_id") != self.id or info.get("task_success") is not False:
                 return False
-            schedule = DBSchedule.objects.select_for_update().get(node_id=parent_node_id, version=parent_node_version)
-            if schedule.finished:
+            schedule = (
+                DBSchedule.objects.select_for_update()
+                .filter(node_id=parent_node_id, version=parent_node_version, process_id=process.pk)
+                .first()
+            )
+            if not schedule or schedule.finished or schedule.scheduling:
                 return False
             info["last_failure"] = data_outputs.get("ex_data")
             info.pop("task_success")
@@ -1207,9 +1226,6 @@ class TaskFlowInstance(models.Model):
             data_outputs.pop("ex_data", None)
             runtime.set_execution_data_outputs(parent_node_id, data_outputs)
 
-            # 仅当父流程的节点状态为失败时，才需要唤醒父流程的节点
-            parent_task_id = TaskFlowRelation.objects.get(task_id=self.id).parent_task_id
-            parent_task = TaskFlowInstance.objects.get(id=parent_task_id)
         if parent_task.is_child_taskflow:
             parent_task.change_parent_task_node_state_to_running()
         return True

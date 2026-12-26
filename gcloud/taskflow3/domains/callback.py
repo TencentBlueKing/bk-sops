@@ -304,7 +304,8 @@ class TaskCallBacker:
                 self._transition("sending", "stale", "parent_already_failed")
                 return False
             if not child.change_parent_task_node_state_to_running():
-                self._transition("sending", "unknown", "parent_recovery_blocked")
+                # 失败调度可能仍在释放锁。尚未调用引擎，可按原重试预算复核。
+                self.retryable = self._transition("sending", "pending", "parent_recovery_blocked")
                 return False
         payload = {k: info[k] for k in ("source", "node_id", "node_version", "engine_ver") if k in info}
         payload.update(task_id=self.task_id, task_success=success, event_id=self.event_id)
