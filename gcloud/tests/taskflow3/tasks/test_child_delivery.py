@@ -256,17 +256,24 @@ class ChildDeliveryTest(TestCase):
             "result": False,
             "message": "can not find sleep process with current node id: parent",
         }
-        for _ in range(6):
-            tasks.review_child_callbacks()
+        tasks.task_callback(self.child.pk, event_id=event)
+        for _ in range(3):
             tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"])
-        self.assertEqual(self.info()["events"][event]["state"], "pending")
+        deferred = self.enqueue.call_args.kwargs
+        self.assertEqual(deferred["countdown"], 5)
+        self.enqueue.reset_mock()
+        tasks.review_child_callbacks()
+        tasks.task_callback(**deferred["kwargs"])
+        self.enqueue.assert_not_called()
+        waiting = self.info()["events"][event]
+        self.assertEqual(waiting["state"], "pending")
         Process.objects.filter(pk=process.id).update(asleep=True)
         Schedule.objects.create(node_id="parent", version="v", type=1, process_id=process.id)
         self.dispatch.reset_mock()
         self.dispatch.return_value = {"result": True}
-        tasks.review_child_callbacks()
-        self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
-        tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"])
+        with patch.object(callback, "time", return_value=waiting["next_check"]):
+            self.assertTrue(tasks.task_callback(**deferred["kwargs"]))
+            tasks.task_callback(**deferred["kwargs"])
         self.dispatch.assert_called_once()
 
     def test_completed_child_waits_for_same_version_parent_resume(self):
@@ -277,9 +284,15 @@ class ChildDeliveryTest(TestCase):
         self.assertEqual(self.info()["events"][event]["state"], "pending")
         self.assertEqual(self.info()["events"][event]["attempt"], 0)
         self.dispatch.assert_not_called()
+        self.enqueue.assert_called_once()
+        self.assertEqual(self.enqueue.call_args.kwargs["countdown"], 30)
         State.objects.filter(pk=self.parent_state.pk).update(name="RUNNING")
-        tasks.review_child_callbacks()
-        self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
+        # 定向消息丢失时，扫描也可在同一截止时间接续。
+        due = self.info()["events"][event]["next_check"]
+        with patch.object(tasks.time, "time", return_value=due), patch.object(callback, "time", return_value=due):
+            tasks.review_child_callbacks()
+            self.assertEqual(self.enqueue.call_count, 2)
+            self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
         tasks.task_callback(self.child.pk, event_id=event)
         self.dispatch.assert_called_once()
 

@@ -155,6 +155,7 @@ class TaskCallBacker:
         self.record_extra_info = json.loads(self.record.extra_info) if self.record else {}
         self.event_id = kwargs.get("event_id")
         self.retryable = False
+        self.recheck_delay = None
         self.attempt = 0
         self.dispatch_started = False
         self.extra_info = {"task_id": self.task_id, **self.record_extra_info, **kwargs}
@@ -190,7 +191,7 @@ class TaskCallBacker:
                 event.update(state="unknown", reason="legacy_worker_outcome_unknown")
                 save_callback_info(record, info, CallbackStatus.FAIL)
                 return False
-            if event["attempt"] > self.attempt:
+            if event["attempt"] > self.attempt or event.get("next_check", 0) > time():
                 return False
             if info.get("operation") or any(e["state"] == "sending" for e in info["events"].values()):
                 return False
@@ -198,6 +199,7 @@ class TaskCallBacker:
                 event.update(state="exhausted", reason="retry_limit", last_error=event.get("reason"))
                 save_callback_info(record, info, CallbackStatus.FAIL)
                 return False
+            event.pop("next_check", None)
             event["attempt"] += 1
             event["started"] = time()
         if target == "accepted":
@@ -205,6 +207,10 @@ class TaskCallBacker:
             return True
         if reason in ("prior_failure_in_flight", "parent_suspended", "parent_registering"):
             event["attempt"] -= 1
+        if reason in ("parent_suspended", "parent_registering"):
+            # 按事件定向复查，重复消息和全表轮转扫描共用同一个到期时间。
+            self.recheck_delay = 30 if reason == "parent_suspended" else 5
+            event["next_check"] = time() + self.recheck_delay
         event.update(state=target, reason=reason)
         status = CallbackStatus.FAIL
         if target in ("pending", "sending"):
@@ -289,7 +295,7 @@ class TaskCallBacker:
             self._transition("sending", "stale", "parent_terminal")
             return False
         if parent.name == states.SUSPENDED:
-            # 存量已启动的预约暂停仍在等本轮结果，继续后由扫描任务接续。
+            # 存量已启动的预约暂停仍在等本轮结果，继续后接续。
             if parent.started_time is not None:
                 self._transition("sending", "pending", "parent_suspended")
             else:
@@ -329,7 +335,7 @@ class TaskCallBacker:
                 # 失败调度可能仍在释放锁。尚未调用引擎，可按原重试预算复核。
                 self.retryable = self._transition("sending", "pending", "parent_recovery_blocked")
                 return False
-        # 快速子流程可能早于父插件返回。最后一次尝试仍在注册调度时，留给扫描任务复核。
+        # 快速子流程可能早于父插件返回。最后一次尝试仍在注册调度时，延后复核。
         if (
             self.attempt >= settings.REQUEST_RETRY_NUMBER
             and not Schedule.objects.filter(node_id=node_id, version=version).exists()

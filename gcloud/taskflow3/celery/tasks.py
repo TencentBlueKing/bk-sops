@@ -350,7 +350,9 @@ def task_callback(task_id, retry_times=0, *args, child_task_id=None, **kwargs):
         except Exception:
             logger.exception("child callback failed task=%s event=%s", task_id, tcb.event_id)
             return False
-        if tcb.retryable:
+        if tcb.recheck_delay:
+            enqueue_child_callback(task_id, tcb.event_id, retry_times, countdown=tcb.recheck_delay)
+        elif tcb.retryable:
             if retry_times >= settings.REQUEST_RETRY_NUMBER:
                 tcb.exhaust()
             else:
@@ -457,7 +459,7 @@ def _review_child(record, terminal, failures):
         record.refresh_from_db(fields=["extra_info"])
         events = json.loads(record.extra_info)["events"]
     for event_id, event in events.items():
-        if event["state"] == "pending":
+        if event["state"] == "pending" and event.get("next_check", 0) <= time.time():
             enqueue_child_callback(record.task_id, event_id, event["attempt"])
 
 
