@@ -190,6 +190,18 @@ class ChildDeliveryTest(TestCase):
         self.dispatch.assert_called_once()
         self.assertEqual(next(iter(self.info()["events"].values()))["node_id"], "failed")
 
+    def test_revoked_child_callback_can_retry_lock_and_fail_parent_node(self):
+        State.objects.filter(pk=self.child_state.pk).update(name="REVOKED")
+        event_id = callback.register_child_result(self.child.id, False)
+        tasks.task_callback(self.child.id, event_id=event_id)
+        payload = self.dispatch.call_args.kwargs["data"]
+        service = SubprocessPluginService()
+        self.assertTrue(ServiceWrapper(service).callback_lock_retryable(callback_data=payload))
+        data = MagicMock()
+        data.get_one_of_outputs.return_value = self.child.id
+        self.assertFalse(service.plugin_schedule(data, None, payload))
+        self.assertTrue(service.is_schedule_finished())
+
     def test_accepted_retry_then_success_restores_parent_once(self):
         State.objects.filter(pk=self.child_state.pk).update(name="RUNNING")
         failed = State.objects.create(root_id="child", node_id="n", name="FAILED", version="1")
@@ -287,8 +299,9 @@ class ChildDeliveryTest(TestCase):
         failure = State.objects.create(root_id="child", node_id="n", name="FAILED", version="1")
         tasks.task_callback(self.child.id, task_success=False)
         payload = self.dispatch.call_args.kwargs["data"]
-        State.objects.filter(pk=failure.pk).update(name="RUNNING", version="2")
         service = SubprocessPluginService()
+        self.assertTrue(ServiceWrapper(service).callback_lock_retryable(callback_data=payload))
+        State.objects.filter(pk=failure.pk).update(name="RUNNING", version="2")
         data = MagicMock()
         data.get_one_of_outputs.return_value = self.child.id
         self.assertTrue(service.plugin_schedule(data, None, payload))

@@ -54,7 +54,13 @@ class SubprocessPluginService(BasePluginService):
     runtime = BambooDjangoRuntime()
 
     def callback_lock_retryable(self, callback_data=None):
-        return bool(callback_data and "task_success" in callback_data)
+        if not isinstance(callback_data, dict):
+            return False
+        success = callback_data.get("task_success")
+        # 旧成功回调仍可重试。失败或撤销须能在调度时按子任务和事件复核。
+        return success is True or (
+            success is False and bool(callback_data.get("task_id") and callback_data.get("event_id"))
+        )
 
     def outputs_format(self):
         return [
