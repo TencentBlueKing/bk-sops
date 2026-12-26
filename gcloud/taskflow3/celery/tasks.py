@@ -179,6 +179,9 @@ def execute_node_timeout_strategy(node_id, version):
     timeout_config = (
         TimeoutNodeConfig.objects.filter(node_id=node_id).only("task_id", "root_pipeline_id", "action").first()
     )
+    if not timeout_config:
+        logger.warning("timeout config removed node=%s version=%s", node_id, version)
+        return {"result": False, "message": _("超时配置已移除"), "data": None}
     task_id, action, root_pipeline_id = (
         timeout_config.task_id,
         timeout_config.action,
