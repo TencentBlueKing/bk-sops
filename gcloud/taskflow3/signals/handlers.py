@@ -18,9 +18,11 @@ import logging
 from bamboo_engine import states as bamboo_engine_states
 from bk_monitor_report.reporter import MonitorReporter
 from django.conf import settings
+from django.db import transaction
 from django.dispatch import receiver
 from pipeline.core.pipeline import Pipeline
 from pipeline.engine.signals import activity_failed, pipeline_end, pipeline_revoke
+from pipeline.eri.models import State
 from pipeline.eri.signals import (
     execute_interrupt,
     post_set_state,
@@ -36,14 +38,18 @@ import env
 from gcloud.constants import TaskCreateMethod, WebhookEventType, WebhookScopeType
 from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED
+from gcloud.taskflow3.celery.settings import VERSIONED_RETRY_QUEUE
 from gcloud.taskflow3.celery.tasks import (
     ai_analysis_notify,
     ai_analysis_notify_group_chat,
     auto_retry_node,
+    enqueue_child_callback,
     send_taskflow_message,
     task_callback,
 )
+from gcloud.taskflow3.domains.callback import register_child_result
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
+from gcloud.taskflow3.domains.node_timeout_strategy import timeout_skip
 from gcloud.taskflow3.models import (
     AutoRetryNodeStrategy,
     EngineConfig,
@@ -78,13 +84,13 @@ def _finish_taskflow_and_send_signal(instance_id, sig, task_success=False):
         _check_and_callback(task, task_success=False)
 
 
-def _send_node_fail_message(node_id, pipeline_id):
+def _send_node_fail_message(node_id, pipeline_id, version=None, retry_reason=None):
     try:
         taskflow = TaskFlowInstance.objects.get(pipeline_instance__instance_id=pipeline_id)
     except TaskFlowInstance.DoesNotExist:
         logger.error("pipeline finished handler get taskflow error, pipeline_instance_id=%s" % pipeline_id)
         return
-    _check_and_callback(taskflow, task_success=False)
+    _check_and_callback(taskflow, task_success=False, node_id=node_id, version=version, retry_reason=retry_reason)
 
     if taskflow.is_child_taskflow is False:
         try:
@@ -219,11 +225,16 @@ def send_task_message(pipeline_id, node_id, msg_type):
         logger.info(f"[send_task_message] task() send message({msg_type}) success")
 
 
-def _check_and_callback(task, *args, **kwargs):
+def _check_and_callback(task, *args, node_id=None, version=None, retry_reason=None, **kwargs):
     record = TaskCallBackRecord.objects.filter(task_id=task.id).first()
     if not record:
         return
     try:
+        if not record.url:
+            event_id = register_child_result(task.id, kwargs["task_success"], node_id, version, retry_reason)
+            if event_id:
+                transaction.on_commit(lambda: enqueue_child_callback(task.id, event_id), robust=True)
+            return
         if (
             record.url
             and json.loads(record.extra_info).get("callback_version") == TaskCallBackRecord.CALLBACK_VERSION_V2
@@ -244,7 +255,7 @@ def _check_and_callback(task, *args, **kwargs):
         logger.exception(f"[_check_and_callback] task_callback delay error: {e}")
 
 
-def _dispatch_auto_retry_node_task(root_pipeline_id, node_id, engine_ver):
+def _dispatch_auto_retry_node_task(root_pipeline_id, node_id, engine_ver, version=None):
     try:
         strategy = AutoRetryNodeStrategy.objects.get(root_pipeline_id=root_pipeline_id, node_id=node_id)
     except AutoRetryNodeStrategy.DoesNotExist:
@@ -256,6 +267,15 @@ def _dispatch_auto_retry_node_task(root_pipeline_id, node_id, engine_ver):
         return False
 
     try:
+        source = {}
+        if version:
+            failure = State.objects.filter(
+                root_id=root_pipeline_id, node_id=node_id, version=version, name=bamboo_engine_states.FAILED
+            ).first()
+            if failure is None:
+                return False
+            source = {"headers": {"sops_auto_retry": {"version": version, "archived_time": str(failure.archived_time)}}}
+        queue = VERSIONED_RETRY_QUEUE if version else "node_auto_retry"
         auto_retry_node.apply_async(
             kwargs={
                 "taskflow_id": strategy.taskflow_id,
@@ -264,8 +284,9 @@ def _dispatch_auto_retry_node_task(root_pipeline_id, node_id, engine_ver):
                 "retry_times": strategy.retry_times,
                 "engine_ver": engine_ver,
             },
-            queue="node_auto_retry",
-            routing_key="node_auto_retry",
+            **source,
+            queue=queue,
+            routing_key=queue,
             countdown=strategy.interval,
         )
     except Exception:
@@ -310,17 +331,23 @@ def _node_timeout_info_update(redis_inst, to_state, node_id, version):
         redis_inst.zrem(settings.EXECUTING_NODE_POOL, key)
 
 
+def handle_failed_node(node_id, root_id, version):
+    auto_retry_dispatched = _dispatch_auto_retry_node_task(
+        root_pipeline_id=root_id, node_id=node_id, engine_ver=EngineConfig.ENGINE_VER_V2, version=version
+    )
+    if not auto_retry_dispatched:
+        _send_node_fail_message(node_id=node_id, pipeline_id=root_id, version=version)
+        send_task_message(pipeline_id=root_id, node_id=node_id, msg_type=ATOM_FAILED)
+
+
 @receiver(post_set_state)
 def bamboo_engine_eri_post_set_state_handler(sender, node_id, to_state, version, root_id, parent_id, loop, **kwargs):
     if to_state == bamboo_engine_states.FAILED:
-        auto_retry_dispatched = _dispatch_auto_retry_node_task(
-            root_pipeline_id=root_id, node_id=node_id, engine_ver=EngineConfig.ENGINE_VER_V2
-        )
-
-        if auto_retry_dispatched:
-            return
-        _send_node_fail_message(node_id=node_id, pipeline_id=root_id)
-        send_task_message(pipeline_id=root_id, node_id=node_id, msg_type=ATOM_FAILED)
+        pending = timeout_skip.get()
+        if pending and pending["node_id"] == node_id:
+            pending.update(root_id=root_id, version=version)
+        else:
+            transaction.on_commit(lambda: handle_failed_node(node_id, root_id, version), robust=True)
 
     elif to_state == bamboo_engine_states.REVOKED and node_id == root_id:
         try:

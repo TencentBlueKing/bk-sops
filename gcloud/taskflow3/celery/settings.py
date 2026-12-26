@@ -10,7 +10,12 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from celery.signals import worker_init
 from kombu import Exchange, Queue
+
+CHILD_EVENT_QUEUE = "task_callback_v2"
+VERSIONED_RETRY_QUEUE = "node_auto_retry_v2"
+EVENT_QUEUES = {"task_callback": CHILD_EVENT_QUEUE, "node_auto_retry": VERSIONED_RETRY_QUEUE}
 
 CELERY_QUEUES = [
     Queue(
@@ -44,3 +49,18 @@ CELERY_QUEUES = [
         queue_arguments={"x-max-priority": 255},
     ),
 ]
+
+# 旧 worker 会覆盖整列回调记录、忽略自动重试版本。新消息只交给理解事件协议的 worker。
+for name in EVENT_QUEUES.values():
+    CELERY_QUEUES.append(
+        Queue(name, Exchange("default", type="direct"), routing_key=name, queue_arguments={"x-max-priority": 255})
+    )
+
+
+@worker_init.connect
+def subscribe_event_queues(sender, **kwargs):
+    """沿用已有 -Q 分工，让升级后的 worker 同时排空旧队列并处理新事件。"""
+    queues = sender.app.amqp.queues
+    for legacy, current in EVENT_QUEUES.items():
+        if legacy in queues.consume_from and current not in queues.consume_from and current in queues:
+            queues.select_add(queues[current])

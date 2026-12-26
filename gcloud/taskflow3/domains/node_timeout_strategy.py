@@ -10,8 +10,13 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import time
 from abc import ABCMeta, abstractmethod
+from contextvars import ContextVar
+
+from pipeline.eri.models import State
+
+# forced_fail 同步触发失败信号。仅暂存本次组合操作对应的失败，跳过后再裁决。
+timeout_skip = ContextVar("timeout_skip", default=None)
 
 
 class NodeTimeoutStrategy(metaclass=ABCMeta):
@@ -30,22 +35,26 @@ class ForcedFailStrategy(NodeTimeoutStrategy):
 
 class ForcedFailAndSkipStrategy(NodeTimeoutStrategy):
     def deal_with_timeout_node(self, task, node_id):
-        fail_result = task.nodes_action(
-            "forced_fail", node_id, self.TIMEOUT_NODE_OPERATOR, full_ex_data=self.ex_data_hint
-        )
-        if not fail_result["result"]:
-            return fail_result
+        pending = {"node_id": node_id}
+        token = timeout_skip.set(pending)
+        skipped = False
+        try:
+            fail_result = task.nodes_action(
+                "forced_fail", node_id, self.TIMEOUT_NODE_OPERATOR, full_ex_data=self.ex_data_hint
+            )
+            if not fail_result["result"]:
+                return fail_result
+            if "version" in pending and not State.objects.filter(**pending, name="FAILED").exists():
+                return {"result": False, "message": "节点状态已经变化"}
+            result = task.nodes_action("skip", node_id, self.TIMEOUT_NODE_OPERATOR)
+            skipped = result["result"]
+            return result
+        finally:
+            timeout_skip.reset(token)
+            if not skipped and "version" in pending and State.objects.filter(**pending, name="FAILED").exists():
+                from gcloud.taskflow3.signals.handlers import handle_failed_node
 
-        skip_result = task.nodes_action("skip", node_id, self.TIMEOUT_NODE_OPERATOR)
-        if skip_result["result"] and task.is_child_taskflow:
-            # 子任务失败后父任务可能状态还没有同步
-            retry_time = 3
-            for _ in range(retry_time):
-                time.sleep(1)
-                result = task.change_parent_task_node_state_to_running()
-                if result:
-                    break
-        return skip_result
+                handle_failed_node(**pending)
 
 
 node_timeout_handler = {

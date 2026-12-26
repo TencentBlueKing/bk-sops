@@ -18,13 +18,17 @@ from typing import List, Optional
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
-from bamboo_engine.eri import ContextValueType
+from bamboo_engine.engine import Engine
+from bamboo_engine.eri import ContextValueType, NodeType, ScheduleType
+from django.core.cache import cache
+from django.db import InterfaceError, OperationalError
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.engine import api as pipeline_api
 from pipeline.engine import exceptions as pipeline_exceptions
 from pipeline.engine import models as pipeline_engine_models
 from pipeline.engine import states as pipeline_states
+from pipeline.eri.models import CallbackData, Schedule
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.log.models import LogEntry
 from pipeline.models import PipelineInstance
@@ -33,6 +37,7 @@ from pipeline.service import task_service
 
 from engine_pickle_obj.context import SystemObject
 from gcloud import err_code
+from gcloud.core.models import EngineConfig
 from gcloud.core.trace import start_trace
 from gcloud.project_constants.domains.context import get_project_constants_context
 from gcloud.taskflow3.utils import format_pipeline_status
@@ -44,6 +49,34 @@ from pipeline_web.parser.format import format_web_data_to_pipeline_for_node
 from .base import EngineCommandDispatcher, ensure_return_is_dict
 
 logger = logging.getLogger("root")
+
+
+class CallbackRuntime(BambooDjangoRuntime):
+    write_started = False
+
+    def set_callback_data(self, node_id, version, data):
+        self.write_started = True
+        return super().set_callback_data(node_id, version, data)
+
+
+class SingleCallbackRuntime(CallbackRuntime):
+    def set_callback_data(self, node_id, version, data):
+        # 到达此处说明已通过引擎的进程、版本和调度校验。只为单回调拦截
+        # HTTP 重发与后台补交的竞争；未取得派发回执时也不能盲目重发。
+        schedule = self.get_schedule_with_node_and_version(node_id, version)
+        if schedule.type != ScheduleType.CALLBACK:
+            return super().set_callback_data(node_id, version, data)
+        key = f"single_callback:{node_id}:{version}"
+        if not cache.add(key, "sending", timeout=86400):
+            raise bamboo_exceptions.InvalidOperationError("callback already submitted, check original delivery")
+        try:
+            return super().set_callback_data(node_id, version, data)
+        except Exception:
+            # 写入异常可能发生在提交后。仅在确认没有回调行时释放占位。
+            if not CallbackData.objects.filter(node_id=node_id, version=version).exists():
+                cache.delete(key)
+                self.write_started = False
+            raise
 
 
 class InvalidNodePath(KeyError):
@@ -101,6 +134,11 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         if command not in self.NODE_COMMANDS:
             return {"result": False, "message": "task command is invalid", "code": err_code.INVALID_OPERATION.code}
 
+        if self.engine_ver == EngineConfig.ENGINE_VER_V2 and command in {"pause", "resume", "skip_cpg"}:
+            error = self._validate_node_action(command, kwargs)
+            if error:
+                return {"result": False, "message": error, "code": err_code.REQUEST_PARAM_INVALID.code}
+
         with start_trace(
             span_name="node_operate",
             propagate=False,
@@ -110,6 +148,39 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             node_command=command,
         ):
             return getattr(self, "{}_v{}".format(command, self.engine_ver))(operator=operator, **kwargs)
+
+    def _validate_node_action(self, command, params):
+        runtime = BambooDjangoRuntime()
+        node = runtime.get_node(self.node_id)
+        state = runtime.get_state_or_none(self.node_id)
+        if command == "skip_cpg":
+            flows = params.get("flow_ids")
+            if (
+                node.type != NodeType.ConditionalParallelGateway
+                or not isinstance(flows, list)
+                or not flows
+                or any(not isinstance(flow, str) or flow not in node.targets for flow in flows)
+                or len(set(flows)) != len(flows)
+                or not node.converge_gateway_id
+                or params.get("converge_gateway_id") != node.converge_gateway_id
+            ):
+                return _("请选择当前条件并行网关的有效出边和对应汇聚网关")
+            if not state or state.name != bamboo_engine_states.FAILED or not state.version:
+                return _("只能跳过执行失败的条件并行网关")
+            if not runtime.get_sleep_process_info_with_current_node_id(self.node_id):
+                return _("网关尚未就绪，请稍后重试")
+        elif node.type == NodeType.SubProcess:
+            return _("请使用子流程暂停或继续操作")
+        elif command == "pause":
+            if state and (state.name != bamboo_engine_states.READY or state.started_time is not None):
+                return _("只能预约暂停尚未开始的节点")
+        elif not state or state.name != bamboo_engine_states.SUSPENDED:
+            return _("只能取消已暂停的节点预约")
+        elif state.started_time is not None:
+            can_resume = getattr(Engine, "can_resume_started_appointment", None)
+            if node.type != NodeType.ServiceActivity or not can_resume or not can_resume(runtime):
+                return _("当前引擎无法安全恢复已启动节点的回调等待")
+        return None
 
     @ensure_return_is_dict
     def retry_v1(self, operator: str, **kwargs) -> dict:
@@ -171,12 +242,22 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
     @ensure_return_is_dict
     def callback_v2(self, operator: str, **kwargs) -> dict:
         # 兼容 pipeline 引擎时期 callback 可以不传 version 的请求
-        runtime = BambooDjangoRuntime()
+        runtime = CallbackRuntime() if kwargs.get("child_event") else SingleCallbackRuntime()
         version = kwargs.get("version")
         if not version:
             version = runtime.get_state(self.node_id).version
 
-        return bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        result = bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        # 在包装为接口响应之前按异常类型和写入阶段判断，避免派发后的异常文本触发重复回调。
+        exc = result.exc
+        self.callback_retryable = not runtime.write_started and (
+            isinstance(exc, (OperationalError, InterfaceError, Schedule.DoesNotExist))
+            or (
+                isinstance(exc, bamboo_exceptions.InvalidOperationError)
+                and str(exc) == f"can not find sleep process with current node id: {self.node_id}"
+            )
+        )
+        return result
 
     @ensure_return_is_dict
     def skip_exg_v1(self, operator: str, **kwargs) -> dict:
