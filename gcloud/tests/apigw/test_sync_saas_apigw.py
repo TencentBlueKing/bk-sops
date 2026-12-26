@@ -64,6 +64,28 @@ class SyncSaasApigwTest(unittest.TestCase):
         self.assertEqual(self.stderr.getvalue(), "")
 
     @patch.object(sync_saas_apigw, "call_command")
+    def test_release_targets_only_the_current_gateway_stage(self, call_command):
+        for environment, stage in (("stag", "stage"), ("prod", "prod"), ("dev", "dev")):
+            with self.subTest(environment=environment), override_settings(
+                ENVIRONMENT=environment, BK_APIGW_STAGE_NAME=stage
+            ):
+                call_command.reset_mock()
+                self.command.handle()
+                releases = [c for c in call_command.call_args_list if c.args[0] == "create_version_and_release_apigw"]
+                self.assertEqual([c.kwargs.get("stage") for c in releases], [[stage]])
+
+    @patch.object(sync_saas_apigw, "call_command")
+    def test_invalid_stage_stops_before_any_gateway_changes(self, call_command):
+        invalid = [("stag", stage) for stage in (None, "", " ", "prod", ["stage", "prod"])]
+        for environment, stage in invalid + [("prod", "stage"), ("unknown", "prod")]:
+            with self.subTest(environment=environment, stage=stage), override_settings(
+                ENVIRONMENT=environment, BK_APIGW_STAGE_NAME=stage
+            ):
+                with self.assertRaisesRegex(CommandError, "BK_APIGW_STAGE_NAME"):
+                    self.command.handle()
+                call_command.assert_not_called()
+
+    @patch.object(sync_saas_apigw, "call_command")
     def test_non_paas_v3_does_not_sync(self, call_command):
         with patch.object(sync_saas_apigw.env, "IS_PAAS_V3", False):
             self.command.handle()
