@@ -3,12 +3,38 @@ import runpy
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from blue_krill.encrypt.handler import EncryptHandler
 from blueapps.contrib.encrypt import CIPHER_PREFIX
 from cryptography.fernet import Fernet
 from kombu import Connection
+from kombu.pidbox import Mailbox, Node
+
+import config
+
+
+class WorkerControlReplyTest(unittest.TestCase):
+    def test_worker_replies_in_json_without_changing_request_serializer(self):
+        mailbox = Mailbox("celery", serializer="pickle")
+        app = SimpleNamespace(control=SimpleNamespace(mailbox=mailbox))
+        with patch.object(config, "celery_app", app):
+            config._configure_worker_control_replies(sender=SimpleNamespace(app=app))
+        channel = Mock()
+        node = mailbox.Node("worker", channel=channel, handlers={"ping": lambda state: {"ok": "pong"}})
+        with patch.object(mailbox, "_publish_reply") as publish:
+            node.dispatch("ping", reply_to={"exchange": "reply", "routing_key": "exporter"}, ticket="ticket")
+        publish.assert_called_once_with(
+            {"worker": {"ok": "pong"}}, "reply", "exporter", "ticket", channel=channel, serializer="json"
+        )
+        self.assertEqual(mailbox.serializer, "pickle")
+
+    def test_other_apps_keep_their_control_node(self):
+        mailbox = Mailbox("other", serializer="pickle")
+        other_app = SimpleNamespace(control=SimpleNamespace(mailbox=mailbox))
+        config._configure_worker_control_replies(sender=SimpleNamespace(app=other_app))
+        self.assertIs(mailbox.node_cls, Node)
 
 
 class CeleryExporterTest(unittest.TestCase):

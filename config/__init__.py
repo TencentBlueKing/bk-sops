@@ -25,6 +25,20 @@ __all__ = ["celery_app", "RUN_VER", "APP_CODE", "SECRET_KEY", "BASE_DIR"]
 # This will make sure the app is always imported when
 # Django starts so that shared_task will use this app.
 from blueapps.core.celery import celery_app  # noqa: E402
+from celery.signals import worker_init  # noqa: E402
+from kombu.pidbox import Node  # noqa: E402
+
+
+class _JsonControlReplyNode(Node):
+    def reply(self, data, exchange, routing_key, ticket, **kwargs):
+        # 独立 Exporter 只接收 JSON。仅修改控制回包，保持任务和控制请求原有的序列化方式。
+        self.mailbox._publish_reply(data, exchange, routing_key, ticket, channel=self.channel, serializer="json")
+
+
+@worker_init.connect
+def _configure_worker_control_replies(sender, **kwargs):
+    if sender.app is celery_app:
+        sender.app.control.mailbox.node_cls = _JsonControlReplyNode
 
 
 def get_env_or_raise(key):
