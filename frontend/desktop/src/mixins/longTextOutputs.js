@@ -29,6 +29,7 @@ export default {
         LongTextViewer
     },
     props: {
+        pluginInputs: Object,
         // 第三方插件输出 key → 声明的 contentMediaType
         outputMediaTypes: {
             type: Object,
@@ -48,7 +49,7 @@ export default {
     computed: {
         defaultOutputTitle () {
             const { component_code: code, componentData: data } = this.nodeDetailConfig
-            return isAgentComponent({ code, data }) ? this.$t('智能体输出') : this.$t('输出预览')
+            return isAgentComponent({ code, data }, this.pluginInputs) ? this.$t('智能体输出') : this.$t('输出预览')
         },
         isThinking () {
             return this.streamingOutput?.status === 'streaming' && this.streamingOutput.thinking

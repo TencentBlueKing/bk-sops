@@ -40,7 +40,7 @@ class JobPushLocalFilesService(JobService, GetJobTargetServerMixin):
         return []
 
     def outputs_format(self):
-        return []
+        return [output for output in super().outputs_format() if output.key in {"job_inst_id", "job_inst_url"}]
 
     def plugin_execute(self, data, parent_data):
         executor = parent_data.inputs.executor
