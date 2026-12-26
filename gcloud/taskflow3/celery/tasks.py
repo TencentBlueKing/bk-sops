@@ -585,7 +585,7 @@ def async_node_callback_retry(
 
         if retry_times < MAX_ASYNC_RETRY_TIMES and (
             lookup_failed
-            or callback_retryable(callback_result, engine_ver, node_id, node_version, BambooDjangoRuntime())
+            or callback_retryable(callback_result, engine_ver, node_id, node_version, BambooDjangoRuntime(), dispatcher)
         ):
             logger.warning(
                 "[async_node_callback_retry] outcome=retry_scheduled engine_ver={} taskflow_id={} node_id={} "

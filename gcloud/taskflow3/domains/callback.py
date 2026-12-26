@@ -17,10 +17,10 @@ from time import time
 from bamboo_engine import states
 from django.conf import settings
 from django.core.exceptions import MultipleObjectsReturned
-from django.db import OperationalError, transaction
+from django.db import InterfaceError, OperationalError, transaction
 from django.db.models import F
 from django.utils import timezone
-from pipeline.eri.models import ExecutionData, State
+from pipeline.eri.models import ExecutionData, Process, Schedule, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from gcloud.constants import CallbackStatus
@@ -81,16 +81,20 @@ def get_callback_error_reason(callback_result):
     return "unknown"
 
 
-def callback_retryable(result, engine_ver, node_id, version, runtime):
-    if result.get("result") or not (is_sleep_process_error(result) or is_schedule_not_found_error(result)):
+def callback_retryable(result, engine_ver, node_id, version, runtime, dispatcher):
+    if result.get("result"):
         return False
-    if engine_ver == EngineConfig.ENGINE_VER_V1:
-        return True
+    retryable = getattr(dispatcher, "callback_retryable", None)
+    if not isinstance(retryable, bool):
+        retryable = is_sleep_process_error(result) or is_schedule_not_found_error(result)
+    if not retryable or engine_ver == EngineConfig.ENGINE_VER_V1:
+        return retryable
     try:
         state = runtime.get_state_or_none(node_id)
-    except Exception:
+    except Exception as exc:
+        # 此次尚未交付，数据库暂时不可用时下一次仍需重新校验节点版本。
         logger.exception("callback state lookup failed node=%s version=%s", node_id, version)
-        return False
+        return isinstance(exc, (OperationalError, InterfaceError))
     return bool(state and state.version == version and state.name == states.RUNNING)
 
 
@@ -130,6 +134,15 @@ def register_child_result(task_id, task_success, node_id=None, version=None, ret
     }
     save_callback_info(record, info, CallbackStatus.READY)
     return event_id
+
+
+def accept_child_event(record, info, event_id):
+    event = info["events"][event_id]
+    event.update(state="accepted", reason="")
+    info.update(task_id=record.task_id, task_success=event["kind"] == "finished")
+    if event["kind"] == "failed":
+        info["failure_event"] = event_id
+    save_callback_info(record, info, CallbackStatus.SUCCESS)
 
 
 class TaskCallBacker:
@@ -187,16 +200,14 @@ class TaskCallBacker:
                 return False
             event["attempt"] += 1
             event["started"] = time()
-        if reason == "prior_failure_in_flight":
+        if target == "accepted":
+            accept_child_event(record, info, self.event_id)
+            return True
+        if reason in ("prior_failure_in_flight", "parent_suspended", "parent_registering"):
             event["attempt"] -= 1
         event.update(state=target, reason=reason)
         status = CallbackStatus.FAIL
-        if target == "accepted":
-            info.update(task_id=self.task_id, task_success=event["kind"] == "finished")
-            if event["kind"] == "failed":
-                info["failure_event"] = self.event_id
-            status = CallbackStatus.SUCCESS
-        elif target in ("pending", "sending"):
+        if target in ("pending", "sending"):
             status = CallbackStatus.READY
         elif target == "stale":
             status = CallbackStatus.SUCCESS if "task_success" in info else CallbackStatus.READY
@@ -262,7 +273,11 @@ class TaskCallBacker:
         runtime = BambooDjangoRuntime()
         parent = runtime.get_state_or_none(node_id)
         success = event["kind"] == "finished"
-        if not parent or parent.version != version or parent.name not in (states.RUNNING, states.FAILED):
+        if (
+            not parent
+            or parent.version != version
+            or parent.name not in (states.RUNNING, states.FAILED, states.SUSPENDED)
+        ):
             self._transition("sending", "stale", "parent_changed")
             return False
         if not TaskFlowInstance.objects.filter(
@@ -272,6 +287,13 @@ class TaskCallBacker:
             return False
         if State.objects.filter(node_id=parent.root_id, name__in=[states.REVOKED, states.FINISHED]).exists():
             self._transition("sending", "stale", "parent_terminal")
+            return False
+        if parent.name == states.SUSPENDED:
+            # 存量已启动的预约暂停仍在等本轮结果，继续后由扫描任务接续。
+            if parent.started_time is not None:
+                self._transition("sending", "pending", "parent_suspended")
+            else:
+                self._transition("sending", "stale", "parent_not_started")
             return False
         if event["node_id"]:
             failure = State.objects.filter(
@@ -307,6 +329,16 @@ class TaskCallBacker:
                 # 失败调度可能仍在释放锁。尚未调用引擎，可按原重试预算复核。
                 self.retryable = self._transition("sending", "pending", "parent_recovery_blocked")
                 return False
+        # 快速子流程可能早于父插件返回。最后一次尝试仍在注册调度时，留给扫描任务复核。
+        if (
+            self.attempt >= settings.REQUEST_RETRY_NUMBER
+            and not Schedule.objects.filter(node_id=node_id, version=version).exists()
+            and Process.objects.filter(
+                root_pipeline_id=parent.root_id, current_node_id=node_id, dead=False, frozen=False
+            ).exists()
+        ):
+            self._transition("sending", "pending", "parent_registering")
+            return False
         payload = {k: info[k] for k in ("source", "node_id", "node_version", "engine_ver") if k in info}
         payload.update(task_id=self.task_id, task_success=success, event_id=self.event_id)
         dispatcher = NodeCommandDispatcher(
@@ -317,7 +349,7 @@ class TaskCallBacker:
         if result.get("result"):
             self._transition("sending", "accepted")
             return True
-        self.retryable = callback_retryable(result, info["engine_ver"], node_id, version, runtime)
+        self.retryable = callback_retryable(result, info["engine_ver"], node_id, version, runtime, dispatcher)
         self._transition("sending", "pending" if self.retryable else "unknown", get_callback_error_reason(result))
         return False
 

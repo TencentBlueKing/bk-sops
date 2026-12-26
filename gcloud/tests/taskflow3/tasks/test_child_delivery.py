@@ -16,13 +16,17 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from bamboo_engine.eri import NodeType, ScheduleType
+from cryptography.fernet import Fernet
 from django.core.cache import cache
 from django.db import transaction
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
+from django.utils import timezone
+from pipeline.core.data.base import DataObject
 from pipeline.eri.imp.service import ServiceWrapper
 from pipeline.eri.models import CallbackData, ExecutionData, Process, Schedule, State
 from pipeline.models import PipelineInstance
 
+from gcloud.taskflow3.apis.django.v4.node_callback import node_callback
 from gcloud.taskflow3.celery import tasks
 from gcloud.taskflow3.domains import callback, node_timeout_strategy
 from gcloud.taskflow3.domains.dispatchers import node
@@ -203,6 +207,131 @@ class ChildDeliveryTest(TestCase):
         self.assertFalse(service.plugin_schedule(data, None, payload))
         self.assertTrue(service.is_schedule_finished())
 
+    def test_loop_reuses_parent_process_but_delivers_each_child_output_once(self):
+        process = Process.objects.create(
+            root_pipeline_id="root", current_node_id="parent", priority=1, pipeline_stack='["root"]'
+        )
+        self.enterContext(patch("bamboo_engine.engine.Engine.hook_dispatch"))
+        dispatch = self.enterContext(patch.object(node.BambooDjangoRuntime, "schedule"))
+        self.dispatch.side_effect = node.NodeCommandDispatcher(2, "parent").callback_v2
+        runtime = callback.BambooDjangoRuntime()
+        second = TaskFlowInstance.objects.create(
+            current_flow="execute_task",
+            is_child_taskflow=True,
+            pipeline_instance=PipelineInstance.objects.create(instance_id="second"),
+        )
+        TaskFlowRelation.objects.create(parent_task_id=self.parent.pk, root_task_id=self.parent.pk, task_id=second.pk)
+        TaskCallBackRecord.objects.create(
+            task_id=second.pk, url="", extra_info=json.dumps({**self.info(), "node_version": "v2", "loop": 2})
+        )
+        State.objects.create(node_id="second", root_id="second", name="FINISHED", version="second-v")
+        previous = None
+        for iteration, (task, version) in enumerate(((self.child, "v"), (second, "v2")), 1):
+            State.objects.filter(pk=self.parent_state.pk).update(version=version, loop=iteration)
+            schedule = Schedule.objects.create(node_id="parent", version=version, type=1, process_id=process.id)
+            runtime.set_execution_data_outputs(task.pipeline_instance.instance_id, {"answer": iteration})
+            event = callback.register_child_result(task.pk, True)
+            if previous:
+                tasks.task_callback(self.child.pk, event_id=previous)
+            self.assertTrue(tasks.task_callback(task.pk, event_id=event))
+            payload = runtime.get_callback_data(dispatch.call_args.args[3]).data
+            self.assertEqual(payload["task_id"], task.id)
+            service = SubprocessPluginService()
+            service.setup_runtime_attrs(id="parent", version=version, loop=iteration)
+            service.logger = MagicMock()
+            data = DataObject(inputs={}, outputs={"task_id": task.id})
+            with patch.object(service.runtime, "get_data_outputs", return_value={"answer": "answer"}):
+                self.assertTrue(service.plugin_schedule(data, None, payload))
+            self.assertTrue(service.is_schedule_finished())
+            self.assertEqual(data.get_one_of_outputs("answer"), iteration)
+            runtime.finish_schedule(schedule.pk)
+            previous = event
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(CallbackData.objects.count(), 2)
+
+    def test_child_finishes_before_slow_parent_registers_callback(self):
+        process = Process.objects.create(root_pipeline_id="root", current_node_id="parent", priority=1, asleep=False)
+        event = callback.register_child_result(self.child.pk, True)
+        self.dispatch.return_value = {
+            "result": False,
+            "message": "can not find sleep process with current node id: parent",
+        }
+        for _ in range(6):
+            tasks.review_child_callbacks()
+            tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"])
+        self.assertEqual(self.info()["events"][event]["state"], "pending")
+        Process.objects.filter(pk=process.id).update(asleep=True)
+        Schedule.objects.create(node_id="parent", version="v", type=1, process_id=process.id)
+        self.dispatch.reset_mock()
+        self.dispatch.return_value = {"result": True}
+        tasks.review_child_callbacks()
+        self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
+        tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"])
+        self.dispatch.assert_called_once()
+
+    def test_completed_child_waits_for_same_version_parent_resume(self):
+        State.objects.filter(pk=self.parent_state.pk).update(name="SUSPENDED", started_time=timezone.now())
+        event = callback.register_child_result(self.child.pk, True)
+        for _ in range(5):
+            tasks.task_callback(self.child.pk, event_id=event)
+        self.assertEqual(self.info()["events"][event]["state"], "pending")
+        self.assertEqual(self.info()["events"][event]["attempt"], 0)
+        self.dispatch.assert_not_called()
+        State.objects.filter(pk=self.parent_state.pk).update(name="RUNNING")
+        tasks.review_child_callbacks()
+        self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
+        tasks.task_callback(self.child.pk, event_id=event)
+        self.dispatch.assert_called_once()
+
+    def test_nested_failure_consumed_before_sender_returns_can_recover_both_parents(self):
+        # 叶子失败已传播至中间层，最外层插件先于投递线程收到失败。
+        self.parent.is_child_taskflow = True
+        self.parent.save(update_fields=["is_child_taskflow"])
+        top = TaskFlowInstance.objects.create(
+            current_flow="execute_task", pipeline_instance=PipelineInstance.objects.create(instance_id="top")
+        )
+        TaskFlowRelation.objects.create(task_id=self.parent.id, parent_task_id=top.id, root_task_id=top.id)
+        outer = TaskCallBackRecord.objects.create(
+            task_id=self.parent.id,
+            url="",
+            extra_info=json.dumps(dict(node_id="outer", node_version="ov", engine_ver=2)),
+        )
+        State.objects.filter(pk=self.child_state.pk).update(name="RUNNING")
+        State.objects.create(node_id="root", root_id="root", version="rv", name="RUNNING")
+        State.objects.create(node_id="outer", root_id="top", version="ov", name="RUNNING")
+        State.objects.filter(pk=self.parent_state.pk).update(name="FAILED")
+        runtime = callback.BambooDjangoRuntime()
+        for task, root, activity, version in (
+            (self.child, "root", "parent", "v"),
+            (self.parent, "top", "outer", "ov"),
+        ):
+            process = Process.objects.create(root_pipeline_id=root, current_node_id=activity, priority=1)
+            Schedule.objects.create(node_id=activity, version=version, process_id=process.id, type=1)
+            runtime.set_execution_data_outputs(activity, {"task_id": task.id, "ex_data": "failed"})
+        self.record.extra_info = json.dumps({**self.info(), "task_success": False})
+        self.record.save()
+        event = callback.register_child_result(self.parent.pk, False, "parent", "v")
+
+        def consume_before_reply(**kwargs):
+            data = MagicMock()
+            data.get_one_of_outputs.return_value = self.parent.pk
+            self.assertFalse(SubprocessPluginService().plugin_schedule(data, None, kwargs["data"]))
+            State.objects.filter(node_id="outer").update(name="FAILED")
+            self.assertTrue(self.child.change_parent_task_node_state_to_running())
+            self.assertEqual(runtime.get_state("parent").name, "RUNNING")
+            self.assertEqual(runtime.get_state("outer").name, "RUNNING")
+            return {"result": True}
+
+        self.dispatch.side_effect = consume_before_reply
+        self.assertTrue(tasks.task_callback(self.parent.pk, event_id=event))
+        outer.refresh_from_db()
+        self.assertNotIn("failure_event", json.loads(outer.extra_info))
+        State.objects.filter(node_id="root").update(name="FINISHED")
+        runtime.set_execution_data_outputs("root", {})
+        self.dispatch.side_effect = None
+        self.assertTrue(tasks.task_callback(self.parent.pk, task_success=True))
+        self.assertEqual(self.dispatch.call_count, 2)
+
     def test_accepted_retry_then_success_restores_parent_once(self):
         State.objects.filter(pk=self.child_state.pk).update(name="RUNNING")
         failed = State.objects.create(root_id="child", node_id="n", name="FAILED", version="1")
@@ -363,8 +492,10 @@ class ChildDeliveryTest(TestCase):
         self.dispatch.assert_called_once()
         data = MagicMock()
         data.get_one_of_outputs.return_value = self.child.id
-        SubprocessPluginService().plugin_schedule(data, None, payload)
-        tasks.review_child_callbacks()
+        self.enqueue.reset_mock()
+        with self.captureOnCommitCallbacks(execute=True):
+            SubprocessPluginService().plugin_schedule(data, None, payload)
+        self.enqueue.assert_called_once()
         self.assertTrue(tasks.task_callback(**self.enqueue.call_args.kwargs["kwargs"]))
         self.assertEqual(self.dispatch.call_count, 2)
 
@@ -546,6 +677,48 @@ class EntryGuardTest(TestCase):
             tasks.async_node_callback_retry(**enqueue.call_args.kwargs["kwargs"])
             dispatch.assert_not_called()
             enqueue.assert_called_once()
+
+    def _callback_request(self, kind):
+        cache.clear()
+        State.objects.create(node_id="node", version="v", root_id="root", name="RUNNING")
+        process = Process.objects.create(
+            root_pipeline_id="root", current_node_id="node", priority=1, pipeline_stack='["root"]'
+        )
+        Schedule.objects.create(node_id="node", version="v", type=kind.value, process_id=process.id)
+        key = Fernet.generate_key()
+        token = Fernet(key).encrypt(b"2:node:v").decode()
+        request = RequestFactory().post("/", data={"bit": 1}, content_type="application/json")
+        self.enterContext(self.settings(CALLBACK_KEY=key))
+        self.enterContext(patch("gcloud.taskflow3.apis.django.v4.node_callback.env.NODE_CALLBACK_RETRY_TIMES", 2))
+        self.enterContext(patch("gcloud.taskflow3.apis.django.v4.node_callback.time.sleep"))
+        self.enterContext(patch("bamboo_engine.engine.Engine.hook_dispatch"))
+        return request, token
+
+    def test_http_retries_transient_lookup_before_first_callback_write(self):
+        request, token = self._callback_request(ScheduleType.CALLBACK)
+        runtime = node.BambooDjangoRuntime()
+        process = runtime.get_sleep_process_info_with_current_node_id("node")
+        with patch.object(
+            node.SingleCallbackRuntime,
+            "get_sleep_process_info_with_current_node_id",
+            side_effect=[callback.OperationalError("temporary db error"), process],
+        ) as lookup, patch.object(node.SingleCallbackRuntime, "schedule") as send:
+            response = node_callback(request, token)
+        self.assertTrue(json.loads(response.content)["result"])
+        self.assertEqual(lookup.call_count, 2)
+        send.assert_called_once()
+        self.assertEqual(CallbackData.objects.count(), 1)
+
+    def test_multi_callback_never_retries_uncertain_send_based_on_exception_text(self):
+        request, token = self._callback_request(ScheduleType.MULTIPLE_CALLBACK)
+        with patch.object(
+            node.SingleCallbackRuntime, "schedule", side_effect=callback.OperationalError("schedule does not exist")
+        ) as send, patch.object(tasks.async_node_callback_retry, "apply_async") as enqueue:
+            response = node_callback(request, token)
+        self.assertFalse(json.loads(response.content)["result"])
+        send.assert_called_once()
+        enqueue.assert_not_called()
+        self.assertEqual(CallbackData.objects.count(), 1)
 
     def test_real_callback_retries_process_then_schedule(self):
         cache.clear()

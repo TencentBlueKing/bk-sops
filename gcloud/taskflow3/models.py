@@ -1147,9 +1147,7 @@ class TaskFlowInstance(models.Model):
                     operation = info.pop("operation")
                     operation["accepted"] = result and result.get("result")
                     info["last_operation"] = operation
-                    if operation["accepted"] and operation["parent_state"] == states.RUNNING:
-                        if info.pop("failure_event", None):
-                            info.pop("task_success", None)
+                    # 失败回调可能已通过插件校验但还没写入 FAILED。由调度或父节点恢复清除来源。
                     if not operation["accepted"]:
                         operation["state_changed"] = not DBState.objects.filter(
                             node_id=dispatcher.node_id, version=operation["version"], name=states.FAILED

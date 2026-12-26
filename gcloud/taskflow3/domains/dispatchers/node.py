@@ -21,13 +21,14 @@ from bamboo_engine import states as bamboo_engine_states
 from bamboo_engine.engine import Engine
 from bamboo_engine.eri import ContextValueType, NodeType, ScheduleType
 from django.core.cache import cache
+from django.db import InterfaceError, OperationalError
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.engine import api as pipeline_api
 from pipeline.engine import exceptions as pipeline_exceptions
 from pipeline.engine import models as pipeline_engine_models
 from pipeline.engine import states as pipeline_states
-from pipeline.eri.models import CallbackData
+from pipeline.eri.models import CallbackData, Schedule
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.log.models import LogEntry
 from pipeline.models import PipelineInstance
@@ -50,7 +51,15 @@ from .base import EngineCommandDispatcher, ensure_return_is_dict
 logger = logging.getLogger("root")
 
 
-class SingleCallbackRuntime(BambooDjangoRuntime):
+class CallbackRuntime(BambooDjangoRuntime):
+    write_started = False
+
+    def set_callback_data(self, node_id, version, data):
+        self.write_started = True
+        return super().set_callback_data(node_id, version, data)
+
+
+class SingleCallbackRuntime(CallbackRuntime):
     def set_callback_data(self, node_id, version, data):
         # 到达此处说明已通过引擎的进程、版本和调度校验。只为单回调拦截
         # HTTP 重发与后台补交的竞争；未取得派发回执时也不能盲目重发。
@@ -66,6 +75,7 @@ class SingleCallbackRuntime(BambooDjangoRuntime):
             # 写入异常可能发生在提交后。仅在确认没有回调行时释放占位。
             if not CallbackData.objects.filter(node_id=node_id, version=version).exists():
                 cache.delete(key)
+                self.write_started = False
             raise
 
 
@@ -232,12 +242,22 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
     @ensure_return_is_dict
     def callback_v2(self, operator: str, **kwargs) -> dict:
         # 兼容 pipeline 引擎时期 callback 可以不传 version 的请求
-        runtime = BambooDjangoRuntime() if kwargs.get("child_event") else SingleCallbackRuntime()
+        runtime = CallbackRuntime() if kwargs.get("child_event") else SingleCallbackRuntime()
         version = kwargs.get("version")
         if not version:
             version = runtime.get_state(self.node_id).version
 
-        return bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        result = bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        # 在包装为接口响应之前按异常类型和写入阶段判断，避免派发后的异常文本触发重复回调。
+        exc = result.exc
+        self.callback_retryable = not runtime.write_started and (
+            isinstance(exc, (OperationalError, InterfaceError, Schedule.DoesNotExist))
+            or (
+                isinstance(exc, bamboo_exceptions.InvalidOperationError)
+                and str(exc) == f"can not find sleep process with current node id: {self.node_id}"
+            )
+        )
+        return result
 
     @ensure_return_is_dict
     def skip_exg_v1(self, operator: str, **kwargs) -> dict:

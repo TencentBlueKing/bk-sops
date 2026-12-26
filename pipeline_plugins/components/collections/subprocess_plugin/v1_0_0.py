@@ -317,6 +317,11 @@ class SubprocessPluginService(BasePluginService):
             ).first()
             current = bool(failed and str(failed.archived_time) == event["archived_time"])
         if current and not State.objects.filter(node_id=root, name="FINISHED").exists():
+            if event["state"] == "sending":
+                # 调度线程可先于发送线程返回。父节点进入失败前必须能核实失败来源。
+                from gcloud.taskflow3.domains.callback import accept_child_event
+
+                accept_child_event(record, info, event_id)
             return True
         event.update(state="stale", reason="child_recovered_before_schedule")
         if info.get("failure_event") == event_id:
@@ -326,6 +331,10 @@ class SubprocessPluginService(BasePluginService):
             record.status = "ready"
         record.extra_info = json.dumps(info)
         record.save(update_fields=["extra_info", "status"])
+        if any(item.get("reason") == "prior_failure_in_flight" for item in info["events"].values()):
+            from gcloud.taskflow3.celery.tasks import _review_child
+
+            transaction.on_commit(lambda: _review_child(record, None, []), robust=True)
         return False
 
     def plugin_schedule(self, data, parent_data, callback_data=None):

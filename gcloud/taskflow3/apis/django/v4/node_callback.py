@@ -124,7 +124,7 @@ def node_callback(request, token):
                 )
             )
             should_async_retry = callback_retryable(
-                callback_result, engine_ver, node_id, node_version, BambooDjangoRuntime()
+                callback_result, engine_ver, node_id, node_version, BambooDjangoRuntime(), dispatchers
             )
             if callback_result["result"] or (engine_ver == EngineConfig.ENGINE_VER_V2 and not should_async_retry):
                 break
