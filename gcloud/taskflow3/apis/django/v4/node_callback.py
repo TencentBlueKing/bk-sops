@@ -15,7 +15,6 @@ import logging
 import time
 import traceback
 
-from bamboo_engine import states as bamboo_engine_states
 from blueapps.account.decorators import login_exempt
 from cryptography.fernet import Fernet
 from django.conf import settings
@@ -29,37 +28,12 @@ import env
 from gcloud.core.trace import CallFrom, start_trace
 from gcloud.plugin_gateway.models import PluginGatewayRun
 from gcloud.plugin_gateway.tasks import callback_plugin_gateway_run
-from gcloud.taskflow3.celery.tasks import (
-    async_node_callback_retry,
-    get_callback_error_reason,
-    is_schedule_not_found_error,
-    is_sleep_process_error,
-)
+from gcloud.taskflow3.celery.tasks import async_node_callback_retry
+from gcloud.taskflow3.domains.callback import callback_retryable, get_callback_error_reason
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher
 from gcloud.taskflow3.models import EngineConfig, TaskFlowInstance
 
 logger = logging.getLogger("root")
-
-TERMINAL_NODE_STATES = {
-    bamboo_engine_states.FINISHED,
-    bamboo_engine_states.FAILED,
-    bamboo_engine_states.REVOKED,
-}
-
-
-def _is_v2_node_terminal(engine_ver, node_id):
-    if engine_ver != EngineConfig.ENGINE_VER_V2:
-        return False
-    try:
-        current_state = BambooDjangoRuntime().get_state_or_none(node_id)
-    except Exception:
-        logger.warning(
-            "[node_callback] outcome=state_lookup_failed engine_ver=%s node_id=%s",
-            engine_ver,
-            node_id,
-        )
-        return False
-    return current_state is not None and current_state.name in TERMINAL_NODE_STATES
 
 
 @login_exempt
@@ -132,7 +106,7 @@ def node_callback(request, token):
     # 由于回调方不一定会进行多次回调，这里为了在业务层防止出现不可抗力（网络，DB 问题等）导致失败
     # 增加失败重试机制
     with start_trace("node_callback", propagate=True, project_id=project_id, call_from=CallFrom.WEB.value):
-        for i in range(env.NODE_CALLBACK_RETRY_TIMES):
+        for i in range(max(1, env.NODE_CALLBACK_RETRY_TIMES)):
             callback_result = dispatchers.dispatch(
                 command="callback", operator="", version=node_version, data=callback_data
             )
@@ -149,24 +123,16 @@ def node_callback(request, token):
                     callback_result.get("code"),
                 )
             )
-            if callback_result["result"]:
+            should_async_retry = callback_retryable(
+                callback_result, engine_ver, node_id, node_version, BambooDjangoRuntime()
+            )
+            if callback_result["result"] or (engine_ver == EngineConfig.ENGINE_VER_V2 and not should_async_retry):
                 break
-            # 考虑callback时Process状态还没及时修改为sleep的情况
-            time.sleep(1)
-
-    # 如果本地重试后仍然失败，且错误信息中包含 sleep process 或 Schedule 不存在相关错误，则通过 celery 进行异步重试
-    is_sleep_error = is_sleep_process_error(callback_result)
-    is_schedule_missing = is_schedule_not_found_error(callback_result)
-    should_async_retry = not callback_result.get("result") and (is_sleep_error or is_schedule_missing)
-    if should_async_retry and is_schedule_missing and _is_v2_node_terminal(engine_ver, node_id):
-        logger.info(
-            "[node_callback] outcome=async_retry_skipped engine_ver={} taskflow_id={} node_id={} "
-            "node_version={} reason=node_already_terminal".format(engine_ver, taskflow_id, node_id, node_version)
-        )
-        should_async_retry = False
+            if i + 1 < env.NODE_CALLBACK_RETRY_TIMES:
+                time.sleep(1)
 
     if should_async_retry:
-        error_type = "sleep process" if is_sleep_error else "schedule not found"
+        error_type = get_callback_error_reason(callback_result)
         logger.warning(
             "[node_callback] outcome=async_retry_requested engine_ver={} taskflow_id={} node_id={} "
             "node_version={} error_type={} error_reason={} error_code={}".format(

@@ -32,6 +32,7 @@ from pipeline.core.data.var import Variable
 from pipeline.engine import api as pipeline_api
 from pipeline.engine import exceptions as pipeline_exceptions
 from pipeline.engine.models import PipelineModel
+from pipeline.eri.models import Process
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.eri.utils import CONTEXT_TYPE_MAP
 from pipeline.exceptions import ConnectionValidateError, ConvergeMatchError, IsolateNodeError, StreamValidateError
@@ -173,6 +174,19 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
 
         return {"result": False, "message": message, "code": code}
 
+    def _reset_failed_start(self):
+        # 首发异常时引擎可能已创建实例，保留启动标记防止再次启动同一流程。
+        root = self.pipeline_instance.instance_id
+        if not (
+            Process.objects.filter(root_pipeline_id=root).exists()
+            and apps.get_model("taskflow3", "TaskFlowInstance")
+            .objects.filter(pk=self.taskflow_id, is_child_taskflow=True)
+            .exists()
+        ):
+            PipelineInstance.objects.filter(instance_id=root, is_started=True).update(
+                start_time=None, is_started=False, executor=""
+            )
+
     def start_v2(self, executor: str) -> dict:
         # CAS
         pre_taskflow_start.send(sender=self.__class__, task_id=self.taskflow_id, executor=executor)
@@ -231,11 +245,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             )
         except Exception as e:
             logger.exception("run pipeline failed")
-            PipelineInstance.objects.filter(instance_id=self.pipeline_instance.instance_id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._reset_failed_start()
             message = _(f"任务启动失败: 引擎启动失败, 请重试. 如持续失败可联系管理员处理. {e} | start_v2")
             logger.error(message)
             return {
@@ -245,11 +255,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             }
 
         if not result.result:
-            PipelineInstance.objects.filter(instance_id=self.pipeline_instance.instance_id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._reset_failed_start()
             logger.error("run_pipeline fail: {}, exception: {}".format(result.message, result.exc_trace))
         else:
             taskflow_started.send(sender=self.__class__, task_id=self.taskflow_id)

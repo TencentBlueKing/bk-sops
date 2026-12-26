@@ -11,9 +11,9 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import json
-from mock import patch, MagicMock, call
 
 from django.test import TestCase
+from mock import MagicMock, call, patch
 from pipeline.eri.models import Process, State
 
 from gcloud.taskflow3.celery.tasks import dispatch_timeout_nodes, execute_node_timeout_strategy
@@ -27,11 +27,22 @@ class NodeTimeoutTaskTestCase(TestCase):
         self.action = "forced_fail"
         self.root_pipeline_id = "root_pipeline_id"
 
+    @patch("gcloud.taskflow3.celery.tasks.execute_node_timeout_strategy.apply_async")
+    def test_publish_failure_does_not_block_other_timeouts(self, send):
+        record = TimeoutNodesRecord.objects.create(timeout_nodes=json.dumps(["one_v1", "next_node_v2"]))
+        send.side_effect = [OSError("send failed"), None]
+        with self.assertRaises(OSError), self.assertLogs("celery", level="ERROR"):
+            dispatch_timeout_nodes(record.pk)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args.kwargs["kwargs"], {"node_id": "next_node", "version": "v2"})
+
     def test_dispatch_timeout_nodes(self):
         mock_node_timeout_executor = MagicMock()
         mock_node_timeout_executor.apply_async = MagicMock()
         with patch("gcloud.taskflow3.celery.tasks.execute_node_timeout_strategy", mock_node_timeout_executor):
-            TimeoutNodesRecord.objects.create(id=1, timeout_nodes=json.dumps(["node1_version1", "node2_version2"]))
+            TimeoutNodesRecord.objects.create(
+                id=1, timeout_nodes=json.dumps(["node1_version1", None, "bad", "node_2_version2"])
+            )
             dispatch_timeout_nodes(record_id=1)
             mock_node_timeout_executor.apply_async.assert_has_calls(
                 [
@@ -41,7 +52,7 @@ class NodeTimeoutTaskTestCase(TestCase):
                         routing_key="timeout_node_execute",
                     ),
                     call(
-                        kwargs={"node_id": "node2", "version": "version2"},
+                        kwargs={"node_id": "node_2", "version": "version2"},
                         queue="timeout_node_execute",
                         routing_key="timeout_node_execute",
                     ),
@@ -54,7 +65,7 @@ class NodeTimeoutTaskTestCase(TestCase):
             task_id=1, root_pipeline_id=self.root_pipeline_id, action=self.action, node_id=self.node_id, timeout=30
         )
         Process.objects.create(root_pipeline_id=self.root_pipeline_id, current_node_id=self.node_id, priority=1)
-        State.objects.create(node_id=self.node_id, name="name", version=self.version)
+        State.objects.create(node_id=self.node_id, root_id=self.root_pipeline_id, name="RUNNING", version=self.version)
         mock_handler = MagicMock()
         mock_handler.deal_with_timeout_node = MagicMock(return_value=True)
         with patch("gcloud.taskflow3.celery.tasks.node_timeout_handler", {self.action: mock_handler}):
@@ -68,7 +79,7 @@ class NodeTimeoutTaskTestCase(TestCase):
             task_id=1, root_pipeline_id=self.root_pipeline_id, action=self.action, node_id=self.node_id, timeout=30
         )
         Process.objects.create(root_pipeline_id=self.root_pipeline_id, current_node_id="next_node", priority=1)
-        State.objects.create(node_id=self.node_id, name="name", version=self.version)
+        State.objects.create(node_id=self.node_id, root_id=self.root_pipeline_id, name="RUNNING", version=self.version)
         mock_handler = MagicMock()
         mock_handler.deal_with_timeout_node = MagicMock(return_value=True)
         with patch("gcloud.taskflow3.celery.tasks.node_timeout_handler", {self.action: mock_handler}):
@@ -82,10 +93,20 @@ class NodeTimeoutTaskTestCase(TestCase):
             task_id=1, root_pipeline_id=self.root_pipeline_id, action=self.action, node_id=self.node_id, timeout=30
         )
         Process.objects.create(root_pipeline_id=self.root_pipeline_id, current_node_id=self.node_id, priority=1)
-        State.objects.create(node_id=self.node_id, name="name", version="ano_version")
+        State.objects.create(node_id=self.node_id, root_id=self.root_pipeline_id, name="RUNNING", version="ano_version")
         mock_handler = MagicMock()
         mock_handler.deal_with_timeout_node = MagicMock(return_value=True)
         with patch("gcloud.taskflow3.celery.tasks.node_timeout_handler", {self.action: mock_handler}):
             result = execute_node_timeout_strategy(self.node_id, self.version)
             self.assertEqual(result["result"], False)
             mock_handler.deal_with_timeout_node.assert_not_called()
+
+    def test_missing_config_or_terminal_state(self):
+        self.assertFalse(execute_node_timeout_strategy(self.node_id, self.version)["result"])
+        TimeoutNodeConfig.objects.create(
+            task_id=1, root_pipeline_id=self.root_pipeline_id, action=self.action, node_id=self.node_id, timeout=30
+        )
+        Process.objects.create(root_pipeline_id=self.root_pipeline_id, current_node_id=self.node_id, priority=1)
+        State.objects.create(node_id=self.node_id, root_id=self.root_pipeline_id, name="FINISHED", version=self.version)
+        with patch("gcloud.taskflow3.celery.tasks.TaskFlowInstance.objects.get"):
+            self.assertFalse(execute_node_timeout_strategy(self.node_id, self.version)["result"])

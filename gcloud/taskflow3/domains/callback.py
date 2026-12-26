@@ -12,28 +12,138 @@ specific language governing permissions and limitations under the License.
 """
 import json
 import logging
+from time import time
 
 from bamboo_engine import states
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import MultipleObjectsReturned
+from django.db import OperationalError, transaction
+from django.db.models import F
 from django.utils import timezone
-from pipeline.eri.models import Schedule as DBSchedule
+from pipeline.eri.models import ExecutionData, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from gcloud.constants import CallbackStatus
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher
-from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowRelation
+from gcloud.taskflow3.models import (
+    AutoRetryNodeStrategy,
+    EngineConfig,
+    TaskCallBackRecord,
+    TaskFlowInstance,
+    TaskFlowRelation,
+)
 from gcloud.utils.redis_lock import redis_lock
 from gcloud.utils.validate import OutboundCallbackValidator, OutboundRequestValidationError, safe_outbound_request
 
 logger = logging.getLogger("root")
 
 
+def is_sleep_process_error(callback_result):
+    """
+    检查 callback_result 的 message 中是否包含 sleep process 相关的错误信息
+    :param callback_result: 回调结果字典
+    :return: bool
+    """
+    message = callback_result.get("message", "")
+    if not message:
+        return False
+    message_lower = message.lower()
+    # 检查是否包含 "can not find sleep process with current node id" 类似的子串
+    return "can not find sleep process" in message_lower and "current node" in message_lower
+
+
+def is_schedule_not_found_error(callback_result):
+    """
+    检查 callback_result 的 message 中是否包含 Schedule 不存在的错误信息
+    :param callback_result: 回调结果字典
+    :return: bool
+    """
+    message = callback_result.get("message", "")
+    if not message:
+        return False
+    message_lower = message.lower()
+    # 检查是否包含 "Schedule matching query does not exist" 或 "schedule" 和 "does not exist" 类似的子串
+    return "schedule matching query does not exist" in message_lower or (
+        "schedule" in message_lower and "does not exist" in message_lower
+    )
+
+
+def get_callback_error_reason(callback_result):
+    message = (callback_result.get("message") or "").lower()
+    if is_sleep_process_error(callback_result):
+        return "sleep_process_missing"
+    if is_schedule_not_found_error(callback_result):
+        return "schedule_not_found"
+    if "schedule is already expired" in message:
+        return "schedule_expired"
+    if "node version" in message and "not exist" in message:
+        return "node_version_not_exist"
+    return "unknown"
+
+
+def callback_retryable(result, engine_ver, node_id, version, runtime):
+    if result.get("result") or not (is_sleep_process_error(result) or is_schedule_not_found_error(result)):
+        return False
+    if engine_ver == EngineConfig.ENGINE_VER_V1:
+        return True
+    try:
+        state = runtime.get_state_or_none(node_id)
+    except Exception:
+        logger.exception("callback state lookup failed node=%s version=%s", node_id, version)
+        return False
+    return bool(state and state.version == version and state.name == states.RUNNING)
+
+
+def save_callback_info(record, info, status):
+    record.extra_info = json.dumps(info)
+    record.status = status.value
+    record.callback_time = timezone.now()
+    record.save(update_fields=["extra_info", "status", "callback_time"])
+
+
+@transaction.atomic
+def register_child_result(task_id, task_success, node_id=None, version=None, retry_reason=None):
+    record = TaskCallBackRecord.objects.select_for_update().get(task_id=task_id, url="")
+    info = json.loads(record.extra_info)
+    if task_success and info.get("task_success") is True and record.status == CallbackStatus.SUCCESS.value:
+        return None
+    kind = "finished" if task_success else "revoked"
+    if node_id:
+        kind = "failed"
+    event_id = f"{kind}:{node_id or task_id}:{version or ''}"
+    if node_id:
+        failure = State.objects.filter(node_id=node_id, version=version, name=states.FAILED).first()
+        if not failure:
+            return None
+        event_id += f":{failure.archived_time}"
+    events = info.setdefault("events", {})
+    if event_id in events:
+        return None
+    events[event_id] = {
+        "node_id": node_id,
+        "version": version,
+        "kind": kind,
+        "state": "pending",
+        "attempt": 0,
+        "archived_time": str(failure.archived_time) if node_id else None,
+        "retry_reason": retry_reason,
+    }
+    save_callback_info(record, info, CallbackStatus.READY)
+    return event_id
+
+
 class TaskCallBacker:
     def __init__(self, task_id, *args, **kwargs):
         self.task_id = task_id
-        self.record = TaskCallBackRecord.objects.filter(task_id=self.task_id).first()
-        self.record_extra_info = json.loads(self.record.extra_info)
+        records = TaskCallBackRecord.objects.filter(task_id=self.task_id)
+        self.record = records.first()
+        if self.record and not self.record.url and records.exclude(pk=self.record.pk).exists():
+            raise MultipleObjectsReturned(f"conflicting child callback records task={task_id}")
+        self.record_extra_info = json.loads(self.record.extra_info) if self.record else {}
+        self.event_id = kwargs.get("event_id")
+        self.retryable = False
+        self.attempt = 0
+        self.dispatch_started = False
         self.extra_info = {"task_id": self.task_id, **self.record_extra_info, **kwargs}
 
     def check_record_existence(self):
@@ -52,44 +162,167 @@ class TaskCallBacker:
             return self._url_callback()
         return self._subprocess_callback()
 
-    def _subprocess_callback(self):
-        try:
-            node_id, version, engine_ver = (
-                self.extra_info["node_id"],
-                self.extra_info["node_version"],
-                self.extra_info["engine_ver"],
-            )
-            with redis_lock(settings.redis_inst, key=f"sc_{node_id}_{version}") as (acquired_result, err):
-                if not acquired_result:
-                    # 如果对应节点已经在回调，则直接忽略本次回调
-                    logger.error(f"[TaskCallBacker _subprocess_callback] get lock error: {err}")
-                    return None
-                runtime = BambooDjangoRuntime()
-                node_state = runtime.get_state(node_id)
-                if node_state.name not in [states.RUNNING, states.FAILED]:
-                    raise ValidationError(f"node state is not running or failed, but {node_state.name}")
-                if node_state.version != version:
-                    raise ValidationError(f"node version is not {version}, but {node_state.version}")
-                if node_state.name == states.FAILED:
-                    if self.extra_info["task_success"] is False:
-                        logger.info(
-                            f"[TaskCallBacker _subprocess_callback] info: child task not success: {self.task_id}"
-                        )
-                        return True
-                    schedule = runtime.get_schedule_with_node_and_version(node_id, version)
-                    DBSchedule.objects.filter(id=schedule.id).update(expired=False)
-                    # FAILED 状态需要转换为 READY 之后才能转换为 RUNNING
-                    runtime.set_state(node_id=node_id, version=version, to_state=states.READY)
-                    runtime.set_state(node_id=node_id, version=version, to_state=states.RUNNING)
-                parent_task_id = TaskFlowRelation.objects.filter(task_id=self.task_id).first().parent_task_id
-                dispatcher = NodeCommandDispatcher(engine_ver=engine_ver, node_id=node_id, taskflow_id=parent_task_id)
-                dispatcher.dispatch(command="callback", operator="", version=version, data=self.extra_info)
-        except Exception as e:
-            message = f"[TaskCallBacker _subprocess_callback] error: {e}, with data {self.record.extra_info}"
-            logger.exception(message)
-        else:
-            logger.info(f"[TaskCallBacker _subprocess_callback] data: {self.record.extra_info}, callback success.")
+    @transaction.atomic
+    def _transition(self, expected, target, reason=""):
+        record = TaskCallBackRecord.objects.select_for_update().get(pk=self.record.pk)
+        info = json.loads(record.extra_info)
+        event = info["events"][self.event_id]
+        if event["state"] != expected:
+            return False
+        if target == "exhausted":
+            event["last_error"] = event.get("reason")
+        if target == "sending" or reason == "lock_busy":
+            # 旧 worker 会把 kwargs 写回顶层，即使派发失败也可能报告成功。不能再次派发。
+            if info.get("event_id") == self.event_id:
+                event.update(state="unknown", reason="legacy_worker_outcome_unknown")
+                save_callback_info(record, info, CallbackStatus.FAIL)
+                return False
+            if event["attempt"] > self.attempt:
+                return False
+            if info.get("operation") or any(e["state"] == "sending" for e in info["events"].values()):
+                return False
+            if event["attempt"] > settings.REQUEST_RETRY_NUMBER:
+                event.update(state="exhausted", reason="retry_limit", last_error=event.get("reason"))
+                save_callback_info(record, info, CallbackStatus.FAIL)
+                return False
+            event["attempt"] += 1
+            event["started"] = time()
+        if reason == "prior_failure_in_flight":
+            event["attempt"] -= 1
+        event.update(state=target, reason=reason)
+        status = CallbackStatus.FAIL
+        if target == "accepted":
+            info.update(task_id=self.task_id, task_success=event["kind"] == "finished")
+            if event["kind"] == "failed":
+                info["failure_event"] = self.event_id
+            status = CallbackStatus.SUCCESS
+        elif target in ("pending", "sending"):
+            status = CallbackStatus.READY
+        elif target == "stale":
+            status = CallbackStatus.SUCCESS if "task_success" in info else CallbackStatus.READY
+        save_callback_info(record, info, status)
+        self.record_extra_info = info
         return True
+
+    def _legacy_event(self):
+        # 老消息只带 task_success，记录中的 node_id 属于父节点。按子实例重建来源。
+        info = self.record_extra_info
+        if self.extra_info["task_success"]:
+            return register_child_result(self.task_id, True)
+        root = TaskFlowInstance.objects.get(pk=self.task_id).pipeline_instance.instance_id
+        state = State.objects.filter(node_id=root).first()
+        if not state or state.name == states.FINISHED or info.get("task_success") is True:
+            return None
+        if state.name == states.REVOKED:
+            return register_child_result(self.task_id, False)
+        failed = list(State.objects.filter(root_id=root, name=states.FAILED)[:2])
+        if len(failed) != 1:
+            logger.warning("legacy child failure has no unique source task=%s", self.task_id)
+            return None
+        failure = failed[0]
+        if AutoRetryNodeStrategy.objects.filter(
+            node_id=failure.node_id, root_pipeline_id=root, retry_times__lt=F("max_retry_times")
+        ).exists():
+            logger.warning("legacy child failure may still retry task=%s", self.task_id)
+            return None
+        return register_child_result(self.task_id, False, failure.node_id, failure.version)
+
+    def _subprocess_callback(self):
+        info = self.record_extra_info
+        if not self.event_id:
+            self.event_id = self._legacy_event()
+            if not self.event_id:
+                return None
+
+        node_id, version = info["node_id"], info["node_version"]
+        with redis_lock(settings.redis_inst, key=f"sc_{node_id}_{version}") as (acquired, err):
+            if not acquired:
+                logger.warning("child callback lock busy task=%s event=%s error=%s", self.task_id, self.event_id, err)
+                self.retryable = self._transition("pending", "pending", "lock_busy")
+                return False
+            if not self._transition("pending", "sending", "dispatch_outcome_unknown"):
+                return None
+            try:
+                return self._deliver(node_id, version)
+            except Exception as exc:
+                if isinstance(exc, OperationalError) and not self.dispatch_started:
+                    logger.exception("child callback lookup failed task=%s event=%s", self.task_id, self.event_id)
+                    self.retryable = self._transition("sending", "pending", "lookup_failed")
+                    return False
+                self._transition("sending", "unknown", "dispatch_exception")
+                logger.exception("child callback requires review task=%s event=%s", self.task_id, self.event_id)
+                return False
+
+    def _deliver(self, node_id, version):
+        info = self.record_extra_info
+        event = info["events"][self.event_id]
+        relation = TaskFlowRelation.objects.get(task_id=self.task_id)
+        child = TaskFlowInstance.objects.get(pk=self.task_id)
+        root = child.pipeline_instance.instance_id
+        runtime = BambooDjangoRuntime()
+        parent = runtime.get_state_or_none(node_id)
+        success = event["kind"] == "finished"
+        if not parent or parent.version != version or parent.name not in (states.RUNNING, states.FAILED):
+            self._transition("sending", "stale", "parent_changed")
+            return False
+        if not TaskFlowInstance.objects.filter(
+            pk=relation.parent_task_id, pipeline_instance__instance_id=parent.root_id
+        ).exists():
+            self._transition("sending", "unknown", "parent_relation_mismatch")
+            return False
+        if State.objects.filter(node_id=parent.root_id, name__in=[states.REVOKED, states.FINISHED]).exists():
+            self._transition("sending", "stale", "parent_terminal")
+            return False
+        if event["node_id"]:
+            failure = State.objects.filter(
+                root_id=root, node_id=event["node_id"], version=event["version"], name=states.FAILED
+            ).first()
+            if not failure or str(failure.archived_time) != event["archived_time"]:
+                self._transition("sending", "stale", "child_recovered")
+                return False
+        if event["kind"] == "revoked" and not State.objects.filter(node_id=root, name=states.REVOKED).exists():
+            self._transition("sending", "stale", "child_not_revoked")
+            return False
+        if not success and State.objects.filter(node_id=root, name=states.FINISHED).exists():
+            self._transition("sending", "stale", "child_finished")
+            return False
+        if success:
+            if (
+                not State.objects.filter(node_id=root, name=states.FINISHED).exists()
+                or not ExecutionData.objects.filter(node_id=root).exists()
+            ):
+                self.retryable = True
+                self._transition("sending", "pending", "child_outputs_not_ready")
+                return False
+            runtime.get_execution_data_outputs(root)
+        if parent.name == states.RUNNING and info.get("failure_event"):
+            # 上次失败还在引擎队列里，等待扫描复核，不耗尽后续成功事件的投递次数。
+            self._transition("sending", "pending", "prior_failure_in_flight")
+            return False
+        if parent.name == states.FAILED:
+            if not success:
+                self._transition("sending", "stale", "parent_already_failed")
+                return False
+            if not child.change_parent_task_node_state_to_running():
+                self._transition("sending", "unknown", "parent_recovery_blocked")
+                return False
+        payload = {k: info[k] for k in ("source", "node_id", "node_version", "engine_ver") if k in info}
+        payload.update(task_id=self.task_id, task_success=success, event_id=self.event_id)
+        dispatcher = NodeCommandDispatcher(
+            engine_ver=info["engine_ver"], node_id=node_id, taskflow_id=relation.parent_task_id
+        )
+        self.dispatch_started = True
+        result = dispatcher.dispatch(command="callback", operator="", version=version, data=payload, child_event=True)
+        if result.get("result"):
+            self._transition("sending", "accepted")
+            return True
+        self.retryable = callback_retryable(result, info["engine_ver"], node_id, version, runtime)
+        self._transition("sending", "pending" if self.retryable else "unknown", get_callback_error_reason(result))
+        return False
+
+    def exhaust(self):
+        self._transition("pending", "exhausted", "retry_limit")
+        logger.error("child callback exhausted task=%s event=%s", self.task_id, self.event_id)
 
     def _url_callback(self):
         with redis_lock(settings.redis_inst, key=f"url_callback_lock_{self.task_id}") as (acquired_result, err):

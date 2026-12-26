@@ -761,13 +761,21 @@ CELERY_QUEUES.extend(
 CELERYBEAT_SCHEDULE = locals().get("CELERYBEAT_SCHEDULE", {})
 CELERYBEAT_SCHEDULE.update(
     {
+        "review_child_callbacks": {
+            "task": "gcloud.taskflow3.celery.tasks.review_child_callbacks",
+            "schedule": 60.0,
+            "options": {
+                "queue": taskflow3_celery_settings.CHILD_EVENT_QUEUE,
+                "routing_key": taskflow3_celery_settings.CHILD_EVENT_QUEUE,
+            },
+        },
         "sweep_expired_plugin_gateway_runs": {
             "task": "gcloud.plugin_gateway.tasks.sweep_expired_plugin_gateway_runs",
             "schedule": 60.0,
             "options": {"queue": OPEN_PLUGIN_POLLING_QUEUE_NAME},
             # 保留条目，让 DatabaseScheduler 同步停用数据库中已有的周期任务。
             "enabled": PLUGIN_GATEWAY_ENABLE and env.ENABLE_PLUGIN_GATEWAY_SWEEP,
-        }
+        },
     }
 )
 
