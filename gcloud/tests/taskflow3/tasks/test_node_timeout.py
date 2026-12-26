@@ -11,9 +11,9 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import json
-from mock import patch, MagicMock, call
 
 from django.test import TestCase
+from mock import MagicMock, call, patch
 from pipeline.eri.models import Process, State
 
 from gcloud.taskflow3.celery.tasks import dispatch_timeout_nodes, execute_node_timeout_strategy
@@ -47,6 +47,16 @@ class NodeTimeoutTaskTestCase(TestCase):
                     ),
                 ]
             )
+
+    @patch("gcloud.taskflow3.celery.tasks.TaskFlowInstance.objects.get")
+    def test_execute_node_timeout_strategy_missing_config(self, get_task):
+        with self.assertLogs("celery", level="WARNING") as logs:
+            result = execute_node_timeout_strategy(self.node_id, self.version)
+        self.assertFalse(result["result"])
+        self.assertIsNone(result["data"])
+        self.assertIn(self.node_id, logs.output[0])
+        self.assertIn(self.version, logs.output[0])
+        get_task.assert_not_called()
 
     @patch("gcloud.taskflow3.celery.tasks.TaskFlowInstance.objects.get", MagicMock(return_value=None))
     def test_execute_node_timeout_strategy_success(self):
