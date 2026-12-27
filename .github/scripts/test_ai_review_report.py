@@ -248,6 +248,7 @@ class ReportTests(unittest.TestCase):
             ({"REVIEW_RESULT": "failure", "MODEL_RESULT": "failure", "FAILURE_REASON": "timeout"}, "900 秒"),
             ({"REVIEW_RESULT": "failure", "FAILURE_REASON": "unexpected"}, "具体原因尚未确认"),
             ({"READY": "true", "PUBLISH_RESULT": "failure"}, "尚未完成发布"),
+            ({"READY": "true", "PUBLISH_RESULT": "success", "PARTIAL": "true"}, "仅完成部分审查"),
             ({"READY": "true", "PUBLISH_RESULT": "success"}, "结果已发布"),
         ]
         for changes, expected in scenarios:
