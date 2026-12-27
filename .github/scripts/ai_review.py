@@ -954,6 +954,33 @@ def review_batch(work, executable, model, key, metadata, data, scope, deadline):
     return None, "两次空输出"
 
 
+def stderr_hint(stderr, size):
+    # Only emit fixed labels. Client errors can echo prompts, credentials and CI commands.
+    stderr.seek(max(0, size - 65536))
+    tail = stderr.read().lower()
+    statuses = re.findall(rb"^ai_review_http=([45][0-9]{2})$", tail, re.MULTILINE)
+    if statuses:
+        return f"http_{int(statuses[-1])} count={len(statuses)}"
+    if not tail.strip():
+        return "none"
+    for label, markers in (
+        ("auth", (b"unauthorized", b"authentication required", b"invalid api key", b"401 unauthorized")),
+        ("permission", (b"forbidden", b"permission denied", b"access denied")),
+        ("quota", (b"insufficient_quota", b"quota exceeded", b"insufficient balance")),
+        ("rate_limit", (b"rate limit", b"rate_limit", b"too many requests")),
+        ("model", (b"model not found", b"unsupported model", b"model_not_found")),
+        ("context", (b"context length", b"context_length", b"prompt is too long")),
+        ("timeout", (b"timed out", b"timeout", b"etimedout")),
+        ("network", (b"econn", b"enotfound", b"fetch failed", b"connection error", b"eai_again")),
+        ("service", (b"bad gateway", b"service unavailable", b"overloaded", b"internal server error")),
+        ("schema", (b"invalid schema", b"invalid json schema", b"structured output failed")),
+        ("client", (b"typeerror:", b"syntaxerror:", b"unhandledpromiserejection")),
+    ):
+        if any(marker in tail for marker in markers):
+            return label
+    return "unknown"
+
+
 def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
     knowledge = "\n\n".join(Path(p).read_text() for p in (".ai/review/knowledge.md", ".ai/review/rules.md"))
     system = (
@@ -989,6 +1016,7 @@ def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
         CODEBUDDY_CONFIG_DIR=str(config),
         CI="true",
         CLIENT_INFO_PRODUCT_VERSION="2.147.0",
+        NODE_OPTIONS="--require=" + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
     )
     command = [
         executable,
@@ -1020,16 +1048,33 @@ def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
     # JSON even with exit 0. Regular files make Node's output writes synchronous.
     # TemporaryFile is private and removed on close; transcripts are never uploaded.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout, tempfile.TemporaryFile() as stderr:
-        completed = subprocess.run(
-            command,
-            input=prompt,
-            text=True,
-            cwd=work / "source",
-            env=env,
-            stdout=stdout,
-            stderr=stderr,
-            timeout=timeout,
-        )
+        started = time.perf_counter()
+        status = "launch_error"
+        try:
+            completed = subprocess.run(
+                command,
+                input=prompt,
+                text=True,
+                cwd=work / "source",
+                env=env,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=timeout,
+            )
+            status = completed.returncode
+        except subprocess.TimeoutExpired:
+            status = "timeout"
+            raise
+        finally:
+            stderr_size = stderr.seek(0, os.SEEK_END)
+            logging.info(
+                "Review client exit=%s elapsed_ms=%d stdout_bytes=%d stderr_bytes=%d stderr_hint=%s",
+                status,
+                (time.perf_counter() - started) * 1000,
+                stdout.seek(0, os.SEEK_END),
+                stderr_size,
+                stderr_hint(stderr, stderr_size),
+            )
         if completed.returncode != 0:
             report_output("failure_reason", "client_exit")
             raise ValueError(f"CodeBuddy failed (exit {completed.returncode}); no review published")

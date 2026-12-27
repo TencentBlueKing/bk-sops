@@ -110,6 +110,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("### ⚠️ 历史复核边界\n\n历史记录", body)
         self.assertNotIn("全部通过", body)
 
+    def test_stderr_hint_uses_only_bounded_tail_and_fixed_labels(self):
+        for data, expected in (
+            (b"", "none"),
+            (b"PRIVATE_SOURCE", "unknown"),
+            (b"Invalid API key: PRIVATE_KEY", "auth"),
+            (b"ECONNRESET", "network"),
+            (b"AI_REVIEW_HTTP=429\nAI_REVIEW_HTTP=429\n", "http_429 count=2"),
+            (b"AI_REVIEW_HTTP=429 PRIVATE_SOURCE", "unknown"),
+            (b"rate limit" + b"x" * 65536, "unknown"),
+            (b"x" * 65536 + b"ETIMEDOUT", "timeout"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(review.stderr_hint(io.BytesIO(data), len(data)), expected)
+
     def test_timeout_and_invalid_outputs_report_fixed_codes_without_transcripts(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -120,6 +134,7 @@ class ReportTests(unittest.TestCase):
             for kind in ("timeout", "empty_output", "invalid_output", "client_exit"):
 
                 def fail(*args, **kwargs):
+                    kwargs["stderr"].write(b"::error::dummy-test-key PRIVATE_SOURCE rate limit\xff")
                     if kind == "timeout":
                         raise subprocess.TimeoutExpired(["PRIVATE_TRANSCRIPT"], 900)
                     if kind == "invalid_output":
@@ -135,8 +150,15 @@ class ReportTests(unittest.TestCase):
                         "GITHUB_OUTPUT": str(output),
                     },
                 ), patch.object(review.subprocess, "run", side_effect=fail):
-                    with self.assertRaises(ValueError) as caught:
+                    with self.assertLogs(level="INFO") as captured, self.assertRaises(ValueError) as caught:
                         review.run_review(work, "fake-codebuddy")
+                    logs = "\n".join(captured.output)
+                    status = {"timeout": "timeout", "client_exit": "1"}.get(kind, "0")
+                    self.assertIn(f"Review client exit={status} elapsed_ms=", logs)
+                    self.assertIn("stderr_hint=rate_limit", logs)
+                    self.assertIn(f"stdout_bytes={18 if kind == 'invalid_output' else 0} stderr_bytes=", logs)
+                    for private in ("PRIVATE_TRANSCRIPT", "PRIVATE_SOURCE", "dummy-test-key", "::error::"):
+                        self.assertNotIn(private, logs)
                     self.assertNotIn("PRIVATE_TRANSCRIPT", str(caught.exception))
                     self.assertEqual(output.read_text(), f"failure_reason={kind}\n")
                     self.assertFalse((work / "review.json").exists())

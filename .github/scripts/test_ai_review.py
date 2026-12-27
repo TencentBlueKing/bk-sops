@@ -151,6 +151,8 @@ class ReviewTests(unittest.TestCase):
                     "CODEBUDDY_CONFIG_DIR": str(work / "config"),
                     "CI": "true",
                     "CLIENT_INFO_PRODUCT_VERSION": "2.147.0",
+                    "NODE_OPTIONS": "--require="
+                    + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
                 },
             )
             self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep,StructuredOutput")
