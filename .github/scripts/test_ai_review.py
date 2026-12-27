@@ -150,7 +150,7 @@ class ReviewTests(unittest.TestCase):
                     "CODEBUDDY_INTERNET_ENVIRONMENT": "iOA",
                     "CODEBUDDY_CONFIG_DIR": str(work / "config"),
                     "CI": "true",
-                    "CLIENT_INFO_PRODUCT_VERSION": "2.147.0",
+                    "CLIENT_INFO_PRODUCT_VERSION": "2.192.0",
                     "NODE_OPTIONS": "--require="
                     + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
                 },

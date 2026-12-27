@@ -149,7 +149,7 @@ class ReportTests(unittest.TestCase):
                         "AI_REVIEW_MODEL": "test-model",
                         "GITHUB_OUTPUT": str(output),
                     },
-                ), patch.object(review.subprocess, "run", side_effect=fail):
+                ), patch.object(review.subprocess, "run", side_effect=fail), patch.object(review.time, "sleep"):
                     with self.assertLogs(level="INFO") as captured, self.assertRaises(ValueError) as caught:
                         review.run_review(work, "fake-codebuddy")
                     logs = "\n".join(captured.output)
@@ -162,6 +162,25 @@ class ReportTests(unittest.TestCase):
                     self.assertNotIn("PRIVATE_TRANSCRIPT", str(caught.exception))
                     self.assertEqual(output.read_text(), f"failure_reason={kind}\n")
                     self.assertFalse((work / "review.json").exists())
+
+    def test_429_precedes_failed_exit_or_error_json(self):
+        for code in (0, 1):
+            with self.subTest(exit_code=code), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / "source").mkdir()
+
+                def fail(*args, **kwargs):
+                    kwargs["stderr"].write(b"AI_REVIEW_HTTP=429\n")
+                    kwargs["stdout"].write('{"type":"result","is_error":true}')
+                    return subprocess.CompletedProcess([], code)
+
+                metadata = {**self.meta, "anchors": {}}
+                with patch.object(review.subprocess, "run", side_effect=fail) as run:
+                    result = review.review_batch(
+                        work, "fake", "model", "key", metadata, b"", "", review.time.monotonic() + 30
+                    )
+                run.assert_called_once()
+                self.assertEqual(result, (None, review.RATE_LIMITED))
 
     def test_validate_reports_real_mixed_results_and_keeps_failure_exit(self):
         class Cases(unittest.TestCase):
@@ -284,6 +303,7 @@ class ReportTests(unittest.TestCase):
             ({"INSTALLED": "false"}, "当前目标分支尚未接入"),
             ({"SKIP_REASON": "permission"}, "没有仓库写权限"),
             ({"REVIEW_RESULT": "failure", "MODEL_RESULT": "failure", "FAILURE_REASON": "timeout"}, "900 秒"),
+            ({"REVIEW_RESULT": "failure", "FAILURE_REASON": "rate_limit"}, "HTTP 429"),
             ({"REVIEW_RESULT": "failure", "FAILURE_REASON": "unexpected"}, "具体原因尚未确认"),
             ({"READY": "true", "PUBLISH_RESULT": "failure"}, "尚未完成发布"),
             ({"READY": "true", "PUBLISH_RESULT": "success", "PARTIAL": "true"}, "仅完成部分审查"),
