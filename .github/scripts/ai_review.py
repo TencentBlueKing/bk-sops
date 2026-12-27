@@ -23,6 +23,8 @@ MAX_BATCH_BYTES = 400_000
 MAX_SCHEMA_BYTES = 96_000
 MAX_BATCHES = 12
 MODEL_SECONDS = 900
+EMPTY_RETRY_DELAY = 5
+RATE_LIMITED = "推理请求收到 HTTP 429"
 MAX_FINDINGS = 8
 MAX_HISTORY = 40
 MAX_STATE_BYTES = 300_000
@@ -845,13 +847,15 @@ def run_review(work, executable):
     # The first successful batch rechecks every prior issue against the full snapshot.
     previous = metadata.get("previous", [])
     multiple = len(batches) > 1 or bool(skipped)
+    limited = False
     for index, (data, anchors) in enumerate(batches):
-        reason = "预算不足"
-        if index < MAX_BATCHES and time.monotonic() < deadline:
+        reason = RATE_LIMITED if limited else "预算不足"
+        if not limited and index < MAX_BATCHES and time.monotonic() < deadline:
             scope = f"仅审查第 {index + 1}/{len(batches)} 批，结合快照追踪跨文件影响。" if multiple else "完整 diff"
             logging.info("Review batch %d/%d (%d bytes).", index + 1, len(batches), len(data))
             batch = {**metadata, "anchors": anchors, "previous": previous}
             value, reason = review_batch(work, executable, model, key, batch, data, scope, deadline)
+            limited = reason == RATE_LIMITED
             if value is not None:
                 results.append(value)
                 previous = []
@@ -861,6 +865,9 @@ def run_review(work, executable):
             skipped.append(f"{path} {ranges}（{reason}）")
 
     if not results:
+        if limited:
+            report_output("failure_reason", "rate_limit")
+            raise ValueError("Inference HTTP 429; check quota and rate limits before rerunning")
         report_output("failure_reason", "timeout" if reason == "超时" or time.monotonic() >= deadline else "empty_output")
         raise ValueError("No validated review batches; no review published")
     if len(batches) > 1 and len(metadata["anchors"]) > 1:
@@ -942,16 +949,29 @@ def review_batch(work, executable, model, key, metadata, data, scope, deadline):
         if remaining <= 0:
             return None, "预算不足"
         if attempt:
-            logging.info("Empty model output. Retrying once (2/2).")
+            if remaining <= EMPTY_RETRY_DELAY:
+                return None, "预算不足"
+            logging.info("Empty model output. Retrying once (2/2) after %ds.", EMPTY_RETRY_DELAY)
+            time.sleep(EMPTY_RETRY_DELAY)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "预算不足"
             scope += "。上次输出为空，请精简分析并及时提交 StructuredOutput"
         try:
             value = invoke_model(work, executable, model, key, metadata, data, scope, remaining)
+        except RateLimited:
+            logging.info("Inference HTTP 429. Stopping further requests for this review.")
+            return None, RATE_LIMITED
         except subprocess.TimeoutExpired:
             return None, "超时"
         if value is not None:
             return value, ""
     logging.info("Empty model output after retry.")
     return None, "两次空输出"
+
+
+class RateLimited(Exception):
+    """The inference endpoint rejected a request and the client did not recover."""
 
 
 def stderr_hint(stderr, size):
@@ -1015,7 +1035,7 @@ def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
         CODEBUDDY_INTERNET_ENVIRONMENT="iOA",
         CODEBUDDY_CONFIG_DIR=str(config),
         CI="true",
-        CLIENT_INFO_PRODUCT_VERSION="2.147.0",
+        CLIENT_INFO_PRODUCT_VERSION="2.192.0",
         NODE_OPTIONS="--require=" + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
     )
     command = [
@@ -1067,24 +1087,33 @@ def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
             raise
         finally:
             stderr_size = stderr.seek(0, os.SEEK_END)
+            hint = stderr_hint(stderr, stderr_size)
             logging.info(
                 "Review client exit=%s elapsed_ms=%d stdout_bytes=%d stderr_bytes=%d stderr_hint=%s",
                 status,
                 (time.perf_counter() - started) * 1000,
                 stdout.seek(0, os.SEEK_END),
                 stderr_size,
-                stderr_hint(stderr, stderr_size),
+                hint,
             )
+        # A prior 429 may have recovered inside the CLI. Prefer a valid final result.
+        limited = hint.startswith("http_429 ")
         if completed.returncode != 0:
+            if limited:
+                raise RateLimited
             report_output("failure_reason", "client_exit")
             raise ValueError(f"CodeBuddy failed (exit {completed.returncode}); no review published")
         stdout.seek(0)
         raw = stdout.read()
         if not raw.strip():
+            if limited:
+                raise RateLimited
             return None
         try:
             value = parse_result(raw, metadata["anchors"], metadata, work / "source")
         except (ValueError, KeyError, TypeError, AttributeError):
+            if limited:
+                raise RateLimited from None
             report_output("failure_reason", "invalid_output")
             raise ValueError("Model result failed validation; no review published") from None
     if key in json.dumps(value, ensure_ascii=False):

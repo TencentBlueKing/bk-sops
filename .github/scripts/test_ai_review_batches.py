@@ -34,6 +34,9 @@ class BatchTests(unittest.TestCase):
         self.finding = {"path": "a", "side": "RIGHT", "line": 4, "priority": "P2", "title": "问题", "body": "影响"}
         self.files = {path: b"@@ -3 +4 @@\n-old\n+" + b"x" * 210000 + b"\n" for path in ("a", "b")}
         self.prompts = []
+        sleep = patch.object(review.time, "sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
         env = patch.dict(
             os.environ,
             {
@@ -45,7 +48,7 @@ class BatchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def execute(self, *responses):
+    def execute(self, *responses, limited_calls=()):
         self.meta["anchors"] = {path: review.changed_lines(data.decode()) for path, data in self.files.items()}
         (self.work / "metadata.json").write_text(json.dumps(self.meta))
         (self.work / "diff.txt").write_bytes(b"".join(file_diff(path, data) for path, data in self.files.items()))
@@ -53,6 +56,8 @@ class BatchTests(unittest.TestCase):
 
         def complete(command, **options):
             self.prompts.append(options["input"])
+            if len(self.prompts) in limited_calls:
+                options["stderr"].write(b"AI_REVIEW_HTTP=429\n")
             answer = next(answers)
             if answer is not None:
                 result = {"type": "result", "subtype": "success", "structured_output": answer}
@@ -69,6 +74,7 @@ class BatchTests(unittest.TestCase):
         with self.assertLogs(level="INFO") as captured:
             self.assertEqual(self.execute(None, self.empty), self.empty)
         logs = "\n".join(captured.output)
+        self.sleep.assert_called_once_with(5)
         self.assertIn("Review batch 1/1", logs)
         self.assertIn("Retrying once (2/2)", logs)
         for private in ("model-secret", "diff --git", "+new", "-old"):
@@ -76,6 +82,38 @@ class BatchTests(unittest.TestCase):
         self.assertIn("完整 diff", self.prompts[0])
         self.assertIn("上次输出为空", self.prompts[1])
         self.assertNotIn("coverage", self.meta)
+
+    def test_429_stops_retries_and_remaining_batches(self):
+        with self.assertRaisesRegex(ValueError, "429"):
+            self.execute(None, limited_calls=(1,))
+        self.sleep.assert_not_called()
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual((self.work / "output").read_text(), "failure_reason=rate_limit\n")
+        self.assertFalse((self.work / "review.json").exists())
+
+    def test_429_keeps_verified_batch_and_skips_cross_file(self):
+        value = self.execute(self.empty, None, limited_calls=(2,))
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("HTTP 429", review.render_review(value, self.meta))
+        self.assertEqual((self.work / "output").read_text(), "partial=true\n")
+
+    def test_429_during_cross_file_review_marks_partial(self):
+        value = self.execute(self.empty, self.empty, None, limited_calls=(3,))
+        self.assertIn("跨模块复查（推理请求收到 HTTP 429）", review.render_review(value, self.meta))
+
+    def test_cli_recovers_from_429(self):
+        self.files = {"a": b"@@ -3 +4 @@\n-old\n+new\n"}
+        self.assertEqual(self.execute(self.empty, limited_calls=(1,)), self.empty)
+        self.assertNotIn("coverage", self.meta)
+
+    def test_retry_never_sleeps_past_budget(self):
+        with patch.object(review.time, "monotonic", return_value=896), patch.object(
+            review, "invoke_model", return_value=None
+        ) as invoke:
+            result = review.review_batch(self.work, "fake", "model", "key", {}, b"", "", 900)
+        invoke.assert_called_once()
+        self.assertEqual(result, (None, "预算不足"))
+        self.sleep.assert_not_called()
 
     def test_all_empty_stops_without_result(self):
         with self.assertRaises(ValueError):

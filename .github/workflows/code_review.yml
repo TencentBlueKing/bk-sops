@@ -90,7 +90,7 @@ jobs:
         id: install_cli
         if: steps.prepare.outputs.ready == 'true'
         working-directory: ${{ runner.temp }}
-        run: npm install --global @tencent-ai/codebuddy-code@2.147.0
+        run: npm install --global @tencent-ai/codebuddy-code@2.192.0
       - name: Review pull request
         id: model_review
         if: steps.prepare.outputs.ready == 'true'
@@ -185,6 +185,7 @@ jobs:
                   "oversized": "所有片段均超出单批预算，无法审查。",
                   "timeout": "模型达到 900 秒执行上限。",
                   "client_exit": "模型客户端以非零状态退出。",
+                  "rate_limit": "推理接口返回 HTTP 429，已停止重试。请检查 CodeBuddy 团队额度和请求限流，恢复后重跑。",
                   "empty_output": "客户端没有返回最终结果；具体原因需查看失败步骤。",
                   "invalid_output": "模型结果未通过结构或源码证据校验。",
               }
