@@ -220,11 +220,27 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 1)
             self.assertIn("自测未完成", summary.read_text())
 
-    def test_workflow_status_explains_failure_skip_and_publication(self):
+    def workflow_source(self):
         workflow = Path(__file__).parents[1] / "workflows/code_review.yml"
         if not workflow.exists():
             workflow = Path(__file__).with_name("code_review.yml")
-        source = workflow.read_text().split("python3 -I - <<'PY'\n", 1)[1].rsplit("          PY", 1)[0]
+        return workflow.read_text()
+
+    def test_review_uses_target_branch_and_publish_pins_checkout_commit(self):
+        workflow = self.workflow_source()
+        review_job, publish_job = workflow.split("\n  review:\n")[1].split("\n  publish:\n")
+        self.assertIn("ref: refs/heads/${{ github.event.pull_request.base.ref }}", review_job)
+        self.assertIn("tooling_sha: ${{ steps.tooling.outputs.commit }}", review_job)
+        self.assertIn("needs.review.outputs.tooling_sha != ''", publish_job)
+        self.assertIn("ref: ${{ needs.review.outputs.tooling_sha }}", publish_job)
+        self.assertIn("group: ai-review-publish-${{ github.event.pull_request.number }}", publish_job)
+        self.assertIn("cancel-in-progress: false", publish_job)
+        self.assertNotIn("pull_request.head", review_job + publish_job)
+        self.assertIn("github.event.label.name == 'ai-review-rerun'", review_job)
+        self.assertIn("github.event.action == 'labeled' && format('label-{0}', github.run_id)", workflow)
+
+    def test_workflow_status_explains_failure_skip_and_publication(self):
+        source = self.workflow_source().split("python3 -I - <<'PY'\n", 1)[1].rsplit("          PY", 1)[0]
         source = textwrap.dedent(source)
         common = {
             "EVENT_NAME": "pull_request_target",
