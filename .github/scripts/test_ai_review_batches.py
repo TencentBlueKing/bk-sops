@@ -117,8 +117,21 @@ class BatchTests(unittest.TestCase):
     def test_unsplittable_line_is_explicit(self):
         self.files["a"] = b"@@ -0,0 +1,2 @@\n+" + b"x" * 401000 + b"\n+valid\n"
         value = self.execute(self.empty)
-        self.assertIn("单行超限", review.render_review(value, self.meta))
+        self.assertIn("a RIGHT 1 单行超限", review.render_review(value, self.meta))
         self.assertIn("@@ -0,0 +2,1 @@", self.prompts[0])
+
+    def test_oversized_line_reports_only_affected_sides(self):
+        """Report the actual coordinates of skipped additions, deletions and context."""
+        for prefix, expected in (
+            (b"@@ -41,0 +42 @@\n+", "RIGHT 42"),
+            (b"@@ -12 +11,0 @@\n-", "LEFT 12"),
+            (b"@@ -12 +42 @@\n ", "LEFT 12 / RIGHT 42"),
+        ):
+            with self.subTest(prefix=prefix):
+                hunk = prefix + b"x" * review.MAX_BATCH_BYTES + b"\n"
+                skipped = []
+                self.assertEqual(list(review.split_hunk(b"", hunk, skipped, "a")), [])
+                self.assertEqual(skipped, [f"a {expected} 单行超限"])
 
     def test_hunks_preserve_anchors_for_dense_and_oversized_changes(self):
         for content in (

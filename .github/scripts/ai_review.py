@@ -739,7 +739,12 @@ def split_hunk(header, hunk, skipped, path):
         old += not line.startswith(b"+")
         new += not line.startswith(b"-")
         if len(line) > limit:
-            skipped.append(f"{path} LEFT {start_old} / RIGHT {start_new} 单行超限")
+            locations = []
+            if old > start_old:
+                locations.append(f"LEFT {start_old}")
+            if new > start_new:
+                locations.append(f"RIGHT {start_new}")
+            skipped.append(f"{path} {' / '.join(locations)} 单行超限")
             start_old, start_new = old, new
         else:
             body.extend(line)
