@@ -408,7 +408,13 @@ def load_history(repo, number, base_ref):
 def prepare(work):
     event, repo, pr, number = event_context()
     # Match the existing BlueKing policy: both author and event sender need write access.
-    for login in {pr["user"]["login"], event["sender"]["login"]}:
+    logins = {pr["user"]["login"], event["sender"]["login"]}
+    if event.get("action") == "labeled":
+        # Actions expression comparisons ignore case. Require the exact label here.
+        if event["label"]["name"] != "ai-review-rerun":
+            return
+        logins.add(os.environ["GITHUB_TRIGGERING_ACTOR"])
+    for login in logins:
         permission = api(f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission")
         if permission["permission"] not in {"admin", "maintain", "write"}:
             logging.info("Skipped: PR author or event sender does not have repository write access.")
@@ -843,6 +849,7 @@ def run_review(work, executable):
         reason = "预算不足"
         if index < MAX_BATCHES and time.monotonic() < deadline:
             scope = f"仅审查第 {index + 1}/{len(batches)} 批，结合快照追踪跨文件影响。" if multiple else "完整 diff"
+            logging.info("Review batch %d/%d (%d bytes).", index + 1, len(batches), len(data))
             batch = {**metadata, "anchors": anchors, "previous": previous}
             value, reason = review_batch(work, executable, model, key, batch, data, scope, deadline)
             if value is not None:
@@ -860,6 +867,7 @@ def run_review(work, executable):
         if skipped or len(batches) >= MAX_BATCHES or time.monotonic() >= deadline:
             skipped.append("跨模块复查")
         else:
+            logging.info("Starting cross-file review.")
             overview, anchors = cross_file_input(metadata["anchors"])
             if anchors != metadata["anchors"]:
                 skipped.append("跨模块复查仅覆盖部分变更行（索引超限）")
@@ -934,6 +942,7 @@ def review_batch(work, executable, model, key, metadata, data, scope, deadline):
         if remaining <= 0:
             return None, "预算不足"
         if attempt:
+            logging.info("Empty model output. Retrying once (2/2).")
             scope += "。上次输出为空，请精简分析并及时提交 StructuredOutput"
         try:
             value = invoke_model(work, executable, model, key, metadata, data, scope, remaining)
@@ -941,6 +950,7 @@ def review_batch(work, executable, model, key, metadata, data, scope, deadline):
             return None, "超时"
         if value is not None:
             return value, ""
+    logging.info("Empty model output after retry.")
     return None, "两次空输出"
 
 

@@ -2,7 +2,7 @@ name: AI Code Review
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   pull_request:
     paths: ['.github/scripts/ai_review*.py', '.github/scripts/test_ai_review*.py', '.github/workflows/code_review.yml', '.ai/review/**']
 
@@ -14,7 +14,8 @@ env:
   AI_REVIEW_MODEL: deepseek-v4-pro-ioa
 
 concurrency:
-  group: ai-review-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  # Label events arrive before permission checks. Never let them cancel another review.
+  group: ai-review-${{ github.event_name }}-${{ github.event.action == 'labeled' && format('label-{0}', github.run_id) || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -30,13 +31,16 @@ jobs:
         run: python3 -I .github/scripts/ai_review_report.py
 
   review:
-    if: github.event_name == 'pull_request_target' && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ai-review-rerun')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
       actions: read
     outputs:
+      tooling_sha: ${{ steps.tooling.outputs.commit }}
       ready: ${{ steps.prepare.outputs.ready }}
       history: ${{ steps.prepare.outputs.history }}
       artifact: ${{ steps.review_artifact.outputs.artifact-id }}
@@ -51,8 +55,9 @@ jobs:
     steps:
       # Only trusted target-branch tooling and knowledge can execute.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: tooling
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: refs/heads/${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check target-branch review installation
@@ -105,7 +110,10 @@ jobs:
 
   publish:
     needs: review
-    if: needs.review.outputs.ready == 'true'
+    concurrency:
+      group: ai-review-publish-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    if: needs.review.outputs.ready == 'true' && needs.review.outputs.tooling_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -114,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ needs.review.outputs.tooling_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -141,7 +149,7 @@ jobs:
   report:
     name: AI Review Status
     needs: [validate, review, publish]
-    if: always()
+    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'ai-review-rerun')
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}

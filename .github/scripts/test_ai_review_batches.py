@@ -66,7 +66,13 @@ class BatchTests(unittest.TestCase):
 
     def test_small_diff_retries_only_empty_output(self):
         self.files = {"a": b"@@ -3 +4 @@\n-old\n+new\n"}
-        self.assertEqual(self.execute(None, self.empty), self.empty)
+        with self.assertLogs(level="INFO") as captured:
+            self.assertEqual(self.execute(None, self.empty), self.empty)
+        logs = "\n".join(captured.output)
+        self.assertIn("Review batch 1/1", logs)
+        self.assertIn("Retrying once (2/2)", logs)
+        for private in ("model-secret", "diff --git", "+new", "-old"):
+            self.assertNotIn(private, logs)
         self.assertIn("完整 diff", self.prompts[0])
         self.assertIn("上次输出为空", self.prompts[1])
         self.assertNotIn("coverage", self.meta)
