@@ -180,6 +180,7 @@
              */
             checkValue (scheme, data) {
                 if (!scheme || !Array.isArray(scheme)) return
+                if (!data || typeof data !== 'object') data = {}
 
                 const isSetValueToFormData = this.traverseSchemeAndFillData(scheme, data)
                 if (isSetValueToFormData) {
@@ -191,6 +192,7 @@
              */
             traverseSchemeAndFillData (scheme, data) {
                 if (!scheme || !Array.isArray(scheme)) return
+                if (!data || typeof data !== 'object') return
 
                 let hasValMissing = false // 传入的 data 是否存在 scheme 中对应属性的值有缺失
                 scheme.forEach(item => {

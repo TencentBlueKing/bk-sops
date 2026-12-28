@@ -146,7 +146,7 @@
         watch: {
             'ipValue.selectors': {
                 handler (val, oldVal) {
-                    if (!val.length || tools.isDataEqual(val, oldVal)) return
+                    if (!val || !val.length || tools.isDataEqual(val, oldVal)) return
                     this.getData()
                 },
                 immediate: true
