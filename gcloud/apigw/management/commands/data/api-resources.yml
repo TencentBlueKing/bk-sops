@@ -305,7 +305,7 @@ paths:
                   description: 任务描述
                 callback_url:
                   type: string
-                  description: 任务执行完成后的回调地址
+                  description: 任务完成回调地址，可省略。仅支持不含用户凭据的 HTTP(S) 地址。开启出站校验时，域名和解析 IP 必须符合配置，校验失败会拒绝建单，发送时会再次校验。
                 pipeline_tree:
                   type: object
                   description: 任务实例树，用于直接创建任务
@@ -4968,6 +4968,76 @@ paths:
       description: 通过业务流程模板创建并开始执行任务。公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
       tags:
       - 通用接口
+      parameters:
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板ID
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 模板所属业务ID
+      - in: query
+        name: scope
+        schema:
+          type: string
+          default: cmdb_biz
+        required: false
+        description: bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id
+          的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                  description: 任务名称
+                constants:
+                  type: object
+                  description: 任务全局参数，key为变量KEY（${key}格式），value为变量值
+                  additionalProperties: true
+                flow_type:
+                  type: string
+                  default: common
+                  description: '任务流程类型，common: 常规流程，common_func：职能化流程'
+                description:
+                  type: string
+                  description: 任务描述
+                callback_url:
+                  type: string
+                  description: 任务完成回调地址，可省略。仅支持不含用户凭据的 HTTP(S) 地址。开启出站校验时，域名和解析 IP 必须符合配置，校验失败会拒绝建单，发送时会再次校验。
+                template_source:
+                  type: string
+                  default: business
+                  description: template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。
+                exclude_task_nodes_id:
+                  type: array
+                  items:
+                    type: string
+                  description: 跳过执行的节点 ID 列表，与 template_schemes_id 不能同时非空
+                template_schemes_id:
+                  description: 执行方案 ID 或 ID 列表
+                  oneOf:
+                  - type: string
+                    minLength: 1
+                  - type: integer
+                    minimum: 1
+                  - type: array
+                    items:
+                      oneOf:
+                      - type: string
+                        minLength: 1
+                      - type: integer
+                        minimum: 1
+        required: true
       responses:
         '200':
           content:

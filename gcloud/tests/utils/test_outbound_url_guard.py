@@ -55,6 +55,39 @@ class OutboundUrlGuardTestCase(SimpleTestCase):
     BK_URL="https://paas.bk.example.org",
 )
 class OutboundCallbackValidatorTestCase(SimpleTestCase):
+    @override_settings(ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK=False)
+    @patch(RESOLVE_HOST_IPS)
+    def test_disabled_domain_check_still_requires_http_callback(self, resolve):
+        self.assertTrue(OutboundCallbackValidator.is_valid_task_callback("https://unlisted.invalid/done"))
+        self.assertFalse(OutboundCallbackValidator.is_valid_task_callback("ftp://unlisted.invalid/done"))
+        self.assertFalse(OutboundCallbackValidator.is_valid_task_callback("https://unlisted.invalid:0/done"))
+        resolve.assert_not_called()
+
+    @patch(RESOLVE_HOST_IPS, return_value=[])
+    def test_task_callback_rejects_unresolved_domain(self, resolve):
+        self.assertFalse(OutboundCallbackValidator.is_valid_task_callback("https://callback.example.com/done"))
+        resolve.assert_called_once()
+
+    @patch(RESOLVE_HOST_IPS, return_value=resolved("10.0.0.1"))
+    def test_task_callback_rejects_private_resolution_and_malformed_urls(self, resolve):
+        for url in (
+            "https://callback.example.com/done",
+            "https://user@callback.example.com/done",
+            "https://callback.example.com:invalid/done",
+            "ftp://callback.example.com/done",
+            False,
+            [],
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(OutboundCallbackValidator.is_valid_task_callback(url))
+        resolve.assert_called_once()
+
+    @patch(RESOLVE_HOST_IPS, return_value=resolved("93.184.216.34"))
+    def test_task_callback_accepts_optional_or_allowed_urls(self, resolve):
+        for url in (None, "", "https://callback.example.com/done"):
+            self.assertTrue(OutboundCallbackValidator.is_valid_task_callback(url))
+        resolve.assert_called_once()
+
     @patch(RESOLVE_HOST_IPS, return_value=resolved("93.184.216.34"))
     def test_listed_host_resolved_to_public_ip_is_accepted(self, _resolve):
         valid, _allowed_domains = OutboundCallbackValidator.validate("https://api.callback.example.com/notify")

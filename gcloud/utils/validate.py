@@ -267,6 +267,24 @@ class OutboundCallbackValidator(object):
         )
 
     @classmethod
+    def is_valid_task_callback(cls, url):
+        """建单时可省略完成回调。指定地址时，建单和发送都需按当时的解析结果校验。"""
+        if url is None or url == "":
+            return True
+        if not isinstance(url, str):
+            return False
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme not in HTTP_PLUGIN_ALLOWED_SCHEMES or not parsed.hostname or parsed.username is not None:
+                return False
+            if parsed.port == 0:
+                return False
+        except ValueError:
+            return False
+        valid, _ = cls.validate(url)
+        return valid
+
+    @classmethod
     def validate_ai_notify_webhook(cls, url):
         return cls.validate(url, extra_allowed_domains=getattr(settings, "ALLOWED_AI_NOTIFY_WEBHOOK_DOMAINS", ""))
 

@@ -80,14 +80,12 @@ def create_task(request, template_id, project_id):
     )
 
     callback_url = params.pop("callback_url", None)
-    if callback_url:
-        valid_url, _allowed_domains = OutboundCallbackValidator.validate(callback_url)
-        if not valid_url:
-            return {
-                "result": False,
-                "code": err_code.REQUEST_PARAM_INVALID.code,
-                "message": "callback_url host is not allowed",
-            }
+    if not OutboundCallbackValidator.is_valid_task_callback(callback_url):
+        return {
+            "result": False,
+            "code": err_code.REQUEST_PARAM_INVALID.code,
+            "message": "callback_url host is not allowed",
+        }
     callback_version = params.get("callback_version", None)
 
     # 兼容老版本的接口调用

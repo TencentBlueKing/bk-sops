@@ -20,7 +20,7 @@ The common template must be visible to the current tenant and available to the t
 |   exclude_task_nodes_id | list |   NO   |  nodes id not be executed, which are set ignore in flow |
 | template_schemes_id | list/string/integer | NO | execution scheme ID list or single execution scheme ID. Supports string IDs returned by get_template_schemes and integer TemplateScheme IDs. It cannot be used together with non-empty exclude_task_nodes_id |
 | description           | string | NO       | pipeline_instance's description                              |
-| callback_url | string | NO | callback url when task is finished. |
+| callback_url | string | NO | Optional completion callback. Use an HTTP(S) URL without credentials. When outbound checks are enabled, the domain and resolved IPs must pass policy checks before creation and again at delivery. Invalid URLs prevent task creation. |
 
 #### constants KEY
 
