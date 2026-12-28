@@ -37,7 +37,9 @@
 
 ## 升级前检查
 
-- V3 和 V4 都使用平台提供的标准运维应用身份，系统 ID 为 `bk_sops`。V3 沿用原有地址。配置过 `BK_IAM_APIGW_HOST` 时优先用它，地址需包含网关环境路径。单租户走内网直连时沿用 `BK_IAM_V3_INNER_HOST` 或 `BK_IAM_HOST`，以及 `BKAPP_SOPS_PAAS_ESB_HOST` 或 `BK_COMPONENT_API_URL`。两者不齐时使用平台网关模板生成的 `bk-iam` 地址。
+- V3 默认使用当前应用编码作为系统 ID。沿用已有权限模型时，将 `BKAPP_BK_IAM_SYSTEM_ID` 设为原系统 ID。它可以单独设置，不改变调用凭据。
+- V3 默认使用平台应用凭据。原环境使用独立调用方时，在各模块同时配置 `BKAPP_SOPS_IAM_APP_CODE` 和敏感变量 `BKAPP_SOPS_IAM_APP_SECRET_KEY`，只配一项或配置空值会阻止启动。这两项不改变系统 ID 和其他平台调用的身份。V4 忽略以上三个覆盖项，使用当前应用编码和平台凭据。
+- V3 沿用原有地址。配置过 `BK_IAM_APIGW_HOST` 时优先用它，地址需包含网关环境路径。单租户走内网直连时沿用 `BK_IAM_V3_INNER_HOST` 或 `BK_IAM_HOST`，以及 `BKAPP_SOPS_PAAS_ESB_HOST` 或 `BK_COMPONENT_API_URL`。两者不齐时使用平台网关模板生成的 `bk-iam` 地址。
 - 切到 V4 前确认没有开启 `BK_IAM_SKIP` 或 `BKAPP_IAM_SKIP`。发布会检查应用、回调地址、资源层级、操作绑定和内置角色权限。已有绑定冲突时停止发布，不覆盖原配置。若初始化因网络异常中断，恢复后重新发布即可。跳过模型检查不会关闭运行时鉴权。
 
 ## 发布后抽查

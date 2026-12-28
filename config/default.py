@@ -30,6 +30,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.celery.queues import ScalableQueues
 
 import env
+from config.iam import resolve_iam_identity
 from gcloud.exceptions import ApiRequestError
 
 # 测试数据库迁移和请求中间件不得访问真实外部服务。
@@ -421,7 +422,9 @@ DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-BK_IAM_SYSTEM_ID = BK_APP_CODE
+BK_IAM_SYSTEM_ID, IAM_V3_APP_CODE, IAM_V3_APP_SECRET = resolve_iam_identity(
+    IAM_VERSION, BK_APP_CODE, BK_APP_SECRET, os.environ
+)
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
 BK_IAM_V4_API_URL = ""
@@ -825,6 +828,8 @@ MIGRATE_TOKEN = env.MIGRATE_TOKEN
 # keywords to shield in node log
 LOG_SHIELDING_KEYWORDS = SECRET_KEY + "," + env.BKAPP_LOG_SHIELDING_KEYWORDS
 LOG_SHIELDING_KEYWORDS = LOG_SHIELDING_KEYWORDS.strip().strip(",").split(",") if LOG_SHIELDING_KEYWORDS else []
+if IAM_V3_APP_SECRET and IAM_V3_APP_SECRET not in LOG_SHIELDING_KEYWORDS:
+    LOG_SHIELDING_KEYWORDS.append(IAM_V3_APP_SECRET)
 
 # variable key blacklist
 VARIABLE_KEY_BLACKLIST = env.VARIABLE_KEY_BLACKLIST.strip().strip(",").split(",") if env.VARIABLE_KEY_BLACKLIST else []
