@@ -12,8 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.conf import settings
-from django.test import TestCase
-from mock import MagicMock
+from django.test import TestCase, override_settings
+from mock import MagicMock, patch
 from pipeline.component_framework.test import (
     Call,
     CallAssertion,
@@ -23,7 +23,9 @@ from pipeline.component_framework.test import (
     Patcher,
     ScheduleAssertion,
 )
+from requests import Response
 
+from gcloud.utils.validate import DomainValidator
 from pipeline_plugins.components.collections.http.v1_0 import HttpComponent
 
 
@@ -47,7 +49,7 @@ class HttpComponentTest(TestCase, ComponentTestMixin):
         return HttpComponent
 
 
-HTTP_REQUEST = "pipeline_plugins.components.collections.http.v1_0.request"
+HTTP_REQUEST = "pipeline_plugins.components.collections.http.v1_0.safe_outbound_request"
 HTTP_BOOLRULE = "pipeline_plugins.components.collections.http.v1_0.BoolRule"
 
 # ------------------------------------------------
@@ -72,7 +74,9 @@ HTTP_CALL_REQUEST_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     timeout=60,
                     headers={"Content-type": "application/json"},
@@ -111,7 +115,9 @@ HTTP_CALL_RESP_NOT_JSON_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     timeout=60,
                     headers={"Content-type": "application/json"},
@@ -155,7 +161,9 @@ HTTP_CALL_RESP_STATUS_CODE_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     timeout=60,
                     headers={"Content-type": "application/json"},
@@ -202,7 +210,9 @@ HTTP_CALL_EXP_TEST_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     timeout=5,
                     headers={"Content-type": "application/json"},
@@ -249,7 +259,9 @@ HTTP_CALL_NO_HEADER_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     headers={"Content-type": "application/json"},
                     timeout=1,
@@ -299,7 +311,9 @@ HTTP_CALL_WITH_HEADER_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     headers={"name2": "value2", "Content-type": "application/json", "name1": "value1"},
                     timeout=1,
@@ -345,7 +359,18 @@ HTTP_CALL_EXP_FAIL_CASE = ComponentTestCase(
     ),
     schedule_call_assertion=[
         CallAssertion(
-            func=HTTP_REQUEST, calls=[Call(method="GET", url="url_token", verify=False, timeout=60, headers={})]
+            func=HTTP_REQUEST,
+            calls=[
+                Call(
+                    method="GET",
+                    url="url_token",
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
+                    timeout=60,
+                    headers={},
+                )
+            ],
         ),
         CallAssertion(func=HTTP_CALL_EXP_FAIL_BOOLRULE.test, calls=[Call(context={"resp": "json_token4"})]),
     ],
@@ -391,7 +416,9 @@ HTTP_CALL_EXP_SUCCESS_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    validator=DomainValidator.validate,
+                    max_redirects=3,
+                    verify=True,
                     data="body_token".encode("utf-8"),
                     timeout=60,
                     headers={"Content-type": "application/json"},
@@ -432,3 +459,44 @@ HTTP_CALL_REQUEST_VALIDATE_CASE = ComponentTestCase(
     execute_assertion=ExecuteAssertion(success=True, outputs={}),
     schedule_assertion=ScheduleAssertion(success=False, outputs={"ex_data": "仅允许访问域名(.)下的URL"}),
 )
+
+
+class HttpComponentOutboundPolicyTestCase(TestCase):
+    def _build_data(self, url="https://api.example.com/items"):
+        data = MagicMock()
+        data.inputs.bk_http_request_method = "GET"
+        data.inputs.bk_http_request_url = url
+        data.inputs.bk_http_request_body = ""
+        data.inputs.bk_http_request_header = []
+        data.inputs.bk_http_timeout = 10
+        data.inputs.bk_http_success_exp = ""
+        data.outputs = MagicMock()
+        parent_data = MagicMock()
+        parent_data.get_one_of_inputs.return_value = None
+        return data, parent_data
+
+    @override_settings(
+        ENABLE_HTTP_PLUGIN_DOMAINS_CHECK=True,
+        ALLOWED_HTTP_PLUGIN_DOMAINS="example.com",
+        HTTP_PLUGIN_VERIFY_SSL=False,
+        HTTP_PLUGIN_MAX_REDIRECTS=2,
+    )
+    @patch("gcloud.utils.validate.socket.getaddrinfo", return_value=[(0, 0, 0, "", ("93.184.216.34", 0))])
+    @patch("gcloud.utils.validate.requests.Session.request")
+    def test_respects_verify_ssl_and_rejects_disallowed_redirect_hop(self, session_request, _resolve):
+        redirect_resp = Response()
+        redirect_resp.status_code = 302
+        redirect_resp.headers["Location"] = "http://127.0.0.1/internal"
+        session_request.return_value = redirect_resp
+
+        service = HttpComponent({}).bound_service()
+        service.logger = MagicMock()
+        data, parent_data = self._build_data()
+
+        ok = service.plugin_schedule(data, parent_data)
+
+        self.assertFalse(ok)
+        self.assertEqual(data.outputs.ex_data, "仅允许访问域名(example.com)下的URL")
+        session_request.assert_called_once()
+        self.assertIs(session_request.call_args.kwargs["verify"], False)
+        self.assertIs(session_request.call_args.kwargs["allow_redirects"], False)

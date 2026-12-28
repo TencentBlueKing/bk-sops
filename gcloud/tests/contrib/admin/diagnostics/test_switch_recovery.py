@@ -7,13 +7,20 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bamboo_engine.config import Settings as BambooSettings
+from bamboo_engine.eri import ScheduleType
 from bamboo_engine.fence import FENCE_HEADER
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from fakeredis import FakeRedis
+from pipeline.contrib.diagnostics.case_types import CHILD_START_LOST, EXECUTE_DISPATCH_LOST
 from pipeline.contrib.diagnostics.models import DiagnosticCase, DiagnosticRecovery
-from pipeline.contrib.diagnostics.recovery import BLOCKER_APPLY_DISABLED, BLOCKER_ENFORCE_OFF, replay_case
-from pipeline.eri.models import Node, Process, State
+from pipeline.contrib.diagnostics.recovery import (
+    BLOCKER_APPLY_DISABLED,
+    BLOCKER_ENFORCE_OFF,
+    BLOCKER_S1_COMPLETION,
+    replay_case,
+)
+from pipeline.eri.models import Node, Process, Schedule, State
 
 from gcloud.contrib.admin import tasks
 from gcloud.tests.contrib.admin.diagnostics.test_supplement import DiagnosticsDataMixin
@@ -24,11 +31,21 @@ class SwitchRecoveryIntegrationTest(DiagnosticsDataMixin, TestCase):
     def setUp(self):
         self.root = "switch-recovery-root"
         self.task = self.create_task(self.root)
+        parent = Process.objects.create(
+            root_pipeline_id=self.root, current_node_id="fork", priority=1, asleep=True, need_ack=2, pipeline_stack="[]"
+        )
         self.process = Process.objects.create(
-            root_pipeline_id=self.root, current_node_id="a", priority=1, asleep=True, pipeline_stack="[]"
+            root_pipeline_id=self.root,
+            parent_id=parent.pk,
+            current_node_id="a",
+            destination_id="join",
+            priority=1,
+            asleep=True,
+            pipeline_stack="[]",
         )
         now = timezone.now()
-        Process.objects.filter(pk=self.process.pk).update(last_heartbeat=now - timedelta(seconds=900))
+        # 子进程创建晚于上一轮节点归档，启动消息丢失时可以带着上一轮版本重放首节点。
+        Process.objects.filter(pk=self.process.pk).update(last_heartbeat=now - timedelta(seconds=450))
         Node.objects.create(node_id="a", detail=json.dumps({"type": "ServiceActivity", "targets": {"f": "a-next"}}))
         State.objects.create(node_id=self.root, root_id=self.root, name="RUNNING", version="root-v")
         State.objects.create(
@@ -42,8 +59,8 @@ class SwitchRecoveryIntegrationTest(DiagnosticsDataMixin, TestCase):
         self.case = DiagnosticCase.objects.create(
             root_pipeline_id=self.root,
             node_id="a",
-            stuck_type="execute_dispatch_lost",
-            related_objects={"process_id": self.process.pk},
+            stuck_type=CHILD_START_LOST,
+            related_objects={"process_id": self.process.pk, "parent_process_id": parent.pk},
             evidence={"state_version": "v1"},
         )
         patcher = mock.patch("pipeline.contrib.diagnostics.recovery._runtime")
@@ -59,7 +76,7 @@ class SwitchRecoveryIntegrationTest(DiagnosticsDataMixin, TestCase):
         environ = {
             "BKAPP_DIAGNOSTICS_DETECTION_ENABLED": "0",
             "BKAPP_PIPELINE_FENCE_MODE": "enforce",
-            "BKAPP_DIAGNOSTICS_AUTO_REPLAY_TYPES": "execute_dispatch_lost",
+            "BKAPP_DIAGNOSTICS_AUTO_REPLAY_TYPES": self.case.stuck_type,
             "BKAPP_DIAGNOSTICS_RECOVERY_PROJECT_IDS": str(self.task.project_id),
         }
         if policy is not None:
@@ -89,7 +106,7 @@ class SwitchRecoveryIntegrationTest(DiagnosticsDataMixin, TestCase):
         self.assertIn(BLOCKER_APPLY_DISABLED, result.blockers)
         self.runtime.execute.assert_called_once_with(
             process_id=self.process.pk,
-            node_id="a-next",
+            node_id="a",
             root_pipeline_id=self.root,
             parent_pipeline_id=self.root,
             headers={FENCE_HEADER: {"from_node": "a", "from_version": "v1"}},
@@ -104,7 +121,30 @@ class SwitchRecoveryIntegrationTest(DiagnosticsDataMixin, TestCase):
         self.runtime.execute.assert_not_called()
         row = DiagnosticRecovery.objects.get(case=self.case)
         self.assertEqual((row.mode, row.status), ("preview", "previewed"))
-        self.assertEqual(row.message["node_id"], "a-next")
+        self.assertEqual(row.message["node_id"], "a")
+
+    def test_finished_node_without_completion_proof_blocks_auto_and_confirmed_manual_replay(self):
+        Process.objects.filter(pk=self.process.pk).update(
+            parent_id=-1, destination_id="", last_heartbeat=timezone.now() - timedelta(seconds=900)
+        )
+        Schedule.objects.create(
+            process_id=self.process.pk, node_id="a", version="v1", type=ScheduleType.CALLBACK.value, finished=True
+        )
+        self.case.stuck_type = EXECUTE_DISPATCH_LOST
+        self.case.related_objects = {"process_id": self.process.pk}
+        self.case.save(update_fields=["stuck_type", "related_objects"])
+
+        with self.configured(BKAPP_DIAGNOSTICS_MANUAL_APPLY_ENABLED="1"):
+            tasks.run_stuck_recovery()
+            row = DiagnosticRecovery.objects.get(case=self.case)
+            result = replay_case(self.case.pk, operator="tester", mode="apply", confirm_risk=True)
+
+        self.assertEqual((row.mode, row.status), ("preview", "blocked"))
+        self.assertEqual(row.detail["blockers"], [BLOCKER_S1_COMPLETION])
+        self.assertFalse(result.result)
+        self.assertEqual(result.blockers, [BLOCKER_S1_COMPLETION])
+        self.runtime.execute.assert_not_called()
+        self.runtime.schedule.assert_not_called()
 
     def test_manual_alias_allows_manual_replay_while_automatic_recovery_is_off(self):
         with self.configured(policy="off", BKAPP_DIAGNOSTICS_MANUAL_APPLY_ENABLED="1"):

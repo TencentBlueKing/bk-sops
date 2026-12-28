@@ -18,13 +18,17 @@ from typing import List, Optional
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
-from bamboo_engine.eri import ContextValueType
+from bamboo_engine.engine import Engine
+from bamboo_engine.eri import ContextValueType, NodeType, ScheduleType
+from django.core.cache import cache
+from django.db import InterfaceError, OperationalError
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.engine import api as pipeline_api
 from pipeline.engine import exceptions as pipeline_exceptions
 from pipeline.engine import models as pipeline_engine_models
 from pipeline.engine import states as pipeline_states
+from pipeline.eri.models import CallbackData, Schedule
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.log.models import LogEntry
 from pipeline.models import PipelineInstance
@@ -33,6 +37,7 @@ from pipeline.service import task_service
 
 from engine_pickle_obj.context import SystemObject
 from gcloud import err_code
+from gcloud.core.models import EngineConfig
 from gcloud.core.trace import start_trace
 from gcloud.project_constants.domains.context import get_project_constants_context
 from gcloud.taskflow3.utils import format_pipeline_status
@@ -44,6 +49,34 @@ from pipeline_web.parser.format import format_web_data_to_pipeline_for_node
 from .base import EngineCommandDispatcher, ensure_return_is_dict
 
 logger = logging.getLogger("root")
+
+
+class CallbackRuntime(BambooDjangoRuntime):
+    write_started = False
+
+    def set_callback_data(self, node_id, version, data):
+        self.write_started = True
+        return super().set_callback_data(node_id, version, data)
+
+
+class SingleCallbackRuntime(CallbackRuntime):
+    def set_callback_data(self, node_id, version, data):
+        # 到达此处说明已通过引擎的进程、版本和调度校验。只为单回调拦截
+        # HTTP 重发与后台补交的竞争；未取得派发回执时也不能盲目重发。
+        schedule = self.get_schedule_with_node_and_version(node_id, version)
+        if schedule.type != ScheduleType.CALLBACK:
+            return super().set_callback_data(node_id, version, data)
+        key = f"single_callback:{node_id}:{version}"
+        if not cache.add(key, "sending", timeout=86400):
+            raise bamboo_exceptions.InvalidOperationError("callback already submitted, check original delivery")
+        try:
+            return super().set_callback_data(node_id, version, data)
+        except Exception:
+            # 写入异常可能发生在提交后。仅在确认没有回调行时释放占位。
+            if not CallbackData.objects.filter(node_id=node_id, version=version).exists():
+                cache.delete(key)
+                self.write_started = False
+            raise
 
 
 class InvalidNodePath(KeyError):
@@ -63,6 +96,15 @@ def get_node_at_path(node_id: str, pipeline: dict, subprocess_stack: Optional[li
         return nodes[node_id]
     except (KeyError, TypeError) as exc:
         raise InvalidNodePath(node_id) from exc
+
+
+def _missing_loop_history(loop):
+    return {
+        "result": False,
+        "data": {},
+        "message": _("未找到第 {} 次循环的节点执行记录").format(loop),
+        "code": err_code.CONTENT_NOT_EXIST.code,
+    }
 
 
 class NodeCommandDispatcher(EngineCommandDispatcher):
@@ -92,6 +134,11 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         if command not in self.NODE_COMMANDS:
             return {"result": False, "message": "task command is invalid", "code": err_code.INVALID_OPERATION.code}
 
+        if self.engine_ver == EngineConfig.ENGINE_VER_V2 and command in {"pause", "resume", "skip_cpg"}:
+            error = self._validate_node_action(command, kwargs)
+            if error:
+                return {"result": False, "message": error, "code": err_code.REQUEST_PARAM_INVALID.code}
+
         with start_trace(
             span_name="node_operate",
             propagate=False,
@@ -102,28 +149,83 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         ):
             return getattr(self, "{}_v{}".format(command, self.engine_ver))(operator=operator, **kwargs)
 
+    def _validate_node_action(self, command, params):
+        runtime = BambooDjangoRuntime()
+        node = runtime.get_node(self.node_id)
+        state = runtime.get_state_or_none(self.node_id)
+        if command == "skip_cpg":
+            flows = params.get("flow_ids")
+            if (
+                node.type != NodeType.ConditionalParallelGateway
+                or not isinstance(flows, list)
+                or not flows
+                or any(not isinstance(flow, str) or flow not in node.targets for flow in flows)
+                or len(set(flows)) != len(flows)
+                or not node.converge_gateway_id
+                or params.get("converge_gateway_id") != node.converge_gateway_id
+            ):
+                return _("请选择当前条件并行网关的有效出边和对应汇聚网关")
+            if not state or state.name != bamboo_engine_states.FAILED or not state.version:
+                return _("只能跳过执行失败的条件并行网关")
+            if not runtime.get_sleep_process_info_with_current_node_id(self.node_id):
+                return _("网关尚未就绪，请稍后重试")
+        elif node.type == NodeType.SubProcess:
+            return _("请使用子流程暂停或继续操作")
+        elif command == "pause":
+            if state and (state.name != bamboo_engine_states.READY or state.started_time is not None):
+                return _("只能预约暂停尚未开始的节点")
+        elif not state or state.name != bamboo_engine_states.SUSPENDED:
+            return _("只能取消已暂停的节点预约")
+        elif state.started_time is not None:
+            can_resume = getattr(Engine, "can_resume_started_appointment", None)
+            if node.type != NodeType.ServiceActivity or not can_resume or not can_resume(runtime):
+                return _("当前引擎无法安全恢复已启动节点的回调等待")
+        return None
+
     @ensure_return_is_dict
     def retry_v1(self, operator: str, **kwargs) -> dict:
-        return task_service.retry_activity(act_id=self.node_id, inputs=kwargs["inputs"])
+        inputs = dict(kwargs["inputs"]) if isinstance(kwargs.get("inputs"), dict) else kwargs.get("inputs")
+        if isinstance(inputs, dict):
+            inputs.pop("__executor_proxy", None)
+        return task_service.retry_activity(act_id=self.node_id, inputs=inputs)
 
     @ensure_return_is_dict
     def retry_v2(self, operator: str, **kwargs) -> dict:
-        # 重试时确保不会丢失节点配置的执行代理人信息
+        # 重试时校验节点执行代理人与参数变更状态，避免丢失或误用内部保留字段
         runtime = BambooDjangoRuntime()
         api_result = bamboo_engine_api.get_data(runtime=runtime, node_id=self.node_id)
         if not api_result.result:
             return api_result
-        if "__executor_proxy" in api_result.data["inputs"] and kwargs["inputs"]:
-            kwargs["inputs"]["__executor_proxy"] = api_result.data["inputs"]["__executor_proxy"]["value"]
-        if kwargs["inputs"]:
-            render_keys = kwargs["inputs"].get("_escape_render_keys", [])
-            for k, v in api_result.data["inputs"].items():
-                if v.get("need_render") is False and k not in render_keys:
+
+        raw_inputs = kwargs.get("inputs")
+        inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+        inputs.pop("__executor_proxy", None)
+
+        orig_inputs = api_result.data.get("inputs") or {}
+        orig_proxy_entry = orig_inputs.get("__executor_proxy")
+        orig_proxy = orig_proxy_entry.get("value") if isinstance(orig_proxy_entry, dict) else None
+
+        if inputs and orig_proxy:
+            internal_keys = {"__executor_proxy", "_escape_render_keys", "_loop", "_inner_loop"}
+            orig_param_values = {
+                k: v.get("value") if isinstance(v, dict) else v
+                for k, v in orig_inputs.items()
+                if k not in internal_keys
+            }
+            submitted_param_values = {k: v for k, v in inputs.items() if k not in internal_keys}
+            inputs_modified = submitted_param_values != orig_param_values
+            if operator == orig_proxy or not inputs_modified:
+                inputs["__executor_proxy"] = orig_proxy
+
+        if inputs:
+            render_keys = list(inputs.get("_escape_render_keys", []))
+            for k, v in orig_inputs.items():
+                if isinstance(v, dict) and v.get("need_render") is False and k in inputs and k not in render_keys:
                     render_keys.append(k)
             if render_keys:
-                kwargs["inputs"]["_escape_render_keys"] = render_keys
+                inputs["_escape_render_keys"] = render_keys
         # 数据为空的情况传入 None, v2 engine api 不认为 {} 是空数据
-        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=kwargs["inputs"] or None)
+        return bamboo_engine_api.retry_node(runtime=runtime, node_id=self.node_id, data=inputs or None)
 
     @ensure_return_is_dict
     def skip_v1(self, operator: str, **kwargs) -> dict:
@@ -140,12 +242,22 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
     @ensure_return_is_dict
     def callback_v2(self, operator: str, **kwargs) -> dict:
         # 兼容 pipeline 引擎时期 callback 可以不传 version 的请求
-        runtime = BambooDjangoRuntime()
+        runtime = CallbackRuntime() if kwargs.get("child_event") else SingleCallbackRuntime()
         version = kwargs.get("version")
         if not version:
             version = runtime.get_state(self.node_id).version
 
-        return bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        result = bamboo_engine_api.callback(runtime=runtime, node_id=self.node_id, version=version, data=kwargs["data"])
+        # 在包装为接口响应之前按异常类型和写入阶段判断，避免派发后的异常文本触发重复回调。
+        exc = result.exc
+        self.callback_retryable = not runtime.write_started and (
+            isinstance(exc, (OperationalError, InterfaceError, Schedule.DoesNotExist))
+            or (
+                isinstance(exc, bamboo_exceptions.InvalidOperationError)
+                and str(exc) == f"can not find sleep process with current node id: {self.node_id}"
+            )
+        )
+        return result
 
     @ensure_return_is_dict
     def skip_exg_v1(self, operator: str, **kwargs) -> dict:
@@ -265,17 +377,9 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         if self.engine_ver not in self.VALID_ENGINE_VER:
             return self._unsupported_engine_ver_result()
 
-        try:
-            data = getattr(self, "get_node_data_v{}".format(self.engine_ver))(
-                username=username, component_code=component_code, loop=loop, subprocess_stack=subprocess_stack, **kwargs
-            )
-        except InvalidNodePath:
-            return {
-                "result": False,
-                "data": {},
-                "message": "node not found at the specified subprocess_stack",
-                "code": err_code.REQUEST_PARAM_INVALID.code,
-            }
+        data = getattr(self, "get_node_data_v{}".format(self.engine_ver))(
+            username=username, component_code=component_code, loop=loop, subprocess_stack=subprocess_stack, **kwargs
+        )
         if data["result"] and isinstance(data["data"]["ex_data"], str):
             data["data"]["ex_data"] = handle_plain_log(data["data"]["ex_data"])
 
@@ -312,14 +416,16 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
     def _format_outputs(
         self,
         outputs: dict,
-        node_info: dict,
         component_code: str,
         pipeline_instance: PipelineInstance,
         subprocess_stack: Optional[list] = None,
+        node_info: Optional[dict] = None,
     ) -> (bool, str, list):
         outputs_table = []
         if component_code:
             try:
+                if node_info is None:
+                    node_info = self._get_node_info(self.node_id, pipeline_instance.execution_data, subprocess_stack)
                 version = node_info.get("component", {}).get("version")
                 component = ComponentLibrary.get_component_class(component_code=component_code, version=version)
                 outputs_format = component.outputs_format()
@@ -363,9 +469,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         try:
             # 尝试搜索并替换变量重命名的值
             pipeline = pipeline_instance.execution_data
-            if subprocess_stack:
-                for subprocess_id in subprocess_stack or []:
-                    pipeline = pipeline["activities"][subprocess_id]["pipeline"]
+            for subprocess_id in subprocess_stack or []:
+                pipeline = pipeline["activities"][subprocess_id]["pipeline"]
             constants = pipeline.get("constants", {})
 
             for key, value in constants.items():
@@ -399,10 +504,6 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         loop: Optional[int] = None,
         **kwargs,
     ) -> dict:
-        pipeline_instance = kwargs["pipeline_instance"]
-        node_info = self._get_node_info(
-            node_id=self.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
-        )
         node_started = True
         inputs = {}
         outputs = {}
@@ -427,10 +528,16 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 历史 loop 记录，需要从 histories 获取，并取最新一次操作数据（如手动重试时重新填参）
             else:
                 his_data = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not his_data:
+                    return _missing_loop_history(loop)
                 inputs = his_data[-1]["inputs"]
                 outputs = {"outputs": his_data[-1]["outputs"], "ex_data": his_data[-1]["ex_data"]}
 
+        pipeline_instance = kwargs["pipeline_instance"]
         if not node_started:
+            node_info = self._get_node_info(
+                node_id=self.node_id, pipeline=pipeline_instance.execution_data, subprocess_stack=subprocess_stack
+            )
             if node_info["type"] != "ServiceActivity":
                 return {
                     "result": True,
@@ -453,7 +560,6 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         # 根据传入的 component_code 对输出进行格式化
         success, err, outputs_table = self._format_outputs(
             outputs=outputs,
-            node_info=node_info,
             component_code=component_code,
             pipeline_instance=pipeline_instance,
             subprocess_stack=subprocess_stack,
@@ -742,6 +848,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数 detail['loop']，则从历史数据获取结果
             else:
                 histories = pipeline_api.get_activity_histories(node_id=self.node_id, loop=loop)
+                if not histories:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=histories)
                 detail["history_id"] = histories[-1]["history_id"]
 
@@ -787,7 +895,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             if loop is None or int(loop) >= detail["loop"]:
                 loop = detail["loop"]
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -802,7 +910,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
             # 如果用户传了 loop 参数，并且 loop 小于当前节点已循环次数，则从历史数据获取结果
             else:
                 hist_result = bamboo_engine_api.get_node_histories(runtime=runtime, node_id=self.node_id, loop=loop)
-                if not hist_result:
+                if not hist_result.result:
                     logger.exception("bamboo_engine_api.get_node_histories fail")
                     return {
                         "result": False,
@@ -810,6 +918,8 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
                         "message": "{}: {}".format(hist_result.message, hist_result.exc),
                         "code": err_code.UNKNOWN_ERROR.code,
                     }
+                if not hist_result.data:
+                    return _missing_loop_history(loop)
                 self._assemble_histroy_detail(detail=detail, histories=hist_result.data)
                 detail["history_id"] = hist_result.data[-1]["id"]
                 detail["version"] = hist_result.data[-1]["version"]

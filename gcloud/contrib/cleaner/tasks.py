@@ -10,6 +10,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import json
 import logging
 import time
 from enum import Enum
@@ -29,6 +30,7 @@ from gcloud.contrib.cleaner.models import ArchivedTaskInstance
 from gcloud.contrib.cleaner.pipeline.bamboo_engine_tasks import get_clean_pipeline_instance_data
 from gcloud.contrib.cleaner.signals import pre_delete_pipeline_instance_data
 from gcloud.core.models import ProjectConfig
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.utils.decorators import time_record
 
@@ -59,14 +61,60 @@ class ClearStatisticsInfoConfig(Enum):
     CLEAN_EXPIRED_STATISTICS_BATCH_NUM = "CLEAN_EXPIRED_STATISTICS_BATCH_NUM"
 
 
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _task_clean_configs(raw):
+    """新配置优先。旧版全局开关仅能作用于单租户的历史数据。"""
+    if raw is None:
+        if settings.ENABLE_MULTI_TENANT_MODE or not settings.ENABLE_CLEAN_EXPIRED_V2_TASK:
+            return []
+        legacy = {
+            field.value: getattr(settings, field.value)
+            for field in CleanExpiredV2TaskConfig
+            if field != CleanExpiredV2TaskConfig.CONFIG_KEY
+        }
+        raw = [{"tenant_id": resolve_task_tenant(None), "settings": legacy}]
+
+    configs = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(configs, list):
+        raise ValueError("expected a list of tenant configs")
+
+    # 全部校验通过后再开始清理，避免配置错误扩大范围或重复执行。
+    seen = set()
+    for item in configs:
+        if not isinstance(item, dict) or not isinstance(item.get("settings"), dict):
+            raise ValueError("invalid tenant settings")
+        tenant_id = item.get("tenant_id")
+        if not isinstance(tenant_id, str) or not tenant_id.strip() or tenant_id in seen:
+            raise ValueError("missing or duplicate tenant_id")
+        seen.add(tenant_id)
+        rule = item["settings"]
+        enabled = rule.get("ENABLE_CLEAN_EXPIRED_V2_TASK", False)
+        if not isinstance(enabled, bool) or not isinstance(rule.get("CLEAN_EXPIRED_V2_TASK_INSTANCE", False), bool):
+            raise ValueError("expected boolean cleanup switches")
+        if not enabled:
+            continue
+        for key in ("V2_TASK_VALIDITY_DAY", "CLEAN_EXPIRED_V2_TASK_BATCH_NUM"):
+            if not _positive_int(rule.get(key)):
+                raise ValueError(f"expected a positive integer for {key}")
+        methods = rule.get("CLEAN_EXPIRED_V2_TASK_CREATE_METHODS", [])
+        projects = rule.get("CLEAN_EXPIRED_V2_TASK_PROJECTS", [])
+        if not isinstance(methods, list) or not all(isinstance(m, str) and m.strip() for m in methods):
+            raise ValueError("invalid create methods")
+        if not isinstance(projects, list) or not all(_positive_int(p) for p in projects):
+            raise ValueError("invalid project ids")
+    return configs
+
+
 def get_tenant_configs(config_key: str):
     """
     获取所有租户的配置信息
-    这里需要你根据实际情况实现获取租户配置的逻辑
     clean_expired_v2_task_data 示例配置结构
     [
         {
-            "tenant_id": 1,
+            "tenant_id": "default",
             "settings": {
                 "ENABLE_CLEAN_EXPIRED_V2_TASK": True,
                 "V2_TASK_VALIDITY_DAY": 7,
@@ -103,6 +151,12 @@ def get_tenant_configs(config_key: str):
         ...
     ]
     """
+    if config_key == CleanExpiredV2TaskConfig.CONFIG_KEY.value:
+        try:
+            return _task_clean_configs(getattr(settings, config_key, None))
+        except ValueError as exc:
+            logger.error("Invalid BKAPP_CLEAN_EXPIRED_V2_TASK_DATA_CONFIG, skipping cleanup: %s", exc)
+            return []
     return getattr(settings, config_key, [])
 
 
@@ -128,7 +182,7 @@ def filter_clean_task_instances(tenant_settings, tenant_id=None):
 
     Args:
         tenant_settings: 租户配置字典
-        tenant_id: 租户ID，用于日志记录
+        tenant_id: 只清理该租户所属项目的任务
     """
     validity_day = tenant_settings.get(CleanExpiredV2TaskConfig.V2_TASK_VALIDITY_DAY.value)
     expire_time = timezone.now() - timezone.timedelta(days=validity_day)
@@ -156,6 +210,7 @@ def filter_clean_task_instances(tenant_settings, tenant_id=None):
 
     # 构建基础查询条件
     base_q = Q(
+        project__tenant_id=resolve_task_tenant(tenant_id),
         pipeline_instance__create_time__lt=expire_time,
         engine_ver=2,
         pipeline_instance__is_expired=False,

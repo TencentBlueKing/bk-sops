@@ -30,6 +30,8 @@ job_handle_api_error = partial(handle_api_error, __group_name__)
 
 
 class BaseAllBizJobFastExecuteScriptService(JobService):
+    allow_cross_biz = True
+
     def inputs_format(self):
         return [
             self.InputItem(

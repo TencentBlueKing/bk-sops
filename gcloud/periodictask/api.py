@@ -16,8 +16,6 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 
 from gcloud import err_code
-from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES
 from gcloud.contrib.audit.utils import bk_audit_add_event_on_commit, get_periodic_task_audit_snapshot
 from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta
@@ -34,7 +32,6 @@ from gcloud.periodictask.validators import (
     ModifyCronValidator,
     SetEnabledForPeriodicTaskValidator,
 )
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 
 
@@ -125,31 +122,7 @@ def get_period_tasks_with_expired_template(request, project_id):
     获取具有过期模板的周期性任务
     """
 
-    periodic_tasks = list(
-        PeriodicTask.objects.filter(project__id=project_id).only(
-            "id", "template_id", "template_version", "template_source"
-        )
-    )
-
-    # 按 template_source 分组，批量查询模板以避免 N+1 查询
-    project_tasks = [t for t in periodic_tasks if t.template_source in NON_COMMON_TEMPLATE_TYPES]
-    common_tasks = [t for t in periodic_tasks if t.template_source == COMMON]
-
-    # 批量获取模板 id->version 映射
-    template_version_map = {}
-    if project_tasks:
-        template_ids = list({t.template_id for t in project_tasks})
-        for tmpl in TaskTemplate.objects.filter(id__in=template_ids).select_related("pipeline_template"):
-            template_version_map[tmpl.id] = tmpl.version
-    if common_tasks:
-        template_ids = list({t.template_id for t in common_tasks})
-        for tmpl in CommonTemplate.objects.filter(id__in=template_ids).select_related("pipeline_template"):
-            template_version_map[tmpl.id] = tmpl.version
-
-    expired_task_ids = []
-    for task in periodic_tasks:
-        if task.template_version and template_version_map.get(int(task.template_id)):
-            if task.template_version != template_version_map.get(int(task.template_id)):
-                expired_task_ids.append(task.id)
-
+    tenant_id = request.user.tenant_id
+    tasks = PeriodicTask.objects.filter(project_id=project_id, project__tenant_id=tenant_id)
+    expired_task_ids = PeriodicTask.objects.matching_version_ids(tasks, tenant_id, expired=True)
     return JsonResponse({"result": True, "data": expired_task_ids, "code": err_code.SUCCESS.code, "message": ""})

@@ -191,6 +191,8 @@
                             }, {})
                             this.$emit('onConfirmInjectVar', context)
                         }
+                    }).catch(error => {
+                        console.warn(error)
                     })
                 } catch (error) {
                     console.warn(error)

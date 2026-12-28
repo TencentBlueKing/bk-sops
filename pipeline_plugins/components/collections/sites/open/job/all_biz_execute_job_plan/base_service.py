@@ -35,6 +35,7 @@ plat_reg = re.compile(r"(\d+:)")
 
 
 class BaseAllBizJobExecuteJobPlanService(Jobv3Service, GetJobTargetServerMixin):
+    allow_cross_biz = True
     need_get_sops_var = True
 
     biz_scope_type = JobBizScopeType.BIZ_SET.value

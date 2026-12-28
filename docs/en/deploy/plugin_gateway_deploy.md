@@ -111,6 +111,18 @@ relevant Beat processes and restart them; the existing record will be enabled ag
 
 ## 3. Initialize Source Configuration
 
+### Upgrading existing sources
+
+If the plugin gateway is enabled, confirm each source's caller app codes before upgrading. After database migration and before resuming traffic, list unbound sources, preview the binding and apply it. Replace both sample values. Repeat `--app-code` in the same command for multiple callers.
+
+```bash
+python manage.py bind_plugin_gateway_apps
+python manage.py bind_plugin_gateway_apps --source bkflow --app-code bkflow-app
+python manage.py bind_plugin_gateway_apps --source bkflow --app-code bkflow-app --apply
+```
+
+Empty lists deny access by default. The command fills only empty lists, skips identical bindings and refuses to overwrite existing permissions. It never grants access based on past calls. Verify plugin details and execution with both an authorized and an unauthorized app. Use the example below only for a new source.
+
 There is no standalone admin page yet. Initialize `PluginGatewaySourceConfig` through Django shell, a bootstrap script, or a data migration.
 
 Example:
@@ -128,6 +140,7 @@ PluginGatewaySourceConfig.objects.update_or_create(
         "display_name": "BKFlow",
         "default_project_id": 2001,
         "callback_domain_allow_list": ["bkflow.example.com"],
+        "allowed_app_codes": ["bkflow-app"],
         "scope_project_map": {
             "bkflow_space:space-1": 2001,
         },

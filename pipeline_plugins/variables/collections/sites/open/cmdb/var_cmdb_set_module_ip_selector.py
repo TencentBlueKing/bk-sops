@@ -19,6 +19,7 @@ from pipeline.core.data.var import LazyVariable
 from gcloud.conf import settings
 from gcloud.constants import BIZ_INTERNAL_SET, Type
 from gcloud.core.models import Project
+from gcloud.core.task_tenant import resolve_task_tenant
 from pipeline_plugins.components.utils.sites.open.utils import cc_get_ips_info_by_str, cc_get_ips_info_by_str_ipv6
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
 from pipeline_plugins.variables.utils import (
@@ -56,7 +57,7 @@ class SetModuleIpSelector(LazyVariable, SelfExplainVariable):
         username = self.pipeline_data["executor"]
         project_id = self.pipeline_data["project_id"]
         project = Project.objects.get(id=project_id)
-        tenant_id = self.pipeline_data["tenant_id"]
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         bk_biz_id = project.bk_biz_id if project.from_cmdb else ""
         # 筛选集群
         filter_set = var_ip_selector["var_filter_set"]

@@ -30,6 +30,7 @@ job_handle_api_error = partial(handle_api_error, __group_name__)
 
 
 class BaseAllBizJobFastPushFileService(JobScheduleService, GetJobTargetServerMixin):
+    allow_cross_biz = True
     biz_scope_type = JobBizScopeType.BIZ_SET.value
 
     def inputs_format(self):

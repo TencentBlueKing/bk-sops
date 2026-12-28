@@ -343,3 +343,54 @@ class PluginGatewayDispatchTaskTestCase(TestCase):
         mock_run_schedule.assert_not_called()
         mock_callback_run.assert_not_called()
         mock_callback_apply_async.assert_not_called()
+
+    @patch("gcloud.plugin_gateway.tasks.PluginGatewayCallbackService.callback_run")
+    @patch("gcloud.plugin_gateway.tasks.PluginGatewayRunner.run_execute")
+    @patch("gcloud.plugin_gateway.tasks.PluginGatewayRunner.run_schedule")
+    @patch("gcloud.plugin_gateway.tasks.PluginGatewayContextService.resolve_run_context")
+    def test_tasks_propagate_tenant_id_to_resolve_run_context(
+        self, mock_resolve_context, mock_run_schedule, mock_run_execute, _mock_callback_run
+    ):
+        mock_resolve_context.return_value = {"operator": "bkflow-user", "project_id": 10, "bk_biz_id": 2}
+        mock_run_execute.return_value = {
+            "ok": True,
+            "need_schedule": False,
+            "mode": "sync",
+            "outputs": {},
+            "error_message": "",
+            "finished": True,
+        }
+        mock_run_schedule.return_value = {
+            "ok": True,
+            "need_schedule": False,
+            "mode": "poll",
+            "outputs": {},
+            "error_message": "",
+            "finished": True,
+        }
+
+        dispatch_run = self._create_run(
+            open_plugin_run_id="run-tenant-dispatch",
+            client_request_id="req-tenant-dispatch",
+            trigger_payload={"tenant_id": "tenant-a"},
+        )
+        dispatch_plugin_gateway_run(open_plugin_run_id=dispatch_run.open_plugin_run_id)
+        self.assertEqual(mock_resolve_context.call_args.kwargs["tenant_id"], "tenant-a")
+
+        poll_run = self._create_run(
+            open_plugin_run_id="run-tenant-poll",
+            client_request_id="req-tenant-poll",
+            run_status=PluginGatewayRun.Status.RUNNING,
+            trigger_payload={"tenant_id": "tenant-b"},
+        )
+        poll_plugin_gateway_run(open_plugin_run_id=poll_run.open_plugin_run_id)
+        self.assertEqual(mock_resolve_context.call_args.kwargs["tenant_id"], "tenant-b")
+
+        callback_run = self._create_run(
+            open_plugin_run_id="run-tenant-callback",
+            client_request_id="req-tenant-callback",
+            run_status=PluginGatewayRun.Status.WAITING_CALLBACK,
+            trigger_payload={"tenant_id": "tenant-c"},
+        )
+        callback_plugin_gateway_run(open_plugin_run_id=callback_run.open_plugin_run_id, callback_data={})
+        self.assertEqual(mock_resolve_context.call_args.kwargs["tenant_id"], "tenant-c")

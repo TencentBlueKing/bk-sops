@@ -25,9 +25,10 @@ from gcloud.apigw.decorators import (
 )
 from gcloud.apigw.utils import parse_subprocess_stack
 from gcloud.apigw.views.utils import logger
+from gcloud.core.models import EngineConfig
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
-from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath
+from gcloud.taskflow3.domains.dispatchers.node import InvalidNodePath, get_node_at_path
 from gcloud.taskflow3.models import TaskFlowInstance
 
 
@@ -65,12 +66,23 @@ def get_task_node_detail(request, task_id, project_id):
     component_code = request.GET.get("component_code")
     loop = request.GET.get("loop")
 
+    if loop is not None:
+        try:
+            loop = int(loop)
+        except ValueError:
+            return _invalid_params("loop must be a positive integer")
+        if loop < 1:
+            return _invalid_params("loop must be a positive integer")
+
     try:
         subprocess_stack = parse_subprocess_stack(request.GET.get("subprocess_stack", "[]"))
     except ValueError as exc:
-        return {"result": False, "message": str(exc), "code": err_code.REQUEST_PARAM_INVALID.code}
+        return _invalid_params(str(exc))
 
     try:
+        # V1 已执行节点可直接按节点 ID 读取数据。校验显式路径，兼容未传路径的历史请求。
+        if task.engine_ver == EngineConfig.ENGINE_VER_V1 and "subprocess_stack" in request.GET:
+            get_node_at_path(node_id, task.pipeline_instance.execution_data, subprocess_stack)
         result = task.get_node_detail(
             node_id=node_id,
             username=request.user.username,
@@ -80,11 +92,7 @@ def get_task_node_detail(request, task_id, project_id):
             loop=loop,
         )
     except InvalidNodePath:
-        return {
-            "result": False,
-            "message": "node not found at the specified subprocess_stack",
-            "code": err_code.REQUEST_PARAM_INVALID.code,
-        }
+        return _invalid_params("node not found at the specified subprocess_stack")
 
     if request.compact_response and result.get("result"):
         max_histories = _get_max_histories(request)
@@ -93,6 +101,10 @@ def get_task_node_detail(request, task_id, project_id):
             result["data"]["histories"] = histories[-max_histories:] if max_histories else []
 
     return result
+
+
+def _invalid_params(message):
+    return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
 
 def _get_max_histories(request):

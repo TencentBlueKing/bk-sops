@@ -109,3 +109,29 @@ class PluginGatewayCallbackRoutingTestCase(TestCase):
             data=self.callback_data,
         )
         mock_callback_apply_async.assert_not_called()
+
+    @patch("gcloud.taskflow3.apis.django.v4.node_callback.NodeCommandDispatcher")
+    @patch("gcloud.plugin_gateway.tasks.callback_plugin_gateway_run.apply_async")
+    def test_terminal_plugin_gateway_run_short_circuits_without_enqueuing(
+        self, mock_callback_apply_async, mock_node_command_dispatcher
+    ):
+        for terminal_status in (
+            PluginGatewayRun.Status.SUCCEEDED,
+            PluginGatewayRun.Status.FAILED,
+            PluginGatewayRun.Status.CANCELLED,
+        ):
+            with self.subTest(terminal_status=terminal_status):
+                self.run.run_status = terminal_status
+                self.run.save(update_fields=["run_status"])
+                request = RequestFactory().post(
+                    "/",
+                    data=json.dumps(self.callback_data),
+                    content_type="application/json",
+                )
+
+                response = node_callback(request, self._callback_token())
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content), {"result": True, "message": "already finished"})
+                mock_callback_apply_async.assert_not_called()
+                mock_node_command_dispatcher.assert_not_called()

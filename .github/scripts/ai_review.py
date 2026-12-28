@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,7 +19,12 @@ from pathlib import Path, PurePosixPath
 
 MARKER = "<!-- blueking-ai-review -->"
 LEGACY_MARKERS = ("<!-- blueking-glm53-review -->",)
-MAX_DIFF = 400_000
+MAX_BATCH_BYTES = 400_000
+MAX_SCHEMA_BYTES = 96_000
+MAX_BATCHES = 12
+MODEL_SECONDS = 900
+EMPTY_RETRY_DELAY = 5
+RATE_LIMITED = "推理请求收到 HTTP 429"
 MAX_FINDINGS = 8
 MAX_HISTORY = 40
 MAX_STATE_BYTES = 300_000
@@ -131,10 +137,12 @@ def changed_lines(patch):
     """Only changed lines can anchor a finding; context lines are not anchors."""
     result = {"LEFT": [], "RIGHT": []}
     old = new = None
-    for line in patch.splitlines():
+    for line in patch.split("\n"):
         hunk = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
         if hunk:
             old, new = map(int, hunk.groups())
+        elif line.startswith("diff --git "):
+            old = new = None
         elif old is not None:
             if line.startswith("+"):
                 result["RIGHT"].append(new)
@@ -402,7 +410,13 @@ def load_history(repo, number, base_ref):
 def prepare(work):
     event, repo, pr, number = event_context()
     # Match the existing BlueKing policy: both author and event sender need write access.
-    for login in {pr["user"]["login"], event["sender"]["login"]}:
+    logins = {pr["user"]["login"], event["sender"]["login"]}
+    if event.get("action") == "labeled":
+        # Actions expression comparisons ignore case. Require the exact label here.
+        if event["label"]["name"] != "ai-review-rerun":
+            return
+        logins.add(os.environ["GITHUB_TRIGGERING_ACTOR"])
+    for login in logins:
         permission = api(f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission")
         if permission["permission"] not in {"admin", "maintain", "write"}:
             logging.info("Skipped: PR author or event sender does not have repository write access.")
@@ -417,19 +431,17 @@ def prepare(work):
     if git("rev-parse", "FETCH_HEAD").decode().strip() != head:
         raise ValueError("PR head changed while fetching")
     base = git("merge-base", pr["base"]["sha"], head).decode().strip()
-    patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, head)
-    if len(patch) > MAX_DIFF:
-        raise ValueError("Diff exceeds 400 KB; split this PR for a complete review")
     paths = git("diff", "--no-renames", "--name-only", "-z", base, head).decode().split("\0")
     anchors = {}
-    for path in filter(None, paths):
-        file_patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, head, "--", path)
-        anchors[path] = changed_lines(file_patch.decode(errors="replace"))
+    patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, head)
+    # Both diffs use Git order. Keep names from -z, including quotes and newlines.
+    for path, data in zip(filter(None, paths), file_patches(patch), strict=True):
+        anchors[path] = changed_lines(data.decode(errors="replace"))
     work.mkdir(parents=True, exist_ok=False)
+    (work / "diff.txt").write_bytes(patch)
     snapshot = work / "source"
     snapshot.mkdir()
     omitted = extract_snapshot(head, snapshot)
-    (work / "diff.txt").write_bytes(patch)
     metadata = {
         "repo": repo,
         "number": number,
@@ -683,9 +695,138 @@ def output_schema(anchors, previous=()):
     if previous:
         followups["items"]["properties"]["id"] = {"enum": [item["id"] for item in previous]}
     encoded = json.dumps(schema)
-    if len(encoded.encode()) > 96_000:
-        raise ValueError("Changed-line schema exceeds 96 KB; split this PR")
+    if len(encoded.encode()) > MAX_SCHEMA_BYTES:
+        raise SchemaTooLarge
     return encoded
+
+
+class SchemaTooLarge(ValueError):
+    pass
+
+
+def file_patches(patch):
+    # A type change can produce deletion and addition sections with the same header.
+    start = 0
+    previous = None
+    for match in re.finditer(rb"(?m)^diff --git .*", patch):
+        if previous is not None and previous != match[0]:
+            yield patch[start : match.start()]
+            start = match.start()
+        previous = match[0]
+    if patch:
+        yield patch[start:]
+
+
+def split_hunk(header, hunk, skipped, path):
+    """Keep original line coordinates, including zero-length ranges and EOF markers."""
+    match = re.match(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", hunk)
+    old, left, new, right = match.groups()
+    old = int(old) + (left == b"0")
+    new = int(new) + (right == b"0")
+    start_old, start_new = old, new
+    body = bytearray()
+    # Reserve space for a rewritten header and bound even a dense line enum.
+    limit = MAX_BATCH_BYTES - len(header) - 80
+
+    def fragment():
+        deleted, added = old - start_old, new - start_new
+        ranges = f"@@ -{start_old - (deleted == 0)},{deleted} +{start_new - (added == 0)},{added} @@\n"
+        return header + ranges.encode() + body
+
+    lines = iter(io.BytesIO(hunk))
+    next(lines)
+    for line in lines:
+        if line.startswith(b"\\"):
+            if body:
+                body.extend(line)
+            continue
+        if body and (len(body) + len(line) > limit or old - start_old + new - start_new >= 6000):
+            yield fragment()
+            body.clear()
+            start_old, start_new = old, new
+        old += not line.startswith(b"+")
+        new += not line.startswith(b"-")
+        if len(line) > limit:
+            locations = []
+            if old > start_old:
+                locations.append(f"LEFT {start_old}")
+            if new > start_new:
+                locations.append(f"RIGHT {start_new}")
+            skipped.append(f"{path} {' / '.join(locations)} 单行超限")
+            start_old, start_new = old, new
+        else:
+            body.extend(line)
+    if body:
+        yield fragment()
+
+
+def plan_batches(patch, metadata, skipped):
+    anchors = metadata["anchors"]
+    previous = metadata.get("previous", [])
+
+    def fits(data, locations):
+        if len(data) > MAX_BATCH_BYTES:
+            return False
+        try:
+            output_schema(locations, previous)
+        except SchemaTooLarge:
+            return False
+        return True
+
+    if fits(patch, anchors):
+        return [(patch, anchors)]
+
+    def group_hunks(path, header, hunks):
+        part = header + b"".join(hunks)
+        lines = changed_lines(part.decode(errors="replace"))
+        if fits(part, {path: lines}):
+            yield path, part, lines
+        elif len(hunks) > 1:
+            middle = len(hunks) // 2
+            yield from group_hunks(path, header, hunks[:middle])
+            yield from group_hunks(path, header, hunks[middle:])
+        elif hunks:
+            for fragment in split_hunk(header, hunks[0], skipped, path):
+                yield path, fragment, changed_lines(fragment.decode(errors="replace"))
+        else:
+            skipped.append(f"{path} 文件头超限")
+
+    def pieces():
+        for path, data in zip(anchors, file_patches(patch), strict=True):
+            if fits(data, {path: anchors[path]}):
+                yield path, data, anchors[path]
+                continue
+            for section in re.split(rb"(?m)(?=^diff --git )", data)[1:]:
+                header, *hunks = re.split(rb"(?m)(?=^@@ -)", section)
+                yield from group_hunks(path, header, hunks)
+
+    batches = []
+    data, locations = bytearray(), {}
+    # Independent paths add disjoint oneOf entries. Estimate their combined size
+    # without serializing every preceding file again on each append.
+    base_size = len(output_schema({}, previous))
+    schema_size = base_size
+    for path, part, lines in pieces():
+        try:
+            extra = len(output_schema({path: lines}, previous)) - base_size
+        except SchemaTooLarge:
+            skipped.append(f"{path} 变更行索引超限")
+            continue
+        if len(part) > MAX_BATCH_BYTES:
+            skipped.append(f"{path} 片段超限")
+            continue
+        if locations and (
+            path in locations or len(data) + len(part) > MAX_BATCH_BYTES or schema_size + extra > MAX_SCHEMA_BYTES
+        ):
+            batches.append((bytes(data), locations))
+            data, locations = bytearray(), {}
+            schema_size = base_size
+        data.extend(part)
+        locations[path] = lines
+        schema_size += extra
+    if locations:
+        batches.append((bytes(data), locations))
+    return batches
 
 
 def run_review(work, executable):
@@ -696,6 +837,171 @@ def run_review(work, executable):
     if not key:
         raise ValueError("Missing repository secret CODEBUDDY_API_KEY")
     metadata = json.loads((work / "metadata.json").read_text())
+    skipped = []
+    batches = plan_batches((work / "diff.txt").read_bytes(), metadata, skipped)
+    if not batches:
+        report_output("failure_reason", "oversized")
+        raise ValueError("No reviewable fragments within budget; no review published")
+    deadline = time.monotonic() + MODEL_SECONDS
+    results = []
+    # The first successful batch rechecks every prior issue against the full snapshot.
+    previous = metadata.get("previous", [])
+    multiple = len(batches) > 1 or bool(skipped)
+    limited = False
+    for index, (data, anchors) in enumerate(batches):
+        reason = RATE_LIMITED if limited else "预算不足"
+        if not limited and index < MAX_BATCHES and time.monotonic() < deadline:
+            scope = f"仅审查第 {index + 1}/{len(batches)} 批，结合快照追踪跨文件影响。" if multiple else "完整 diff"
+            logging.info("Review batch %d/%d (%d bytes).", index + 1, len(batches), len(data))
+            batch = {**metadata, "anchors": anchors, "previous": previous}
+            value, reason = review_batch(work, executable, model, key, batch, data, scope, deadline)
+            limited = reason == RATE_LIMITED
+            if value is not None:
+                results.append(value)
+                previous = []
+                continue
+        for path, sides in anchors.items():
+            ranges = " ".join(f"{side} {lines[0]}-{lines[-1]}" for side, lines in sides.items() if lines)
+            skipped.append(f"{path} {ranges}（{reason}）")
+
+    if not results:
+        if limited:
+            report_output("failure_reason", "rate_limit")
+            raise ValueError("Inference HTTP 429; check quota and rate limits before rerunning")
+        report_output("failure_reason", "timeout" if reason == "超时" or time.monotonic() >= deadline else "empty_output")
+        raise ValueError("No validated review batches; no review published")
+    if len(batches) > 1 and len(metadata["anchors"]) > 1:
+        if skipped or len(batches) >= MAX_BATCHES or time.monotonic() >= deadline:
+            skipped.append("跨模块复查")
+        else:
+            logging.info("Starting cross-file review.")
+            overview, anchors = cross_file_input(metadata["anchors"])
+            if anchors != metadata["anchors"]:
+                skipped.append("跨模块复查仅覆盖部分变更行（索引超限）")
+            scope = "跨模块复查。根据变更行索引读取快照，核对调用方与实现、配置与消费者之间的契约，仅报告跨批次问题"
+            batch = {**metadata, "anchors": anchors, "previous": []}
+            value, reason = review_batch(work, executable, model, key, batch, overview, scope, deadline)
+            if value is None:
+                skipped.append(f"跨模块复查（{reason}）")
+            else:
+                results.append(value)
+
+    value = merge_reviews(results, metadata, skipped) if multiple else results[0]
+    if multiple:
+        if key in json.dumps(value, ensure_ascii=False):
+            raise ValueError("Credential detected in merged output; refusing to publish")
+        if skipped:
+            report_output("partial", "true")
+        metadata["coverage"] = {"batches": len(batches), "skipped": skipped, "total": len(skipped)}
+        (work / "metadata.json").write_text(json.dumps(metadata))
+    (work / "review.json").write_text(json.dumps(value, ensure_ascii=False))
+    logging.info("Validated %s findings from %s.", len(value["findings"]), model)
+
+
+def cross_file_input(anchors):
+    # A compact index directs read-only source tracing, without resending the full diff.
+    try:
+        output_schema(anchors)
+        overview = json.dumps(anchors).encode()
+        if len(overview) <= MAX_BATCH_BYTES:
+            return overview, anchors
+    except SchemaTooLarge:
+        pass
+    selected = {}
+    base_size = len(output_schema({}))
+    schema_size = base_size
+    overview_size = 0
+    for path, sides in anchors.items():
+        sample = {side: lines if len(lines) <= 32 else lines[:16] + lines[-16:] for side, lines in sides.items()}
+        schema_size += len(output_schema({path: sample})) - base_size
+        overview_size += len(json.dumps({path: sample}))
+        if schema_size > MAX_SCHEMA_BYTES or overview_size > MAX_BATCH_BYTES:
+            break
+        selected[path] = sample
+    return json.dumps(selected).encode(), selected
+
+
+def merge_reviews(results, metadata, skipped):
+    findings = {}
+    limitations = []
+    for result in results:
+        for item in result["findings"]:
+            identity = (item["path"], item["side"], item["line"], item["title"].strip().casefold())
+            if identity not in findings or item["priority"] < findings[identity]["priority"]:
+                findings[identity] = item
+        if result["limitations"] and result["limitations"] not in limitations:
+            limitations.append(result["limitations"])
+    ordered = sorted(findings.values(), key=lambda item: item["priority"])
+    followups = results[0]["followups"]
+    capacity = min(MAX_FINDINGS, MAX_HISTORY - sum(item["status"] != "resolved" for item in followups))
+    if len(ordered) > capacity:
+        skipped.append(f"受报告容量限制，另有 {len(ordered) - capacity} 项发现未列出")
+    boundary = "\n".join(limitations)
+    if len(boundary) > 1600:
+        boundary = boundary[:1580] + "…（审查边界已截断）"
+    value = {"findings": ordered[:capacity], "limitations": boundary, "followups": followups}
+    return validate_review(value, metadata)
+
+
+def review_batch(work, executable, model, key, metadata, data, scope, deadline):
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "预算不足"
+        if attempt:
+            if remaining <= EMPTY_RETRY_DELAY:
+                return None, "预算不足"
+            logging.info("Empty model output. Retrying once (2/2) after %ds.", EMPTY_RETRY_DELAY)
+            time.sleep(EMPTY_RETRY_DELAY)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "预算不足"
+            scope += "。上次输出为空，请精简分析并及时提交 StructuredOutput"
+        try:
+            value = invoke_model(work, executable, model, key, metadata, data, scope, remaining)
+        except RateLimited:
+            logging.info("Inference HTTP 429. Stopping further requests for this review.")
+            return None, RATE_LIMITED
+        except subprocess.TimeoutExpired:
+            return None, "超时"
+        if value is not None:
+            return value, ""
+    logging.info("Empty model output after retry.")
+    return None, "两次空输出"
+
+
+class RateLimited(Exception):
+    """The inference endpoint rejected a request and the client did not recover."""
+
+
+def stderr_hint(stderr, size):
+    # Only emit fixed labels. Client errors can echo prompts, credentials and CI commands.
+    stderr.seek(max(0, size - 65536))
+    tail = stderr.read().lower()
+    statuses = re.findall(rb"^ai_review_http=([45][0-9]{2})$", tail, re.MULTILINE)
+    if statuses:
+        return f"http_{int(statuses[-1])} count={len(statuses)}"
+    if not tail.strip():
+        return "none"
+    for label, markers in (
+        ("auth", (b"unauthorized", b"authentication required", b"invalid api key", b"401 unauthorized")),
+        ("permission", (b"forbidden", b"permission denied", b"access denied")),
+        ("quota", (b"insufficient_quota", b"quota exceeded", b"insufficient balance")),
+        ("rate_limit", (b"rate limit", b"rate_limit", b"too many requests")),
+        ("model", (b"model not found", b"unsupported model", b"model_not_found")),
+        ("context", (b"context length", b"context_length", b"prompt is too long")),
+        ("timeout", (b"timed out", b"timeout", b"etimedout")),
+        ("network", (b"econn", b"enotfound", b"fetch failed", b"connection error", b"eai_again")),
+        ("service", (b"bad gateway", b"service unavailable", b"overloaded", b"internal server error")),
+        ("schema", (b"invalid schema", b"invalid json schema", b"structured output failed")),
+        ("client", (b"typeerror:", b"syntaxerror:", b"unhandledpromiserejection")),
+    ):
+        if any(marker in tail for marker in markers):
+            return label
+    return "unknown"
+
+
+def invoke_model(work, executable, model, key, metadata, data, scope, timeout):
     knowledge = "\n\n".join(Path(p).read_text() for p in (".ai/review/knowledge.md", ".ai/review/rules.md"))
     system = (
         "你是 BlueKing 代码审查员。按下列可信目标分支知识和规则审查本次 PR。"
@@ -717,7 +1023,7 @@ def run_review(work, executable):
         f"当前目录是 head 的普通文件快照，缺失/过滤文件：{json.dumps(metadata['omitted'], ensure_ascii=False)}。\n"
         "从 diff 涉及的入口追踪调用方、持久化、依赖和测试；对不可验证的外部实现明确列出边界。\n"
         "待逐项复核的历史记录：\n" + json.dumps(metadata.get("previous", []), ensure_ascii=False) + "\n"
-        "完整 diff：\n" + (work / "diff.txt").read_text(errors="replace")
+        f"{scope}：\n" + data.decode(errors="replace")
     )
     config = work / "config"
     config.mkdir(exist_ok=True)
@@ -729,7 +1035,8 @@ def run_review(work, executable):
         CODEBUDDY_INTERNET_ENVIRONMENT="iOA",
         CODEBUDDY_CONFIG_DIR=str(config),
         CI="true",
-        CLIENT_INFO_PRODUCT_VERSION="2.147.0",
+        CLIENT_INFO_PRODUCT_VERSION="2.192.0",
+        NODE_OPTIONS="--require=" + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
     )
     command = [
         executable,
@@ -761,6 +1068,8 @@ def run_review(work, executable):
     # JSON even with exit 0. Regular files make Node's output writes synchronous.
     # TemporaryFile is private and removed on close; transcripts are never uploaded.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout, tempfile.TemporaryFile() as stderr:
+        started = time.perf_counter()
+        status = "launch_error"
         try:
             completed = subprocess.run(
                 command,
@@ -770,28 +1079,46 @@ def run_review(work, executable):
                 env=env,
                 stdout=stdout,
                 stderr=stderr,
-                timeout=900,
+                timeout=timeout,
             )
+            status = completed.returncode
         except subprocess.TimeoutExpired:
-            report_output("failure_reason", "timeout")
-            raise ValueError("Model exceeded the 900-second execution limit; no review published") from None
+            status = "timeout"
+            raise
+        finally:
+            stderr_size = stderr.seek(0, os.SEEK_END)
+            hint = stderr_hint(stderr, stderr_size)
+            logging.info(
+                "Review client exit=%s elapsed_ms=%d stdout_bytes=%d stderr_bytes=%d stderr_hint=%s",
+                status,
+                (time.perf_counter() - started) * 1000,
+                stdout.seek(0, os.SEEK_END),
+                stderr_size,
+                hint,
+            )
+        # A prior 429 may have recovered inside the CLI. Prefer a valid final result.
+        limited = hint.startswith("http_429 ")
         if completed.returncode != 0:
+            if limited:
+                raise RateLimited
             report_output("failure_reason", "client_exit")
             raise ValueError(f"CodeBuddy failed (exit {completed.returncode}); no review published")
         stdout.seek(0)
         raw = stdout.read()
         if not raw.strip():
-            report_output("failure_reason", "empty_output")
-            raise ValueError("Model returned empty output; no review published")
+            if limited:
+                raise RateLimited
+            return None
         try:
             value = parse_result(raw, metadata["anchors"], metadata, work / "source")
         except (ValueError, KeyError, TypeError, AttributeError):
+            if limited:
+                raise RateLimited from None
             report_output("failure_reason", "invalid_output")
             raise ValueError("Model result failed validation; no review published") from None
     if key in json.dumps(value, ensure_ascii=False):
         raise ValueError("Credential detected in model output; refusing to publish")
-    (work / "review.json").write_text(json.dumps(value, ensure_ascii=False))
-    logging.info("Validated %s findings from %s.", len(value["findings"]), model)
+    return value
 
 
 def safe_text(value):
@@ -841,9 +1168,18 @@ def render_review(value, metadata):
         "## 🔎 AI 代码审查",
         f"📌 `{metadata['head'][:12]}` · 🧪 未执行测试",
     ]
+    coverage = metadata.get("coverage", {})
+    if coverage.get("total"):
+        lines.append("> [!WARNING]\n> **⚠️ 仅完成部分审查，不能据此判定通过。**")
+        missing = "\n".join(safe_text(item[:180]) for item in coverage["skipped"][:20])
+        if coverage["total"] > 20:
+            missing += f"\n共 {coverage['total']} 项，前 20 项如上，完整列表见本轮审查产物 metadata.json。"
+        lines.append(disclosure("未覆盖范围与限制", missing))
+    elif coverage:
+        lines.append(f"已完成 {coverage['batches']} 批差异审查。")
     if pending:
         lines.append(f"> [!WARNING]\n> **⚠️ 有 {pending} 项问题需要处理或确认**\n>\n> 请优先查看下方待处理问题。")
-    else:
+    elif not coverage.get("total") and not metadata.get("history_note"):
         lines.append("> [!NOTE]\n> **✅ 本次未发现有充分证据的新增 P1/P2 问题。**\n>\n> 此结论不代表已满足合入或发布条件。")
     lines.append(
         "| 🆕 新增 | 🔴 仍存在 | ✅ 已修复 | ❔ 待确认 |\n| :---: | :---: | :---: | :---: |\n"

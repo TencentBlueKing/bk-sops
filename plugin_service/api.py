@@ -57,6 +57,25 @@ logger = logging.getLogger(PLUGIN_LOGGER)
 SYSTEM_TENANT_ID = "system"
 
 
+def _apply_plugin_form_render_policy(plugin_code, data):
+    """第三方插件默认按声明式 inputs 渲染表单，支持通过配置切换为白名单或兼容模式"""
+    if not isinstance(data, dict):
+        return data
+    forms = data.get("forms")
+    if not isinstance(forms, dict) or "renderform" not in forms:
+        return data
+
+    mode = (env.PLUGIN_SERVICE_RENDERFORM_MODE or "declarative_only").strip().lower()
+    if mode == "compat":
+        return data
+
+    if mode == "allowlist" and plugin_code in env.PLUGIN_SERVICE_RENDERFORM_ALLOWLIST:
+        return data
+
+    forms["renderform"] = ""
+    return data
+
+
 def _resolve_plugin_tenant_id(request):
     """根据前端传来的 app_tenant_mode 推断插件所在的租户 ID"""
     app_tenant_mode = request.validated_data.get("app_tenant_mode") or request.query_params.get("app_tenant_mode")
@@ -305,16 +324,16 @@ def _get_plugin_detail_list_single_tenant(request, search_term, exclude_not_depl
 @inject_plugin_client
 def get_plugin_detail(request: Request):
     """获取插件服务详情"""
+    plugin_code = request.validated_data.get("plugin_code")
     plugin_version = request.validated_data.get("plugin_version")
     with_app_detail = request.validated_data.get("with_app_detail")
     plugin_detail = request.plugin_client.get_detail(plugin_version)
     if not plugin_detail["result"]:
         return JsonResponse(plugin_detail)
+    _apply_plugin_form_render_policy(plugin_code, plugin_detail.get("data"))
     if with_app_detail:
         tenant_id = _resolve_plugin_tenant_id(request)
-        app_detail = PluginServiceApiClient.get_plugin_app_detail(
-            request.validated_data.get("plugin_code"), tenant_id=tenant_id
-        )
+        app_detail = PluginServiceApiClient.get_plugin_app_detail(plugin_code, tenant_id=tenant_id)
         if not app_detail["result"]:
             return JsonResponse(app_detail)
         plugin_detail["data"]["app"] = app_detail["data"]
@@ -378,7 +397,9 @@ def get_plugin_app_detail(request: Request):
 
 
 @swagger_auto_schema(
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE"], operation_summary="获取插件服务提供的数据接口数据", responses={200: "插件数据接口返回"}
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    operation_summary="获取插件服务提供的数据接口数据",
+    responses={200: "插件数据接口返回"},
 )
 @api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
 def get_plugin_api_data(request: Request, plugin_code: str, data_api_path: str):
@@ -430,9 +451,9 @@ def get_plugin_api_data(request: Request, plugin_code: str, data_api_path: str):
         return JsonResponse({"message": message, "result": False, "data": None})
 
     # 注入插件特定前缀HEADER
-    http_headers = dict(
-        [(key[5:].replace("_", "-"), value) for key, value in request.META.items() if key.startswith("HTTP_BK_PLUGIN_")]
-    )
+    http_headers = {
+        key[5:].replace("_", "-"): value for key, value in request.META.items() if key.startswith("HTTP_BK_PLUGIN_")
+    }
     params = {
         "method": request.method,
         "url": "/" + data_api_path,

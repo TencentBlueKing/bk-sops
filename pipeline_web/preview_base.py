@@ -14,12 +14,12 @@ specific language governing permissions and limitations under the License.
 import logging
 import traceback
 from copy import deepcopy
+
 import ujson as json
 from django.core.exceptions import ValidationError
-
-from pipeline.models import TemplateScheme
-from pipeline.core.constants import PE
 from pipeline.component_framework.constant import ConstantPool
+from pipeline.core.constants import PE
+from pipeline.models import TemplateScheme
 from pipeline.validators.gateway import validate_gateways
 from pipeline.validators.utils import format_node_io_to_list
 
@@ -28,20 +28,26 @@ logger = logging.getLogger("root")
 
 class PipelineTemplateWebPreviewer(object):
     @staticmethod
-    def get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list, check_schemes_exist=False):
+    def get_template_exclude_task_nodes_with_schemes(pipeline_tree, scheme_id_list, *, template_id):
         """
         根据执行方案获取要剔除的模版节点
         @param pipeline_tree:
         @param scheme_id_list:
-        @param check_schemes_exist:
+        @param template_id: 当前流程定义的主键（PipelineTemplate.id）
         @return:
         """
         template_nodes_set = set(pipeline_tree[PE.activities].keys())
         exclude_task_nodes_id_set = set()
         if scheme_id_list:
-            scheme_dict = TemplateScheme.objects.in_bulk(scheme_id_list)
-            if check_schemes_exist and len(scheme_dict) != len(scheme_id_list):
-                raise ValidationError(f"not all input scheme id exit: {set(scheme_id_list)-set(scheme_dict.keys())}")
+            # 编辑器用 0 表示不使用执行方案。其余方案必须全部属于本次预览或执行的流程。
+            if not isinstance(scheme_id_list, (list, tuple)) or any(not str(pk).isdecimal() for pk in scheme_id_list):
+                raise ValidationError("执行方案 ID 无效")
+            scheme_ids = {int(pk) for pk in scheme_id_list} - {0}
+            if not scheme_ids:
+                return []
+            scheme_dict = TemplateScheme.objects.filter(template_id=template_id).in_bulk(scheme_ids)
+            if len(scheme_dict) != len(scheme_ids):
+                raise ValidationError("执行方案不存在或不属于当前流程")
             scheme_data_set = set()
             for scheme in scheme_dict.values():
                 scheme_data = json.loads(scheme.data)

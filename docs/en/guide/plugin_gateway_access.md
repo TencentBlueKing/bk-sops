@@ -12,6 +12,7 @@ Before integrating, make sure that:
 4. the consumer owns valid `bk_app_code / bk_app_secret`
 5. the callback domain is included in `callback_domain_allow_list`
 6. the target plugin id is not included in the source-level `do_not_open_list`
+7. the calling app code is in the source’s `allowed_app_codes`. See [Upgrading existing sources](../deploy/plugin_gateway_deploy.md#upgrading-existing-sources).
 
 Additional rules:
 

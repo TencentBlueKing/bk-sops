@@ -2,6 +2,8 @@
 
 Create a task with a flow template
 
+The common template must be visible to the current tenant and available to the target project. Fixed business IDs in shared templates use the target project's business ID. Visible business variables keep explicitly supplied values. Shared templates and their subprocesses cannot specify node execution proxies.
+
 ### Request Parameters
 
 #### Interface Parameters
@@ -11,7 +13,7 @@ Create a task with a flow template
 |   bk_biz_id    |   string     |   YES   |  the business ID |
 |   template_id  |   string     |   YES   |  the flow template ID |
 | scope | string | NO | bk_biz_id scope. default value is 'cmdb_biz' and bk_sops will find a project which relate cmdb business id equal to bk_biz_id. otherwise, bk_sops will find a project which id equal to bk_biz_id when scope value is 'project' |
-|   template_source | string   | NO    | source of flow，default value is business. business: from business, common: from common flow |
+|   template_source | string   | NO    | Defaults to business. Both business and project select a project template. Use common for a common template. Other values are rejected. |
 |   name         |   string     |   YES   |  task name |
 |   flow_type    |   string     |   NO    |  flow type，common: common flow，common_func：functional flow. Default is common |
 |   constants    |   dict       |   NO    |  global variables，details are described below |

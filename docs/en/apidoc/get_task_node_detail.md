@@ -4,8 +4,6 @@ Query a task node execution details
 
 Project constants come from the project that owns the task. A business ID is resolved to its corresponding SOPS project first.
 
-If the execution snapshot is missing, the node path cannot be verified and the query fails with `UNKNOWN_ERROR`. A path that does not match the node returns `REQUEST_PARAM_INVALID`.
-
 #### Interface Parameters
 
 | Field            | Type   | Required | Description                                                                           |
@@ -14,8 +12,8 @@ If the execution snapshot is missing, the node path cannot be verified and the q
 | task_id          | string | YES      | the task ID                                                                           |
 | node_id          | string | YES      | the node ID of task                                                                   |
 | component_code   | string | NO       | the code of Standard Plugin, this field is required when query a Standard Plugin node |
-| subprocess_stack | string | NO       | JSON array of subprocess node IDs from outermost to innermost. |
-| loop             | int    | NO       | the loop count of node                                                                |
+| subprocess_stack | string | NO       | JSON array of subprocess node IDs from outermost to innermost. A path that does not match the node returns a parameter error. |
+| loop             | int    | NO       | Positive integer specifying the node loop, starting at 1. A request for a past loop returns `result=false` if its execution record is missing. |
 | max_histories | int | NO | Number of recent retries in compact responses. Defaults to 3. Use 0 for an empty array. Ignored for regular responses. |
 
 ### Request Parameters Example

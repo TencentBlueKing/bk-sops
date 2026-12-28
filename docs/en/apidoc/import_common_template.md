@@ -2,6 +2,8 @@
 
 import common flow template
 
+New templates are private to the current tenant. Overwriting a template preserves its tenant scope. Only the system tenant can overwrite a shared template.
+
 ### Request Parameters
 
 #### Interface Parameters

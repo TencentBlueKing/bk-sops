@@ -40,6 +40,7 @@ from gcloud.iam_auth import IAMMeta
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.apigw import FastCreateTaskInterceptor
 from gcloud.taskflow3.models import TaskFlowInstance
+from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.strings import standardize_name
@@ -68,13 +69,14 @@ def fast_create_task(request, project_id):
 
     try:
         pipeline_tree = params["pipeline_tree"]
+        validate_executor_proxy(pipeline_tree, request.user.username)
         pipeline_instance_kwargs = {
             "name": standardize_name(params["name"], TASK_NAME_MAX_LENGTH),
             "creator": request.user.username,
             "pipeline_tree": pipeline_tree,
             "description": params.get("description", ""),
         }
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, PipelineException) as e:
         return {"result": False, "message": "invalid params: %s" % str(e), "code": err_code.REQUEST_PARAM_INVALID.code}
 
     has_common_subprocess = params.get("has_common_subprocess", False)
@@ -85,7 +87,7 @@ def fast_create_task(request, project_id):
             else TaskTemplate(pipeline_template=None)
         )
         pipeline_instance = TaskFlowInstance.objects.create_pipeline_instance(
-            template=template, **pipeline_instance_kwargs
+            template=template, execution_project=project, **pipeline_instance_kwargs
         )
     except PipelineException as e:
         message = "[API] fast_create_task create pipeline error: %s" % str(e)

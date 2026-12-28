@@ -161,7 +161,7 @@ class FormatTemplateDataUnfoldSubprocessTest(TestCase):
             # replace_template_id 先调用（user-facing → internal UUID）
             mock_replace.assert_called_once_with(tmpl.__class__, pipeline_tree)
             # unfold_subprocess 调用
-            mock_unfold.assert_called_once_with(pipeline_tree, tmpl.__class__)
+            mock_unfold.assert_called_once_with(pipeline_tree, tmpl.__class__, project=None)
             # replace_template_id_recursive 最后调用（internal UUID → user-facing）
             mock_replace_recursive.assert_called_once_with(tmpl.__class__, pipeline_tree, reverse=True)
             # line/location 已 pop

@@ -12,12 +12,8 @@ specific language governing permissions and limitations under the License.
 """
 
 import jsonschema
-from iam import IAM, Action
-from iam.exceptions import AuthFailedException
 
-from gcloud.iam_auth import IAMMeta
-from gcloud.iam_auth.utils import get_allowed_common_template_ids
-from gcloud.iam_auth.view_interceptors.apigw import CreatePeriodicTaskInterceptor
+from gcloud.common_template.models import CommonTemplate
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
@@ -36,50 +32,6 @@ TEST_TEMPLATE_ID = "1"
 class CreatePeriodicTaskAPITest(APITest):
     def url(self):
         return "/apigw/create_periodic_task/{template_id}/{project_id}/"
-
-    @patch("gcloud.iam_auth.res_factory.CommonTemplate.objects.filter")
-    def test_common_periodic_creation_matches_list_for_template_and_project(self, fetch_values):
-        fetch_values.return_value.values.return_value.first.return_value = {
-            "pipeline_template__creator": "owner",
-            "pipeline_template__name": "common",
-        }
-        sdk = IAM("test", "test", "http://localhost", "system")
-        policy = {
-            "op": "AND",
-            "content": [
-                {"op": "eq", "field": "common_flow.id", "value": "42"},
-                {"op": "eq", "field": "project.id", "value": "456"},
-            ],
-        }
-        request = MockJsonBodyRequest("POST", {"template_source": "common"}, username="periodic_creator")
-        request.is_trust = False
-        action = Action(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION)
-        interceptor = CreatePeriodicTaskInterceptor()
-
-        def query_policy(system, payload):
-            self.assertEqual(payload["action"]["id"], IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION)
-            return True, "", policy
-
-        with patch("gcloud.iam_auth.utils.get_iam_client", return_value=sdk), patch(
-            "gcloud.iam_auth.view_interceptors.apigw.create_periodic_task.get_iam_client", return_value=sdk
-        ), patch.object(sdk._client, "v2_policy_query", side_effect=query_policy):
-            for template_id, project_id, allowed in ((42, 456, True), (42, 457, False), (43, 456, False)):
-                with self.subTest(template_id=template_id, project_id=project_id):
-                    request.project = MockProject(project_id=project_id, bk_biz_id=TEST_BIZ_CC_ID)
-                    allowed_ids = get_allowed_common_template_ids(
-                        request.user.username,
-                        project_id,
-                        [template_id],
-                        action,
-                        request.user.tenant_id,
-                        for_gateway=True,
-                    )
-                    self.assertEqual(allowed_ids, [template_id] if allowed else [])
-                    if allowed:
-                        interceptor.process(request, template_id=str(template_id), project_id=TEST_BIZ_CC_ID)
-                    else:
-                        with self.assertRaises(AuthFailedException):
-                            interceptor.process(request, template_id=str(template_id), project_id=TEST_BIZ_CC_ID)
 
     @mock.patch(TASKINSTANCE_PREVIEW_TREE, MagicMock())
     @mock.patch(APIGW_CREATE_PERIODIC_TASK_JSON_SCHEMA_VALIDATE, MagicMock())
@@ -173,11 +125,11 @@ class CreatePeriodicTaskAPITest(APITest):
             bk_biz_id=TEST_BIZ_CC_ID,
             from_cmdb=True,
         )
-        template = MockCommonTemplate()
+        template = MockCommonTemplate(tenant_id="system")
         template.version = "version"
         replace_template_id_mock = MagicMock()
 
-        with mock.patch(COMMONTEMPLATE_GET, MagicMock(return_value=template)):
+        with mock.patch(COMMONTEMPLATE_TENANT_GET, MagicMock(return_value=template)):
             with mock.patch(PROJECT_GET, MagicMock(return_value=proj)):
                 with mock.patch(PERIODIC_TASK_CREATE, MagicMock(return_value=task)):
                     with mock.patch(
@@ -195,6 +147,7 @@ class CreatePeriodicTaskAPITest(APITest):
                                 }
                             ),
                             content_type="application/json",
+                            headers={"X-Bk-Tenant-Id": "system"},
                         )
 
                         PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes.assert_called_with(
@@ -214,7 +167,8 @@ class CreatePeriodicTaskAPITest(APITest):
 
                         data = json.loads(response.content)
 
-                        replace_template_id_mock.assert_called_once_with(TaskTemplate, template.pipeline_tree)
+                        template.bind_business.assert_called_once_with(template.pipeline_tree, proj, supplied={})
+                        replace_template_id_mock.assert_called_once_with(CommonTemplate, template.pipeline_tree)
 
                         self.assertTrue(data["result"], msg=data)
                         self.assertEqual(data["data"], assert_data)

@@ -11,12 +11,19 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from types import SimpleNamespace
+
 import ujson as json
+from django.db import IntegrityError
+from pipeline.models import PipelineTemplate, TemplateScheme
+from rest_framework.exceptions import ValidationError
 
 from gcloud import err_code
 from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.template_base.apis.drf.viewsets.template_scheme import TemplateSchemeViewSet
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
+from gcloud.tests.taskflow3.test_execution_scope_validation import _build_two_node_tree
 
 from .utils import TEST_APP_CODE, TEST_USERNAME, APITest
 
@@ -38,7 +45,7 @@ TEST_PIPELINE_TREE = {
     "constants": {},
 }
 
-TEMPLATESCHEME_CREATE = "gcloud.apigw.views.create_template_scheme.TemplateScheme.objects.create"
+TEMPLATESCHEME_CREATE = "pipeline.models.TemplateScheme.objects.create"
 
 
 def mock_project():
@@ -61,7 +68,7 @@ def mock_template():
 def build_scheme_mock():
     scheme_mock = MagicMock(
         id=1,
-        unique_id="{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
+        unique_id=f"p{TEST_PIPELINE_TEMPLATE_ID}-{TEST_SCHEME_NAME}",
         data=TEST_SCHEME_DATA,
     )
     # name 是 MagicMock 的保留参数，需通过属性赋值方式设置
@@ -103,14 +110,14 @@ class CreateTemplateSchemeAPITest(APITest):
             data["data"],
             {
                 "id": 1,
-                "unique_id": "{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
+                "unique_id": f"p{TEST_PIPELINE_TEMPLATE_ID}-{TEST_SCHEME_NAME}",
                 "name": TEST_SCHEME_NAME,
                 "data": TEST_SCHEME_DATA,
             },
         )
         mock_scheme_create.assert_called_once_with(
             template_id=TEST_PIPELINE_TEMPLATE_ID,
-            unique_id="{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
+            unique_id=f"p{TEST_PIPELINE_TEMPLATE_ID}-{TEST_SCHEME_NAME}",
             name=TEST_SCHEME_NAME,
             data=TEST_SCHEME_DATA,
         )
@@ -128,7 +135,7 @@ class CreateTemplateSchemeAPITest(APITest):
         # data 传入列表时，应统一转换为 JSON 字符串后落库
         mock_scheme_create.assert_called_once_with(
             template_id=TEST_PIPELINE_TEMPLATE_ID,
-            unique_id="{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
+            unique_id=f"p{TEST_PIPELINE_TEMPLATE_ID}-{TEST_SCHEME_NAME}",
             name=TEST_SCHEME_NAME,
             data=TEST_SCHEME_DATA,
         )
@@ -221,7 +228,7 @@ class CreateTemplateSchemeAPITest(APITest):
         self.assertEqual(data["data"]["name"], TEST_SCHEME_NAME)
         mock_scheme_create.assert_called_once_with(
             template_id=TEST_PIPELINE_TEMPLATE_ID,
-            unique_id="{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
+            unique_id=f"p{TEST_PIPELINE_TEMPLATE_ID}-{TEST_SCHEME_NAME}",
             name=TEST_SCHEME_NAME,
             data=TEST_SCHEME_DATA,
         )
@@ -266,11 +273,17 @@ class CreateTemplateSchemeAPITest(APITest):
         self.assertIn(TEST_REQUIRED_NODE_ID, data["message"])
         mock_scheme_create.assert_not_called()
 
-    @mock.patch(PROJECT_GET, MagicMock(return_value=mock_project()))
-    @mock.patch(TASKTEMPLATE_GET, MagicMock(side_effect=TaskTemplate.DoesNotExist))
+    @mock.patch(PROJECT_GET, MagicMock(return_value=MockProject(project_id=456, bk_biz_id=TEST_PROJECT_ID)))
+    @mock.patch(TASKTEMPLATE_GET, side_effect=TaskTemplate.DoesNotExist)
     @mock.patch(TEMPLATESCHEME_CREATE)
-    def test_create_template_scheme__template_not_exist(self, mock_scheme_create):
-        response = self.post(json.dumps({"name": TEST_SCHEME_NAME, "data": TEST_SCHEME_DATA}))
+    def test_create_template_scheme__template_outside_project_or_tenant(self, mock_scheme_create, get_template):
+        response = self.post(
+            json.dumps({"name": TEST_SCHEME_NAME, "data": TEST_SCHEME_DATA}),
+            extra_headers={"HTTP_X_BK_TENANT_ID": "tenant-a"},
+        )
+        get_template.assert_called_once_with(
+            id=TEST_TEMPLATE_ID, project_id=456, project__tenant_id="tenant-a", is_deleted=False
+        )
 
         data = json.loads(response.content)
         self.assertFalse(data["result"])
@@ -278,22 +291,58 @@ class CreateTemplateSchemeAPITest(APITest):
         mock_scheme_create.assert_not_called()
 
     @mock.patch(PROJECT_GET, MagicMock(return_value=mock_project()))
+    @mock.patch(TASKTEMPLATE_GET)
+    def test_web_and_tools_share_scheme_names(self, get_template):
+        definition = PipelineTemplate.objects.create_model(_build_two_node_tree(), name="flow", creator="tester")
+        template = mock_template()
+        template.pipeline_template = definition
+        get_template.return_value = template
+        web = TemplateSchemeViewSet()
+        params = {"name": TEST_SCHEME_NAME, "data": TEST_SCHEME_DATA}
+        request = SimpleNamespace(scheme_template=template, data=params)
+        self.assertEqual(web.create(request).status_code, 201)
+        duplicate = self.post(json.dumps(params)).json()
+        self.assertFalse(duplicate["result"])
+        self.assertEqual(duplicate["code"], err_code.REQUEST_PARAM_INVALID.code)
+        self.assertEqual(TemplateScheme.objects.filter(template=definition, name=TEST_SCHEME_NAME).count(), 1)
+
+        params["name"] = "another"
+        created = self.post(json.dumps(params)).json()
+        self.assertTrue(created["result"], created)
+        self.assertEqual(created["data"]["unique_id"], f"p{definition.pk}-another")
+        with self.assertRaises(ValidationError):
+            web.create(request)
+
+    @mock.patch(PROJECT_GET, MagicMock(return_value=mock_project()))
+    @mock.patch(TASKTEMPLATE_GET)
+    def test_legacy_scheme_names_are_local_to_the_definition(self, get_template):
+        definition = PipelineTemplate.objects.create_model(_build_two_node_tree(), name="flow", creator="tester")
+        other = PipelineTemplate.objects.create_model(_build_two_node_tree(), name="other", creator="tester")
+        template = mock_template()
+        template.pipeline_template = definition
+        get_template.return_value = template
+        legacy = TemplateScheme.objects.create(template=definition, unique_id="imported-123", name="old", data="[]")
+        duplicate = self.post(json.dumps({"name": "old", "data": TEST_SCHEME_DATA})).json()
+        self.assertFalse(duplicate["result"])
+        self.assertEqual(duplicate["code"], err_code.REQUEST_PARAM_INVALID.code)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.unique_id, "imported-123")
+
+        TemplateScheme.objects.create(template=other, unique_id=f"{TEST_TEMPLATE_ID}-same", name="same", data="[]")
+        created = self.post(json.dumps({"name": "same", "data": TEST_SCHEME_DATA})).json()
+        self.assertTrue(created["result"], created)
+        self.assertEqual(created["data"]["unique_id"], f"p{definition.pk}-same")
+
+    @mock.patch(PROJECT_GET, MagicMock(return_value=mock_project()))
     @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=mock_template()))
+    @mock.patch(TEMPLATESCHEME_CREATE, side_effect=IntegrityError("duplicate"))
     @mock.patch(TEMPLATESCHEME_FILTER)
-    @mock.patch(TEMPLATESCHEME_CREATE)
-    def test_create_template_scheme__scheme_already_exist(self, mock_scheme_create, mock_scheme_filter):
-        mock_scheme_filter.return_value.exists.return_value = True
-
-        response = self.post(json.dumps({"name": TEST_SCHEME_NAME, "data": TEST_SCHEME_DATA}))
-
-        data = json.loads(response.content)
-        self.assertFalse(data["result"])
-        self.assertEqual(data["code"], err_code.REQUEST_PARAM_INVALID.code)
-        mock_scheme_filter.assert_called_once_with(
-            template_id=TEST_PIPELINE_TEMPLATE_ID,
-            unique_id="{}-{}".format(TEST_TEMPLATE_ID, TEST_SCHEME_NAME),
-        )
-        mock_scheme_create.assert_not_called()
+    def test_same_name_created_during_insert(self, scheme_filter, create):
+        scheme_filter.return_value.exclude.return_value.exists.side_effect = [False, True]
+        response = self.post(json.dumps({"name": TEST_SCHEME_NAME, "data": TEST_SCHEME_DATA})).json()
+        self.assertFalse(response["result"])
+        self.assertEqual(response["code"], err_code.REQUEST_PARAM_INVALID.code)
+        create.assert_called_once()
 
     @mock.patch(PROJECT_GET, MagicMock(return_value=mock_project()))
     @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=mock_template()))

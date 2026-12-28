@@ -37,7 +37,7 @@ Create an execution scheme for a flow template
     "result": true,
     "data": {
         "id": 1,
-        "unique_id": "96-scheme one",
+        "unique_id": "p4-scheme one",
         "name": "scheme one",
         "data": "[\"node19fe67fe8e59c75a63b3a639a605d8\"]"
     },
@@ -62,6 +62,6 @@ Create an execution scheme for a flow template
 | Field      | Type      | Description      |
 |-----------|----------|-----------|
 |  id      |    int     |      execution scheme ID     |
-|  unique_id     |    string     |    unique ID of the execution scheme, in the format of `{template_id}-{scheme_name}`     |
+|  unique_id     |    string     |    Unique scheme ID. Names must be unique within a template. Use the returned ID as provided. Existing IDs remain valid.     |
 |  name     |    string     |    execution scheme name     |
 |  data     |    string     |    node id list contained in the scheme (JSON string)     |

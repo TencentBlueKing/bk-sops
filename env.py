@@ -37,6 +37,13 @@ def _get_int_env(name, default):
         return default
 
 
+def _get_bool_env(name, default):
+    value = os.getenv(name)
+    if value in (None, ""):
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
 # 蓝鲸监控自定义上报配置
 BK_MONITOR_REPORT_ENABLE = int(os.getenv("MONITOR_REPORT_ENABLE", 0)) == 1
 BK_MONITOR_REPORT_URL = os.getenv("MONITOR_REPORT_URL")
@@ -79,7 +86,7 @@ BKAPP_INNER_CALLBACK_ENTRY = os.getenv("BKAPP_INNER_CALLBACK_ENTRY", "")
 
 # node_callback 相关安全配置
 # 用于 callback token 加解密的 Fernet 密钥（URL-safe base64 编码的 32 字节随机串）
-# 配置后将覆盖 ver_settings 中的默认 CALLBACK_KEY；未配置则沿用代码内置默认值（仅建议用于本地开发）
+# 生产与预发布必须配置。未配置时，本地开发和测试从 SECRET_KEY 派生。
 BKAPP_CALLBACK_KEY = os.getenv("BKAPP_CALLBACK_KEY", "")
 
 # 插件网关按业务 ID 自动解析项目的 scope_type 列表
@@ -92,8 +99,18 @@ BKAPP_PLUGIN_GATEWAY_BIZ_SCOPE_TYPES = tuple(
     if scope_type.strip()
 )
 
-# 网关管理员
-BK_APIGW_MANAGER_MAINTAINERS = os.getenv("BK_APIGW_MANAGER_MAINTAINERS", "admin").split(",")
+# 多租户模式开关（需要在 BK_ADMIN_USERNAME 之前定义）
+ENABLE_MULTI_TENANT_MODE = (
+    os.getenv("BKPAAS_MULTI_TENANT_MODE", os.getenv("ENABLE_MULTI_TENANT_MODE", "false")).lower() == "true"
+)
+
+# 优先使用平台下发的管理员，未配置时沿用各模式的默认账号。
+BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME", "").strip() or (
+    "bk_admin" if ENABLE_MULTI_TENANT_MODE else "admin"
+)
+
+# 网关管理员（使用系统管理员作为默认值）
+BK_APIGW_MANAGER_MAINTAINERS = os.getenv("BK_APIGW_MANAGER_MAINTAINERS", BK_ADMIN_USERNAME).split(",")
 
 # 启动节点日志数据源拉取
 NODE_LOG_DATA_SOURCE = os.getenv("NODE_LOG_DATA_SOURCE", "DATABASE")
@@ -136,12 +153,15 @@ EXPIRED_SESSION_CLEAN_CRON = json.loads(
 )  # UTC time
 
 # V2引擎任务清理配置
-ENABLE_CLEAN_EXPIRED_V2_TASK = bool(os.getenv("BKAPP_ENABLE_CLEAN_EXPIRED_V2_TASK", False))
+_CLEAN_TRUE_VALUES = {"1", "true", "yes", "on"}
+ENABLE_CLEAN_EXPIRED_V2_TASK = os.getenv("BKAPP_ENABLE_CLEAN_EXPIRED_V2_TASK", "").strip().lower() in _CLEAN_TRUE_VALUES
 CLEAN_EXPIRED_V2_TASK_CRON = tuple(os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_CRON", "30 0 * * *").split())
 V2_TASK_VALIDITY_DAY = int(os.getenv("BKAPP_V2_TASK_VALIDITY_DAY", 730))
 CLEAN_EXPIRED_V2_TASK_BATCH_NUM = int(os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_BATCH_NUM", 100))
 CLEAN_EXPIRED_V2_TASK_NODE_BATCH_NUM = int(os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_NODE_BATCH_NUM", 10000))
-CLEAN_EXPIRED_V2_TASK_INSTANCE = bool(os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_INSTANCE", False))
+CLEAN_EXPIRED_V2_TASK_INSTANCE = (
+    os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_INSTANCE", "").strip().lower() in _CLEAN_TRUE_VALUES
+)
 CLEAN_EXPIRED_V2_TASK_CREATE_METHODS = os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_CREATE_METHODS", "periodic").split(",")
 # 没有配置则默认清除所有项目
 CLEAN_EXPIRED_V2_TASK_PROJECTS = json.loads(os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_PROJECTS", "[]"))
@@ -330,15 +350,12 @@ TEMPLATE_MARKET_HOST = os.getenv("TEMPLATE_MARKET_HOST", "")
 # 模板市场文档路由
 TEMPLATE_MARKET_DOC_URL = os.getenv("TEMPLATE_MARKET_DOC_URL", "")
 
-ENABLE_MULTI_TENANT_MODE = (
-    os.getenv("BKPAAS_MULTI_TENANT_MODE", os.getenv("ENABLE_MULTI_TENANT_MODE", "false")).lower() == "true"
-)
-
 # 统计信息清理配置
 CLEAN_EXPIRED_STATISTICS_CRON = tuple(os.getenv("BKAPP_CLEAN_EXPIRED_STATISTICS_CRON", "30 0 * * *").split())
 BKPAAS_USER_URL = os.getenv("BKPAAS_USER_URL")
 
-CLEAN_EXPIRED_V2_TASK_DATA_CONFIG = os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_DATA_CONFIG", "")
+# 仅未配置时允许单租户回退旧配置。显式空值不应意外重启清理。
+CLEAN_EXPIRED_V2_TASK_DATA_CONFIG = os.getenv("BKAPP_CLEAN_EXPIRED_V2_TASK_DATA_CONFIG")
 ARCHIVE_EXPIRED_V2_TASK_DATA_CONFIG = os.getenv("BKAPP_ARCHIVE_EXPIRED_V2_TASK_DATA_CONFIG", "")
 CLEAR_STATISTICS_INFO_CONFIG = os.getenv("BKAPP_CLEAR_STATISTICS_INFO_CONFIG", "")
 BKPAAS_USER_URL = os.getenv("BKPAAS_USER_URL")
@@ -346,6 +363,19 @@ BKPAAS_USER_URL = os.getenv("BKPAAS_USER_URL")
 # 允许的HTTP插件域名
 ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = bool(int(os.getenv("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", 1)))
 ALLOWED_HTTP_PLUGIN_DOMAINS = os.getenv("ALLOWED_HTTP_PLUGIN_DOMAINS", "")
+# HTTP 插件与远程下拉数据源 TLS 证书校验开关，默认开启；内网自签名环境可通过 0/false 关闭
+HTTP_PLUGIN_VERIFY_SSL = _get_bool_env("BKAPP_HTTP_PLUGIN_VERIFY_SSL", True)
+# HTTP 插件与远程下拉数据源最大重定向跳数，0 表示禁止跟随重定向
+HTTP_PLUGIN_MAX_REDIRECTS = max(0, _get_int_env("BKAPP_HTTP_PLUGIN_MAX_REDIRECTS", 3))
+
+# 任务回调、模板 webhook、AI 群通知的出站地址白名单，与 HTTP 插件白名单分开配置
+ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = bool(int(os.getenv("BKAPP_ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", 1)))
+# 逗号分隔，如 "example.com,*.example.org"；为空时只允许蓝鲸域名
+ALLOWED_OUTBOUND_CALLBACK_DOMAINS = os.getenv("BKAPP_ALLOWED_OUTBOUND_CALLBACK_DOMAINS", "")
+# 内网部署时白名单域名可能解析到内网地址，开启后允许内网地址，本机和链路本地地址仍会被拒绝
+ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP = bool(int(os.getenv("BKAPP_ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP", 0)))
+# AI 群通知额外允许的机器人域名
+ALLOWED_AI_NOTIFY_WEBHOOK_DOMAINS = os.getenv("BKAPP_ALLOWED_AI_NOTIFY_WEBHOOK_DOMAINS", "qyapi.weixin.qq.com")
 
 BK_DATA_REPORT_API_URL = os.getenv("BK_DATA_REPORT_API_URL", "")
 
@@ -357,6 +387,9 @@ MAX_WEBHOOK_TIMEOUT = int(os.getenv("MAX_WEBHOOK_TIMEOUT", 10))
 # agent配置
 AI_SOPS_AGENT_URL = os.getenv("AI_SOPS_AGENT_URL", "")  # 智能体网关地址，需携带环境
 BK_AGENT_FLOWS_BUILD_URL = os.getenv("BK_AGENT_FLOWS_BUILD_URL", "")
+
+# 旧版网关尚未支持 MCP 同步时可单独关闭，保留资源发布和公钥获取。
+SYNC_APIGW_MCP_SERVERS = _get_bool_env("BKAPP_SYNC_APIGW_MCP_SERVERS", True)
 
 # APIGW MCP app_code前缀配置
 APIGW_MCP_APP_CODE_PREFIX = os.getenv("APIGW_MCP_APP_CODE_PREFIX", "v_mcp")

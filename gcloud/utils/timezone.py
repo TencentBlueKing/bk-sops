@@ -13,8 +13,10 @@ specific language governing permissions and limitations under the License.
 
 import logging
 
+from blueapps.account.components.bk_token.verification_strategy import TokenVerifier
 from django.core.cache import cache
 
+from gcloud.utils.token_backend import use_esb_login
 from packages.bkapi.bk_login.shortcuts import get_client_by_request
 
 logger = logging.getLogger("root")
@@ -33,12 +35,18 @@ def get_user_timezone(request, use_cache=True):
     time_zone = None
     # get time_zone of user
     try:
-        client = get_client_by_request(request)
-        user_info = client.api.get_bk_token_userinfo(
-            {"bk_token": request.COOKIES.get("bk_token")}, headers={"X-Bk-Tenant-Id": request.user.tenant_id}
-        )
-
-        time_zone = user_info.get("data", {}).get("time_zone", "")
+        bk_token = request.COOKIES.get("bk_token")
+        if use_esb_login():
+            ok, user_info = TokenVerifier().get_user_info(bk_token)
+            if ok:
+                time_zone = user_info.get("time_zone", "")
+        else:
+            client = get_client_by_request(request)
+            login_tenant_id = getattr(request.user, "login_tenant_id", request.user.tenant_id)
+            user_info = client.api.get_bk_token_userinfo(
+                {"bk_token": bk_token}, headers={"X-Bk-Tenant-Id": login_tenant_id}
+            )
+            time_zone = user_info.get("data", {}).get("time_zone", "")
     except Exception as e:
         logger.error("get time_zone error: {}".format(e))
 

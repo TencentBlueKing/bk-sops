@@ -17,7 +17,7 @@ from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from pipeline.core.constants import PE
-from pipeline.models import TemplateScheme
+from rest_framework.exceptions import ValidationError
 
 from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
@@ -113,7 +113,7 @@ def create_template_scheme(request, project_id, template_id):
         logger.exception("[API] create_template_scheme get pipeline_tree error: %s", e)
         return {
             "result": False,
-            "message": "get template(%s) pipeline_tree failed: %s" % (template_id, e),
+            "message": "get template(%s) pipeline_tree failed" % template_id,
             "code": err_code.UNKNOWN_ERROR.code,
         }
 
@@ -122,21 +122,10 @@ def create_template_scheme(request, project_id, template_id):
     if message:
         return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
-    unique_id = "{}-{}".format(template_id, validated_data["name"])
-    if TemplateScheme.objects.filter(template_id=template.pipeline_template.id, unique_id=unique_id).exists():
-        return {
-            "result": False,
-            "message": "scheme with unique_id(%s) already exists" % unique_id,
-            "code": err_code.REQUEST_PARAM_INVALID.code,
-        }
-
     try:
-        scheme = TemplateScheme.objects.create(
-            template_id=template.pipeline_template.id,
-            unique_id=unique_id,
-            name=validated_data["name"],
-            data=json.dumps(node_ids),
-        )
+        scheme = serializer.save(template_id=template.pipeline_template.id, data=json.dumps(node_ids))
+    except ValidationError as exc:
+        return {"result": False, "message": str(exc.detail[0]), "code": err_code.REQUEST_PARAM_INVALID.code}
     except Exception as e:
         logger.exception("[API] create_template_scheme error: %s", e)
         return {"result": False, "message": "create scheme failed", "code": err_code.UNKNOWN_ERROR.code}

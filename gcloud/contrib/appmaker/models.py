@@ -17,8 +17,6 @@ import logging
 from django.db import models
 from django.db.models import Count
 from django.utils.translation import gettext_lazy as _
-from iam import Action, Subject
-from iam.shortcuts import allow_or_raise_auth_failed
 
 from gcloud.conf import settings
 from gcloud.constants import AE, TASK_CATEGORY
@@ -26,6 +24,8 @@ from gcloud.core.api_adapter import create_maker_app, del_maker_app, edit_maker_
 from gcloud.core.models import Project
 from gcloud.core.utils import convert_readable_username
 from gcloud.iam_auth import IAMMeta, get_iam_client
+from gcloud.iam_auth.models import Action, Subject
+from gcloud.iam_auth.shortcuts import allow_or_raise_auth_failed
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils import managermixins
 from gcloud.utils.dates import time_now_str
@@ -35,6 +35,10 @@ logger = logging.getLogger("root")
 
 
 class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
+    @staticmethod
+    def build_app_link(link_prefix, app_id, project_id, template_id):
+        return f"{link_prefix.rstrip('/')}/" f"{app_id}/newtask/{project_id}/selectnode/?template_id={template_id}"
+
     def save_app_maker(self, project_id, tenant_id, app_params, fake=False):
         """
         @summary:
@@ -53,9 +57,14 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
         template_id = app_params["template_id"]
         app_params["name"] = standardize_name(app_params["name"], 20)
         app_params["desc"] = standardize_name(app_params.get("desc", ""), 30)
-        proj = Project.objects.get(id=project_id)
+        proj = Project.objects.get(id=project_id, tenant_id=tenant_id)
         try:
-            task_template = TaskTemplate.objects.get(pk=template_id, project_id=project_id, is_deleted=False)
+            task_template = TaskTemplate.objects.get(
+                pk=template_id,
+                project_id=project_id,
+                project__tenant_id=tenant_id,
+                is_deleted=False,
+            )
         except TaskTemplate.DoesNotExist:
             message = _("轻应用编辑失败: 轻应用关联的流程已不存在, 请检查配置 | save_app_maker")
             logger.error(message)
@@ -91,15 +100,12 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
 
             # update app link
             app_id = app_maker_obj.id
-            app_link = "{appmaker_prefix}{app_id}/newtask/{project_id}/selectnode/?template_id={template_id}".format(
-                appmaker_prefix=app_params["link_prefix"], app_id=app_id, project_id=project_id, template_id=template_id
-            )
+            app_link = self.build_app_link(app_params["link_prefix"], app_id, project_id, template_id)
             app_maker_obj.link = app_link
 
             if fake:
                 app_maker_obj.code = "%s%s" % (settings.APP_CODE, time_now_str())
-                app_maker_obj.is_deleted = False
-                app_maker_obj.save()
+                self._activate_app(app_maker_obj)
                 return True, app_maker_obj
 
             # create app on blueking desk
@@ -119,13 +125,16 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
 
             app_code = app_create_result["data"]["bk_light_app_code"]
             app_maker_obj.code = app_code
-            app_maker_obj.is_deleted = False
 
         # edit appmaker
         else:
             try:
                 app_maker_obj = AppMaker.objects.get(
-                    id=app_id, project_id=project_id, task_template__id=template_id, is_deleted=False
+                    id=app_id,
+                    project_id=project_id,
+                    project__tenant_id=tenant_id,
+                    task_template__id=template_id,
+                    is_deleted=False,
                 )
             except AppMaker.DoesNotExist:
                 message = _("轻应用保存失败: 当前编辑的轻应用已不存在, 请检查配置 | save_app_maker")
@@ -142,12 +151,8 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
 
             app_code = app_maker_obj.code
             creator = app_maker_obj.creator
-            # app_params["link_prefix"]: current_host.com/appmaker, link_prefix: current_host.com/
-            link_prefix = app_params["link_prefix"][: app_params["link_prefix"].rfind("appmaker")]
-            # app_maker_obj.link: old_host.com/appmaker/xxx, link_suffix: appmaker/xxx
-            link_suffix = app_maker_obj.link[app_maker_obj.link.rfind("appmaker") :]
-            # 只保留app_maker_obj.link的后缀，使用环境当前域名作为前缀
-            app_link = f"{link_prefix}{link_suffix}"
+            # 总是使用当前访问地址和当前关联对象重建跳转链接，避免保留旧域名或旧流程 ID。
+            app_link = self.build_app_link(app_params["link_prefix"], app_maker_obj.id, project_id, template_id)
             app_maker_obj.link = app_link
 
             if not fake:
@@ -184,8 +189,20 @@ class AppMakerManager(models.Manager, managermixins.ClassificationCountMixin):
             # update app maker info
             app_maker_obj.logo_url = get_app_logo_url(app_code=app_code, tenant_id=tenant_id)
 
-        app_maker_obj.save()
+        if app_maker_obj.is_deleted:
+            self._activate_app(app_maker_obj)
+        else:
+            app_maker_obj.save()
         return True, app_maker_obj
+
+    @staticmethod
+    def _activate_app(app):
+        # The first INSERT only reserves an ID. Grant once the app is usable.
+        from gcloud.iam_auth.resource_creator_action.utils import grant_on_commit
+
+        app.is_deleted = False
+        app.save()
+        grant_on_commit(app, IAMMeta.MINI_APP_RESOURCE)
 
     def del_app_maker(self, project_id, app_id, fake=False):
         """

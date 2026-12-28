@@ -2,9 +2,13 @@
 
 Get the JOB platform execution log of a task node
 
-Logs are requested from JOB as the current user. The user needs permission to view the task and the corresponding JOB logs.
+Logs are requested from JOB as the current user. The user needs permission to view the project, the task and the corresponding JOB logs.
 
-It supports plugins that submit only one JOB instance (such as fast execute script and execute job), and also plugins that submit multiple JOB instances (such as fast push file and push local files), in which case the logs of all JOB instances are combined (requires component_code to be passed).
+File distribution nodes may create several JOB instances. Logs are combined in instance order. When `target_ip` is provided, only matching steps are included. If no instance matches the IP or any query fails, the request fails and `logs` is empty.
+
+If the CMDB business set lookup times out or fails, the API returns `result=false` and an empty `logs` string without querying JOB.
+
+If a JOB request times out or required response fields are missing, the API returns `result=false` and `logs=""` without partial logs from other instances. An explicit empty log string or empty file log list is a successful response with no log content. For script logs (`log_type=1`), a missing or null `log_content` also means the script produced no output. Filtering by `target_ip` skips records with a host ID but no IP address. If both identifiers are missing, the query fails.
 
 #### Interface Parameters
 
@@ -13,8 +17,8 @@ It supports plugins that submit only one JOB instance (such as fast execute scri
 | bk_biz_id      | string     | YES      | the business ID |
 | task_id        | string     | YES      | the task ID |
 | node_id        | string     | YES      | the node ID |
+| component_code | string | NO | Optional for backward compatibility. The API determines the business or business set from the node inputs at execution time and reads JOB instance IDs from the node outputs. |
 | target_ip      | string     | NO       | target IP, used to filter logs of a specific host |
-| component_code | string     | NO       | the plugin code of the node. For plugins that submit only one JOB instance (e.g. job_fast_execute_script, job_execute_task), it can be omitted. For plugins that submit multiple JOB instances (e.g. job_fast_push_file, job_push_local_files, all_biz_job_fast_push_file), it MUST be specified, otherwise the API only handles a single JOB instance (job_inst_id) and cannot aggregate logs from multiple instances |
 | scope          | string     | NO       | bk_biz_id scope. default is cmdb_biz, and bk_biz_id means bindded CMDB business ID of a project; when set to project, bk_biz_id means the project ID |
 
 ### Request Parameters Example
@@ -28,8 +32,8 @@ It supports plugins that submit only one JOB instance (such as fast execute scri
     "bk_biz_id": "2",
     "task_id": "10",
     "node_id": "node0df0431f8f553925af01a94854bd",
+    "component_code": "job_fast_execute_script",
     "target_ip": "127.0.0.1",
-    "component_code": "job_fast_push_file",
     "scope": "cmdb_biz"
 }
 ```

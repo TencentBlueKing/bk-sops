@@ -11,15 +11,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from gcloud.utils.validate import ObjectJsonBodyValidator
+from gcloud.apigw.validators.create_task import CreateTaskValidator
 
 
-class CreatePriodicTaskValidator(ObjectJsonBodyValidator):
-    def validate(self, request, *args, **kwargs):
-
-        valid, err = super().validate(request, *args, **kwargs)
-
-        if not valid:
-            return valid, err
-
-        return True, ""
+class CreatePriodicTaskValidator(CreateTaskValidator):
+    pass

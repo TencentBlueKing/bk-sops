@@ -22,7 +22,10 @@ from gcloud import err_code
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.apigw.serializers import IncludeTaskSerializer
 from gcloud.apigw.utils import api_hash_key
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.exceptions import IAMResourceNotFound
 from gcloud.iam_auth.intercept import iam_intercept
+from gcloud.iam_auth.policies import require_task_status
 from gcloud.iam_auth.view_interceptors.apigw import ProjectViewInterceptor
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -66,8 +69,15 @@ def get_tasks_status(request, project_id):
     include_children_status = serializer.validated_data["include_children_status"]
 
     tasks = TaskFlowInstance.objects.filter(
-        id__in=task_ids, project__id=request.project.id, project__tenant_id=tenant_id
+        id__in=task_ids, project__id=request.project.id, project__tenant_id=tenant_id, is_deleted=False
     )
+    requested_ids = {str(task_id) for task_id in task_ids}
+    resolved_ids = {str(task.id) for task in tasks}
+    if requested_ids != resolved_ids:
+        missing_id = next(iter(requested_ids - resolved_ids), "unknown")
+        raise IAMResourceNotFound(IAMMeta.TASK_RESOURCE, missing_id)
+    if not request.is_trust:
+        require_task_status(request.user.username, tenant_id, tasks)
 
     data = []
     for task in tasks:

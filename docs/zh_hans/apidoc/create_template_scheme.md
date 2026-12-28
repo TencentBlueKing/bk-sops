@@ -37,7 +37,7 @@
     "result": true,
     "data": {
         "id": 1,
-        "unique_id": "96-方案一",
+        "unique_id": "p4-方案一",
         "name": "方案一",
         "data": "[\"node19fe67fe8e59c75a63b3a639a605d8\"]"
     },
@@ -62,6 +62,6 @@
 | 字段      | 类型      | 描述      |
 |-----------|----------|-----------|
 |  id      |    int    |      执行方案 ID     |
-|  unique_id     |    string     |    执行方案唯一 ID，格式为 `{模板ID}-{方案名}`     |
+|  unique_id     |    string     |    执行方案唯一 ID。同一流程内方案名称不能重复。请直接使用返回的 ID，保留历史 ID。     |
 |  name     |    string     |    执行方案名称     |
 |  data     |    string     |    执行方案中包含的节点 ID 列表（JSON 字符串）     |

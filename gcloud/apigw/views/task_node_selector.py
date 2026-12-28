@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from pipeline.core.constants import PE
 from pipeline.models import TemplateScheme
+
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
 
@@ -119,7 +120,7 @@ def resolve_exclude_task_nodes_id(template, pipeline_tree, params, support_execu
     if template_schemes_id:
         scheme_pks = _resolve_template_scheme_pks(template, template_schemes_id)
         return PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-            pipeline_tree, scheme_pks, check_schemes_exist=True
+            pipeline_tree, scheme_pks, template_id=template.pipeline_template.id
         )
 
     if support_execute_task_nodes and execute_task_nodes_id:

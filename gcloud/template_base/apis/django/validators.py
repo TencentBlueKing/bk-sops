@@ -77,7 +77,7 @@ class YamlTemplateImportValidator(RequestValidator):
         if data["template_type"] == "project" and not data.get("project_id"):
             return False, "project_id can not be empty when template_type=project"
 
-        str_to_dict_fields = ("override_mappings", "refer_mappings", "template_kwargs")
+        str_to_dict_fields = ("override_mappings", "refer_mappings", "template_kwargs", "tenant_modes")
         for field in str_to_dict_fields:
             if data.get(field, None) and isinstance(data[field], str):
                 try:

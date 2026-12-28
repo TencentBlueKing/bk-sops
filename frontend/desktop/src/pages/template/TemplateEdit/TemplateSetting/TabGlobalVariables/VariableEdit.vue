@@ -239,8 +239,8 @@
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
     import formSchema from '@/utils/formSchema.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import RenderForm from '@/components/common/RenderForm/RenderForm.vue'
-    import { executePluginFormScript } from '@/utils/pluginFormScript.js'
 
     export default {
         name: 'VariableEdit',
@@ -550,7 +550,7 @@
                         // 输入参数
                         $.atoms[plugin_code] = {}
                         const renderFrom = resp.data.forms.renderform
-                        executePluginFormScript(renderFrom, plugin_code, this)
+                        executePluginForm(renderFrom, plugin_code, this)
                         const config = $.atoms[plugin_code]
                         const { source_tag } = this.theEditingData
                         const tag = source_tag.split('.')[1]

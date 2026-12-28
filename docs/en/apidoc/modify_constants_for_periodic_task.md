@@ -2,6 +2,8 @@
 
 modify global parameters for periodic task
 
+For shared common templates, hidden fixed business IDs use the business linked to the current project. Hidden variable references are preserved. Visible parameters remain editable.
+
 ### Request Parameters
 
 #### Interface Parameters

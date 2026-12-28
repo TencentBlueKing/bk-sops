@@ -104,6 +104,7 @@
     import { OUTPUT_STREAM_PROTOCOL, previewOutputConfig } from '@/utils/outputStream.js'
     import tools from '@/utils/tools.js'
     import atomFilter from '@/utils/atomFilter.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import { checkDataType, getDefaultValueFormat } from '@/utils/checkDataType.js'
     import NodeOperationFlow from './components/NodeOperationFlow.vue'
     import OutputPreviewGuide from '@/components/common/OutputPreviewGuide.vue'
@@ -502,8 +503,7 @@
                         if (forms.renderform) {
                             // 输入参数
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom, this.thirdPartyNodeCode, this)
                             const config = $.atoms[this.thirdPartyNodeCode]
                             this.renderConfig = config || []
                         } else {
@@ -615,8 +615,7 @@
                             // 输入参数
                             $.atoms[plugin] = {}
                             const renderFrom = forms.renderform
-                            /* eslint-disable-next-line */
-                            eval(renderFrom)
+                            executePluginForm(renderFrom, plugin, this)
                         } else {
                             $.atoms[plugin] = inputs
                         }

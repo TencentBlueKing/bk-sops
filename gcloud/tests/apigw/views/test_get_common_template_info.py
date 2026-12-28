@@ -33,10 +33,10 @@ class GetCommonTemplateInfoAPITest(APITest):
 
     def test_get_common_template_info(self):
         pt1 = MockPipelineTemplate(id=1, name="pt1")
-        tmpl = MockCommonTemplate(id=TEST_TEMPLATE_ID, pipeline_template=pt1)
+        tmpl = MockCommonTemplate(id=TEST_TEMPLATE_ID, pipeline_template=pt1, tenant_id="system")
 
         with mock.patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(get_result=tmpl)),
         ):
             pipeline_tree = copy.deepcopy(tmpl.pipeline_tree)
@@ -64,9 +64,11 @@ class GetCommonTemplateInfoAPITest(APITest):
             self.assertEqual(assert_data, data["data"])
 
     def test_compact_constants_are_opt_in(self):
-        tmpl = MockCommonTemplate(id=TEST_TEMPLATE_ID, pipeline_template=MockPipelineTemplate(id=1, name="pt1"))
+        tmpl = MockCommonTemplate(
+            id=TEST_TEMPLATE_ID, pipeline_template=MockPipelineTemplate(id=1, name="pt1"), tenant_id="system"
+        )
         url = self.url().format(template_id=TEST_TEMPLATE_ID)
-        with mock.patch(COMMONTEMPLATE_SELECT_RELATE, return_value=MockQuerySet(get_result=tmpl)), mock.patch(
+        with mock.patch(COMMONTEMPLATE_TENANT_FILTER, return_value=MockQuerySet(get_result=tmpl)), mock.patch(
             "gcloud.apigw.views.get_common_template_info.process_pipeline_constants", return_value=["input"]
         ):
             for mcp, headers in COMPACT_REQUESTS:

@@ -12,23 +12,22 @@ specific language governing permissions and limitations under the License.
 """
 
 import copy
+
 import factory
-
-from django.test import TestCase
-from django.db.models import signals
 from django.conf import settings
-
-from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
+from django.db.models import signals
+from django.test import TestCase
 from pipeline.models import PipelineTemplate, Snapshot
 from pipeline.utils.uniqid import uniqid
-from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 from gcloud.core.models import Project
 from gcloud.periodictask.exceptions import InvalidOperationException
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.periodictask.models import PeriodicTask, PipelinePeriodicTask
+from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
+from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
+from pipeline_web.wrapper import PipelineTemplateWebWrapper
 
 WRAPPER_UNFOLD = "pipeline_web.wrapper.PipelineTemplateWebWrapper.unfold_subprocess"
 
@@ -78,7 +77,10 @@ class PeriodicTaskTestCase(TestCase):
             template_id=uniqid(), name=self.task_template_name, creator=self.creator, snapshot=self.snapshot
         )
         self.template_version = "template_version"
-        task_template = TaskTemplate(project=self.project, pipeline_template=self.pipeline_template,)
+        task_template = TaskTemplate(
+            project=self.project,
+            pipeline_template=self.pipeline_template,
+        )
         task_template.save()
         self.template = task_template
         self.task = self.create_a_task()
@@ -127,7 +129,9 @@ class PeriodicTaskTestCase(TestCase):
             creator=self.creator,
         )
 
-        PipelineTemplateWebWrapper.unfold_subprocess.assert_called_once_with(pipeline_tree, self.template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess.assert_called_once_with(
+            pipeline_tree, self.template.__class__, project=self.project
+        )
 
         PipelinePeriodicTask.objects.create_task.assert_called_once_with(
             name=self.name,
@@ -165,7 +169,9 @@ class PeriodicTaskTestCase(TestCase):
             instance=pipeline_task,
         )
 
-        PipelineTemplateWebWrapper.unfold_subprocess.assert_called_once_with(new_pipeline_tree, self.template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess.assert_called_once_with(
+            new_pipeline_tree, self.template.__class__, project=self.project
+        )
         self.assertEqual(pipeline_task.snapshot.data, Snapshot.objects.create_snapshot(new_pipeline_tree).data)
         self.assertEqual(pipeline_task.cron, "* */5 * * * (m/h/dM/MY/d) Asia/Shanghai")
 

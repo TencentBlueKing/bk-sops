@@ -64,7 +64,8 @@ def format_web_data_to_pipeline(web_pipeline: dict, is_subprocess: bool = False)
                     "timeout_config can not be enabled with error_ignorable or auto_retry at the same time"
                 )
 
-            # 节点执行代理人配置
+            # 节点执行代理人配置，仅以顶层 executor_proxy 字段为准
+            act["component"]["inputs"].pop("__executor_proxy", None)
             if act.get("executor_proxy"):
                 act["component"]["inputs"]["__executor_proxy"] = {
                     "type": "plain",

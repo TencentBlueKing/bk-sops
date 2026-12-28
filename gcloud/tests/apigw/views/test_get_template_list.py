@@ -13,20 +13,20 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
-from iam import IAM, Resource
-from iam.exceptions import AuthAPIError
 
+from gcloud import err_code
 from gcloud.common_template.models import CommonTemplate
-from gcloud.iam_auth.conf import COMMON_FLOW_ACTIONS, IAMMeta
-from gcloud.iam_auth.utils import get_gateway_common_flow_allowed_actions
+from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES, COMMON_FLOW_ACTIONS, FLOW_ACTIONS, IAMMeta
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 from gcloud.utils.dates import format_datetime
 
 from .utils import COMPACT_REQUESTS, TEST_USERNAME, APITest
 
-MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS = "gcloud.apigw.views.get_template_list.get_gateway_common_flow_allowed_actions"
 MOCK_GET_FLOW_ALLOWED_ACTIONS = "gcloud.apigw.views.get_template_list.get_flow_allowed_actions_for_user"
+MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS = (
+    "gcloud.apigw.views.get_template_list.get_common_flow_allowed_actions_for_user_and_project"
+)
 
 
 TEST_PROJECT_ID = "123"
@@ -42,6 +42,24 @@ TEST_ALLOWED_ACTIONS = {
 
 
 class GetTemplateListAPITest(APITest):
+    def test_action_lists_match_template_resources(self):
+        self.assertEqual(ACTION_RESOURCE_TYPES[IAMMeta.FLOW_CREATE_ACTION], "project")
+        self.assertIsNone(ACTION_RESOURCE_TYPES[IAMMeta.COMMON_FLOW_CREATE_ACTION])
+        self.assertTrue(
+            all(
+                ACTION_RESOURCE_TYPES[action] == "flow"
+                for action in FLOW_ACTIONS
+                if action != IAMMeta.FLOW_CREATE_ACTION
+            )
+        )
+        self.assertTrue(
+            all(
+                ACTION_RESOURCE_TYPES[action] == "common_flow"
+                for action in COMMON_FLOW_ACTIONS
+                if action != IAMMeta.COMMON_FLOW_CREATE_ACTION
+            )
+        )
+
     def url(self):
         return "/apigw/get_template_list/{project_id}/"
 
@@ -69,7 +87,7 @@ class GetTemplateListAPITest(APITest):
             TASKTEMPLATE_SELECT_RELATE,
             MagicMock(return_value=MockQuerySet(filter_result=task_templates)),
         ):
-            with patch(MOCK_GET_FLOW_ALLOWED_ACTIONS, MagicMock(return_value=TEST_ALLOWED_ACTIONS)):
+            with patch(MOCK_GET_FLOW_ALLOWED_ACTIONS, MagicMock(return_value=TEST_ALLOWED_ACTIONS)) as get_actions:
                 assert_data = [
                     {
                         "id": tmpl.id,
@@ -96,6 +114,12 @@ class GetTemplateListAPITest(APITest):
                 )
 
                 self.assertEqual(response.status_code, 200)
+                get_actions.assert_called_once_with(
+                    TEST_USERNAME,
+                    [action for action in FLOW_ACTIONS if action != IAMMeta.FLOW_CREATE_ACTION],
+                    TEST_TASK_ID_LIST,
+                    "system",
+                )
 
                 data = json.loads(response.content)
 
@@ -157,7 +181,8 @@ class GetTemplateListAPITest(APITest):
             "1": {IAMMeta.COMMON_FLOW_VIEW_ACTION: True, IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: False},
             "2": {IAMMeta.COMMON_FLOW_VIEW_ACTION: True, IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: False},
         }
-        with patch(COMMONTEMPLATE_SELECT_RELATE, return_value=queryset), patch(
+        decisions["2"][IAMMeta.PROJECT_VIEW_ACTION] = True
+        with patch(COMMONTEMPLATE_TENANT_FILTER, return_value=queryset) as tenant_filter, patch(
             MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS, return_value=decisions
         ) as get_actions, patch(MOCK_GET_FLOW_ALLOWED_ACTIONS) as get_project_actions:
             assert_data = [
@@ -187,13 +212,14 @@ class GetTemplateListAPITest(APITest):
             )
 
             self.assertEqual(response.status_code, 200)
-            queryset.filter.assert_called_once_with(is_deleted=False, tenant_id="system")
+            tenant_filter.assert_called_once_with("system")
+            queryset.filter.assert_called_once_with(is_deleted=False)
             get_actions.assert_called_once_with(
                 TEST_USERNAME,
                 [action for action in COMMON_FLOW_ACTIONS if action != IAMMeta.COMMON_FLOW_CREATE_ACTION],
                 TEST_TASK_ID_LIST,
-                project_id=456,
                 tenant_id="system",
+                project_id=456,
             )
             get_project_actions.assert_not_called()
             data = json.loads(response.content)
@@ -202,9 +228,9 @@ class GetTemplateListAPITest(APITest):
             self.assertEqual(data["data"], assert_data)
 
         with patch(
-            COMMONTEMPLATE_SELECT_RELATE,
+            COMMONTEMPLATE_TENANT_FILTER,
             MagicMock(return_value=MockQuerySet(filter_result=[])),
-        ):
+        ), patch(MOCK_GET_COMMON_FLOW_ALLOWED_ACTIONS, MagicMock(return_value={})):
             assert_data = []
 
             response = self.client.get(
@@ -219,91 +245,14 @@ class GetTemplateListAPITest(APITest):
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(data["data"], assert_data)
 
-    @patch("gcloud.iam_auth.utils.get_iam_client")
-    @patch("gcloud.iam_auth.utils.get_common_flow_allowed_actions_for_user", return_value={})
-    def test_common_create_actions_check_template_and_project_together(self, instance_actions, client):
-        actions = [IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION]
-        check = client.return_value.is_allowed_with_policy_cache
-        check.side_effect = [True, False]
-        result = get_gateway_common_flow_allowed_actions(TEST_USERNAME, actions, [42], 456, "system")
-        self.assertEqual(result, {"42": {IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION: True}})
-        self.assertEqual(check.call_count, 2)
-        for call, action in zip(check.call_args_list, actions):
-            request = call[0][0]
-            self.assertEqual(request.action.id, action)
-            self.assertEqual([(r.type, r.id) for r in request.resources], [("common_flow", "42"), ("project", "456")])
-
     @patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
-    def test_common_list_with_empty_iam_policies(self, get_project):
-        # 只替换 IAM 的网络调用，保留 SDK 对批量资源和空策略的实际处理。
-        sdk = IAM("test", "test", "http://localhost", "system")
-        templates = [
-            MagicMock(
-                spec=CommonTemplate,
-                id=tid,
-                category="test",
-                pipeline_template=MockPipelineTemplate(id=tid),
-                extra_info={"project_scope": ["*"]},
-            )
-            for tid in (41, 42)
-        ]
-        resources = [[Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(t.id), {})] for t in templates]
-        with patch(COMMONTEMPLATE_SELECT_RELATE, return_value=MockQuerySet(filter_result=templates)), patch(
-            "gcloud.iam_auth.utils.get_iam_client", return_value=sdk
-        ), patch(
-            "gcloud.iam_auth.utils.res_factory.resources_list_for_common_flows", return_value=resources
-        ), patch.object(
-            sdk._client, "v2_policy_query", return_value=(True, "", None)
-        ), patch.object(
-            sdk._client, "v2_policy_query_by_actions"
-        ) as query:
-            for policies in ([], None, [{"action": {"id": IAMMeta.COMMON_FLOW_VIEW_ACTION}, "condition": None}]):
-                with self.subTest(policies=policies):
-                    query.return_value = (True, "", policies)
-                    response = self.client.get(
-                        self.url().format(project_id=TEST_BIZ_CC_ID),
-                        {"template_source": "common"},
-                        HTTP_BK_USERNAME="empty_policy_user",
-                    )
+    def test_id_in_rejects_invalid_items_and_accepts_spaces(self, project):
+        url = self.url().format(project_id=TEST_PROJECT_ID)
+        for source in ("business", "common"):
+            for ids in ("abc", "1,2,", "1,,2", "1,   ", "1.5"):
+                with self.subTest(source=source, ids=ids):
+                    response = self.client.get(url, {"template_source": source, "id_in": ids})
                     self.assertEqual(response.status_code, 200)
-                    data = json.loads(response.content)
-                    self.assertTrue(data["result"])
-                    self.assertEqual([(row["id"], row["auth_actions"]) for row in data["data"]], [(41, []), (42, [])])
-            self.assertEqual(query.call_count, 3)
-
-    def test_common_list_sdk_preserves_grants_and_iam_errors(self):
-        sdk = IAM("test", "test", "http://localhost", "system")
-        view = IAMMeta.COMMON_FLOW_VIEW_ACTION
-        create = IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION
-        resources = [[Resource(IAMMeta.SYSTEM_ID, IAMMeta.COMMON_FLOW_RESOURCE, str(tid), {})] for tid in (41, 42)]
-        with patch("gcloud.iam_auth.utils.get_iam_client", return_value=sdk), patch(
-            "gcloud.iam_auth.utils.res_factory.resources_list_for_common_flows", return_value=resources
-        ), patch.object(sdk._client, "v2_policy_query_by_actions") as query, patch.object(
-            sdk._client, "v2_policy_query"
-        ) as pair:
-            query.return_value = (
-                True,
-                "",
-                [
-                    {
-                        "action": {"id": view},
-                        "condition": {
-                            "op": "eq",
-                            "field": "common_flow.id",
-                            "value": "41",
-                        },
-                    }
-                ],
-            )
-            result = get_gateway_common_flow_allowed_actions("viewer", [view], [41, 42], 456, "system")
-            self.assertEqual(result, {"41": {view: True}, "42": {view: False}})
-            query.return_value = (False, "IAM unavailable", None)
-            with self.assertRaises(AuthAPIError):
-                get_gateway_common_flow_allowed_actions("viewer", [view], [41, 42], 456, "system")
-            query.return_value = (True, "", [])
-            pair.return_value = (True, "", {"op": "eq", "field": "common_flow.id", "value": "42"})
-            result = get_gateway_common_flow_allowed_actions("creator", [view, create], [41, 42], 456, "system")
-            self.assertEqual(result, {"41": {view: False}, "42": {view: False, create: True}})
-            pair.return_value = (False, "IAM unavailable", None)
-            with self.assertRaises(AuthAPIError):
-                get_gateway_common_flow_allowed_actions("viewer", [view, create], [41, 42], 456, "system")
+                    self.assertEqual(json.loads(response.content)["code"], err_code.REQUEST_PARAM_INVALID.code)
+            response = self.client.get(url, {"template_source": source, "id_in": "1, 2, 3"})
+            self.assertTrue(json.loads(response.content)["result"])

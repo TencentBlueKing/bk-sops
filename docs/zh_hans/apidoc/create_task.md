@@ -2,6 +2,8 @@
 
 通过流程模板创建任务
 
+公共流程必须对当前租户可见，且允许目标项目使用。全租户流程的固定业务 ID 按目标项目替换。显式传入的可见业务变量保留用户填写的值。全租户流程及其子流程不能配置节点执行代理人。
+
 ### 请求参数
 
 #### 接口参数
@@ -10,7 +12,7 @@
 |---------------|------------|--------|------------------|
 |   bk_biz_id    |   string     |   是   |  模板所属业务ID |
 |   template_id     |   string     |   是   |  模板ID |
-|   template_source | string   | 否         | 流程模板来源，business:默认值，业务流程，common：公共流程 |
+|   template_source | string   | 否         | template_source 默认为 business，business 和 project 均表示项目流程，common 表示公共流程，其他值会被拒绝。 |
 |   name     |   string     |   是   |  任务名称 |
 |   flow_type     |   string     |   否   |  任务流程类型，common: 常规流程，common_func：职能化流程 |
 |   constants     |   dict     |   否   |  任务全局参数，详细信息见下面说明 |

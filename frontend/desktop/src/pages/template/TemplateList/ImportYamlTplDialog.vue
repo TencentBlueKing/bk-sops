@@ -43,6 +43,15 @@
                             @change="onFileChange" />
                     </div>
                 </bk-alert>
+                <div
+                    v-if="common && isMultiTenantMode && isSystemTenant"
+                    class="global-switch-wrap">
+                    <span class="tenant-mode-label">{{ $t('租户模式') }}</span>
+                    <bk-radio-group class="batch-tenant-mode-radio" v-model="batchTenantMode">
+                        <bk-radio-button value="single">{{ $t('单租户') }}</bk-radio-button>
+                        <bk-radio-button value="global">{{ $t('全租户') }}</bk-radio-button>
+                    </bk-radio-group>
+                </div>
                 <div class="table-title">
                     <span>{{ $t('文件解析流程') + $t('（') }}{{ ('file' in importData.error) ? 0 : importData.yaml_docs.length }}{{ $t('）') }}</span>
                 </div>
@@ -79,7 +88,7 @@
                                     @selected="overriders[row.meta.id] = $event"
                                     @scroll-end="onSelectScrollLoad(row)">
                                     <bk-option
-                                        v-for="item in (common ? commonTemplateList : templateList)"
+                                        v-for="item in getReferList(row)"
                                         :key="item.id"
                                         :id="item.id"
                                         :disabled="!hasPermission(getApplyPerm(row), item.auth_actions)"
@@ -92,6 +101,21 @@
                                     </bk-option>
                                 </bk-select>
                             </div>
+                        </template>
+                    </bk-table-column>
+                    <bk-table-column
+                        v-if="common && isMultiTenantMode && isSystemTenant"
+                        :label="$t('租户模式')"
+                        :width="200"
+                        :render-header="renderTableHeader">
+                        <template slot-scope="{ row }">
+                            <bk-radio-group
+                                class="tenant-mode-radio"
+                                :value="getTenantModeValue(row)"
+                                @change="handleTenantModeChange($event, row)">
+                                <bk-radio-button value="single" :disabled="row.refer !== 'noOverrider'">{{ $t('单租户') }}</bk-radio-button>
+                                <bk-radio-button value="global" :disabled="row.refer !== 'noOverrider'">{{ $t('全租户') }}</bk-radio-button>
+                            </bk-radio-group>
                         </template>
                     </bk-table-column>
                     <div class="empty-data" slot="empty">
@@ -152,7 +176,7 @@
                                         @selected="onSelectRefer(row, $event)"
                                         @scroll-end="onSelectScrollLoad(row)">
                                         <bk-option
-                                            v-for="item in ((common || row.refer === 'useCommonExisting') ? commonTemplateList : templateList)"
+                                            v-for="item in getReferList(row)"
                                             :key="item.id"
                                             :id="item.id"
                                             :disabled="!hasPermission(getApplyPerm(row), item.auth_actions)"
@@ -165,6 +189,19 @@
                                         </bk-option>
                                     </bk-select>
                                 </div>
+                            </template>
+                        </bk-table-column>
+                        <bk-table-column
+                            v-if="common && isMultiTenantMode && isSystemTenant"
+                            :label="$t('是否全租户')"
+                            :width="120"
+                            :render-header="renderTableHeader">
+                            <template slot-scope="{ row }">
+                                <bk-switcher
+                                    :value="getTenantModeValue(row)"
+                                    :disabled="row.refer !== 'noOverrider'"
+                                    @change="handleTenantModeChange($event, row)">
+                                </bk-switcher>
                             </template>
                         </bk-table-column>
                         <div class="empty-data" slot="empty">
@@ -273,10 +310,28 @@
                     current: 1,
                     count: 0,
                     limit: 15
-                }
+                },
+                // 覆盖场景专用：非 system 租户覆盖公共流程时，只显示本租户流程（排除 global，与 N2 一致）
+                commonOverrideTemplateList: [],
+                commonOverridePagination: {
+                    current: 1,
+                    count: 0,
+                    limit: 15
+                },
+                commonOverrideTotalPage: 1,
+                tenantModes: {}, // 可读 id -> 'global' | 'single'
+                batchTenantMode: 'single' // 总开关：本批新建流程租户模式
             }
         },
         computed: {
+            // 是否 system 租户
+            isSystemTenant () {
+                return window.TENANT_ID === 'system'
+            },
+            // 是否多租户模式
+            isMultiTenantMode () {
+                return !!window.ENABLE_MULTI_TENANT_MODE
+            },
             // 顶层流程
             topFlowTableList () {
                 return this.topFlowList.slice((this.topFlowPagination.current - 1) * 5, this.topFlowPagination.current * 5)
@@ -294,6 +349,16 @@
                         return acc
                     }, {})
                 }
+            }
+        },
+        watch: {
+            // 总开关变化时批量设置新建流程的租户模式（覆盖/复用流程不参与）
+            batchTenantMode (val) {
+                this.topFlowList.concat(this.subFlowList).forEach(item => {
+                    if (item.refer === 'noOverrider') {
+                        this.$set(this.tenantModes, item.meta.id, val)
+                    }
+                })
             }
         },
         created () {
@@ -321,6 +386,9 @@
                             item.refer = 'noOverrider'
                         })
                         this.overriders = {}
+                        // 重新上传文件时重置租户模式状态，避免沿用上一次的选择
+                        this.tenantModes = {}
+                        this.batchTenantMode = 'single'
                         this.topFlowPagination = {
                             current: 1,
                             count: ('file' in res.data.error) ? 0 : this.topFlowList.length
@@ -337,6 +405,10 @@
                         // 查询项目流程列表及公共流程列表
                         let offset = (this.commonPagination.current - 1) * this.commonPagination.limit
                         const promiseArr = [this.getTemplateData({ common: 1, offset, limit: 15 })]
+                        // 非 system 租户：额外加载覆盖场景专用的本租户流程列表（排除 global）
+                        if (!this.isSystemTenant) {
+                            promiseArr.push(this.getOverrideTemplateData(this.getOverrideQueryData()))
+                        }
                         if (!this.common) {
                             offset = (this.pagination.current - 1) * this.pagination.limit
                             promiseArr.push(this.getTemplateData({ project__id: this.project_id, offset, limit: 15 }))
@@ -390,6 +462,24 @@
                     this.scrollLoading = false
                 }
             },
+            // 覆盖场景专用：加载本租户流程列表（非 system 时排除 global）
+            async getOverrideTemplateData (data, add) {
+                try {
+                    const respData = await this.loadTemplateList(data)
+                    if (add) {
+                        this.commonOverrideTemplateList.push(...respData.results)
+                    } else {
+                        this.commonOverrideTemplateList = respData.results
+                    }
+                    this.commonOverridePagination.count = respData.count
+                    const totalPage = Math.ceil(respData.count / 15)
+                    this.commonOverrideTotalPage = totalPage || 1
+                } catch (e) {
+                    console.log(e)
+                } finally {
+                    this.scrollLoading = false
+                }
+            },
             renderTableHeader (h, { column, $index }) {
                 return h('p', {
                     class: 'label-text',
@@ -402,36 +492,50 @@
             },
             // 下拉框搜索
             handleTplSearch (val) {
-                this.pagination.current = 1
                 this.flowName = val
-                const params = this.getQueryData()
-                this.getTemplateData(params)
+                // 顶层覆盖下拉候选列表来源与「覆盖」语义一致
+                this.searchByType(this.getReferListType({ refer: 'overrider' }))
             },
             // 公共模板下拉框搜索
             handleCommonTplSearch (val) {
-                this.commonPagination.current = 1
                 this.flowName = val
                 const row = this.subFlowList[this.subFlowIndex]
-                const isCommon = this.common || row?.refer === 'useCommonExisting'
-                const params = this.getQueryData(isCommon)
-                this.getTemplateData(params)
+                this.searchByType(this.getReferListType(row))
             },
             // 下拉框滚动加载
             onSelectScrollLoad (row) {
-                if (['useExisting', 'overrider'].includes(row.refer)) {
-                    if (this.totalPage !== this.pagination.current) {
+                const type = this.getReferListType(row)
+                if (type === 'commonOverride') {
+                    if (this.commonOverrideTotalPage !== this.commonOverridePagination.current) {
                         this.scrollLoading = true
-                        this.pagination.current += 1
-                        const params = this.getQueryData()
-                        this.getTemplateData(params, true)
+                        this.commonOverridePagination.current += 1
+                        this.getOverrideTemplateData(this.getOverrideQueryData(), true)
                     }
-                } else if (row.refer === 'useCommonExisting') {
+                } else if (type === 'common') {
                     if (this.commonTotalPage !== this.commonPagination.current) {
                         this.scrollLoading = true
                         this.commonPagination.current += 1
-                        const params = this.getQueryData(true)
-                        this.getTemplateData(params, true)
+                        this.getTemplateData(this.getQueryData(true), true)
                     }
+                } else {
+                    if (this.totalPage !== this.pagination.current) {
+                        this.scrollLoading = true
+                        this.pagination.current += 1
+                        this.getTemplateData(this.getQueryData(false), true)
+                    }
+                }
+            },
+            // 按候选列表类型触发首屏搜索
+            searchByType (type) {
+                if (type === 'commonOverride') {
+                    this.commonOverridePagination.current = 1
+                    this.getOverrideTemplateData(this.getOverrideQueryData())
+                } else if (type === 'common') {
+                    this.commonPagination.current = 1
+                    this.getTemplateData(this.getQueryData(true))
+                } else {
+                    this.pagination.current = 1
+                    this.getTemplateData(this.getQueryData(false))
                 }
             },
             getQueryData (common = this.common) {
@@ -451,6 +555,45 @@
                 }
                 return data
             },
+            // 覆盖场景专用查询：非 system 租户只返回本租户流程（排除 global，与 N2 管理列表一致）
+            getOverrideQueryData () {
+                const data = {
+                    common: 1,
+                    offset: (this.commonOverridePagination.current - 1) * this.commonOverridePagination.limit,
+                    limit: 15,
+                    pipeline_template__name__icontains: this.flowName || undefined
+                }
+                if (!this.isSystemTenant) {
+                    data.only_self_tenant = true
+                }
+                return data
+            },
+            // 候选列表类型：覆盖是写操作，复用公共子流程是读操作
+            getReferListType (row) {
+                if (row.refer === 'overrider') {
+                    // 覆盖已有流程：公共流程导入时非 system 只看本租户，system 看读共享
+                    if (this.common) {
+                        return this.isSystemTenant ? 'common' : 'commonOverride'
+                    }
+                    return 'project'
+                }
+                // 复用公共子流程：读共享
+                if (row.refer === 'useCommonExisting') {
+                    return 'common'
+                }
+                return 'project'
+            },
+            // 覆盖/复用下拉的候选列表
+            getReferList (row) {
+                const type = this.getReferListType(row)
+                if (type === 'commonOverride') {
+                    return this.commonOverrideTemplateList
+                }
+                if (type === 'common') {
+                    return this.commonTemplateList
+                }
+                return this.templateList
+            },
             handleErrorMsg (data) {
                 if (data && data.error && Object.keys(data.error).length > 0) {
                     const errors = []
@@ -460,6 +603,26 @@
                     return errors
                 }
                 return null
+            },
+            // 计算「是否全租户」开关的显示值：
+            // - 覆盖流程：读被覆盖目标流程的真实 tenant_mode（方案 A：覆盖不改租户模式）
+            // - 新建流程：读用户选择的 tenantModes
+            // - 复用流程：不新建，恒为 false（开关已禁用）
+            getTenantModeValue (row) {
+                if (row.refer === 'overrider') {
+                    const targetId = this.overriders[row.meta.id]
+                    const list = this.common ? this.commonTemplateList : this.templateList
+                    const target = list.find(item => item.id === targetId)
+                    return (target && target.tenant_mode === 'global') ? 'global' : 'single'
+                }
+                if (row.refer === 'noOverrider') {
+                    return this.tenantModes[row.meta.id] === 'global' ? 'global' : 'single'
+                }
+                return 'single'
+            },
+            // 切换单个流程的租户模式
+            handleTenantModeChange (val, row) {
+                this.$set(this.tenantModes, row.meta.id, val)
             },
             onFileChange (e) {
                 const file = e.target.files[0]
@@ -634,6 +797,7 @@
                     data.append('data_file', this.file)
                     data.append('override_mappings', JSON.stringify(this.overriders))
                     data.append('refer_mappings', JSON.stringify(this.reference))
+                    data.append('tenant_modes', JSON.stringify(this.tenantModes))
                     if (this.common) {
                         data.append('template_type', 'common')
                     } else {
@@ -661,6 +825,8 @@
                 this.checkResult = false
                 this.overriders = {}
                 this.reference = {}
+                this.tenantModes = {}
+                this.batchTenantMode = 'single'
                 if (this.$refs.tplFile) {
                     this.$refs.tplFile.value = null
                 }
@@ -718,6 +884,19 @@
         display: flex;
         align-items: center;
     }
+    .global-switch-wrap {
+        display: flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        margin-top: 12px;
+        .tenant-mode-label {
+            margin-right: 8px;
+            font-size: 14px;
+            color: #313237;
+            flex-shrink: 0;
+            white-space: nowrap;
+        }
+    }
     .check-msg-title {
         margin-top: 26px;
         font-size: 14px;
@@ -727,6 +906,45 @@
         padding: 10px 0 10px;
         font-size: 12px;
         color: #696a72;
+    }
+    // 表格内租户模式列的单选按钮：缩小尺寸，保证「单租户/全租户」一行放下
+    .tenant-mode-radio {
+        ::v-deep .bk-radio-button-text {
+            height: 24px;
+            line-height: 22px;
+            min-width: 52px;
+            padding: 0 8px;
+            font-size: 12px;
+        }
+    }
+    // 顶部总开关：尺寸对齐表单输入框（比表格列稍大），并覆盖 bk-form-control 的 width:100% 避免换行
+    .batch-tenant-mode-radio {
+        flex: 0 0 auto;
+        width: auto;
+        ::v-deep .bk-radio-button-text {
+            height: 32px;
+            line-height: 30px;
+            min-width: 56px;
+            padding: 0 12px;
+            font-size: 12px;
+        }
+    }
+    // 禁用态下选中的租户模式按钮保留高亮（覆盖场景下按钮被禁用但仍需显示目标租户模式）
+    ::v-deep .bk-form-radio-button .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
+        background: #e1ecff;
+        color: #3a84ff;
+        border-color: #3a84ff;
+    }
+    // 第二个及以后按钮选中时补左边框（disabled 移除 border-left / 相邻按钮遮挡），避免影响第一个按钮
+    ::v-deep .bk-form-radio-button:not(:first-child) .bk-radio-button-input:checked + .bk-radio-button-text {
+        box-shadow: -1px 0 0 #3a84ff;
+    }
+    // disabled 态恢复第一个按钮的左边框（外边界，未选中灰 / 选中蓝）
+    ::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:disabled + .bk-radio-button-text {
+        border-left: 1px solid #c4c6cc;
+    }
+    ::v-deep .bk-form-radio-button:first-child .bk-radio-button-input:checked:disabled + .bk-radio-button-text {
+        border-left: 1px solid #3a84ff;
     }
 </style>
 <style lang="scss">

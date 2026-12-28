@@ -15,6 +15,7 @@ import logging
 
 import ujson as json
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import models, transaction
 from django.utils.translation import gettext_lazy as _
 from pipeline.contrib.periodic_task.models import BAMBOO_ENGINE_TRIGGER_TASK
@@ -23,13 +24,19 @@ from pipeline.contrib.periodic_task.models import PeriodicTaskHistory as Pipelin
 from pipeline.models import PipelineTemplate, Snapshot
 
 from gcloud.common_template.models import CommonTemplate
-from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PROJECT, TEMPLATE_SOURCE
+from gcloud.constants import COMMON, NON_COMMON_TEMPLATE_TYPES, PROJECT, TEMPLATE_SOURCE, TENANT_MODE_GLOBAL
 from gcloud.core.models import EngineConfig, Project, StaffGroupSet
 from gcloud.periodictask.exceptions import InvalidOperationException
 from gcloud.shortcuts.cmdb import get_business_group_members
 from gcloud.taskflow3.models import TaskConfig, TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import inject_original_template_info, inject_template_node_id
+from gcloud.template_base.utils import (
+    inject_original_template_info,
+    inject_template_node_id,
+    is_business_constant,
+    is_variable_reference,
+    task_notify_receivers,
+)
 from gcloud.utils.strings import django_celery_beat_cron_time_format_fit
 from pipeline_plugins.components.collections.subprocess_plugin.converter import PipelineTreeSubprocessConverter
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
@@ -41,6 +48,31 @@ logger = logging.getLogger("root")
 
 
 class PeriodicTaskManager(models.Manager):
+    @staticmethod
+    def matching_version_ids(queryset, tenant_id, *, expired):
+        """列表筛选和更新提示共用版本判断。缺失定义不能判断是否过期。"""
+        rows = queryset.values_list("id", "template_source", "template_id", "template_version")
+        tasks = [
+            (pk, PROJECT if kind in NON_COMMON_TEMPLATE_TYPES else kind, int(tid), saved)
+            for pk, kind, tid, saved in rows
+            if tid and tid.isdecimal() and saved is not None
+        ]
+        versions = {}
+        for source, templates in (
+            (PROJECT, TaskTemplate.objects.filter(project__tenant_id=tenant_id, pipeline_template__isnull=False)),
+            (COMMON, CommonTemplate.objects.visible_to(tenant_id)),
+        ):
+            ids = {tid for _, kind, tid, _ in tasks if kind == source}
+            for template in templates.filter(id__in=ids).select_related("pipeline_template"):
+                versions[source, template.pk] = template.version
+
+        matching = []
+        for pk, source, tid, saved in tasks:
+            current = versions.get((source, tid))
+            if current is not None and (saved != current) == expired:
+                matching.append(pk)
+        return matching
+
     def fetch_values(self, id, *values):
         qs = self.filter(id=id).values(*values)
 
@@ -118,7 +150,7 @@ class PeriodicTaskManager(models.Manager):
             converter.pre_convert()
             pipeline_tree = converter.pipeline_tree
 
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__, project=project)
         inject_template_node_id(pipeline_tree)
 
         PipelineTemplate.objects.replace_id(pipeline_tree)
@@ -239,9 +271,12 @@ class PeriodicTask(models.Model):
                 name = template.name
         elif self.template_source == COMMON:
             try:
-                template = CommonTemplate.objects.get(id=self.template_id)
+                # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist
+                template = CommonTemplate.objects.tenant_get(
+                    self.project.tenant_id, id=self.template_id, is_deleted=False
+                )
             except CommonTemplate.DoesNotExist:
-                logger.warning(_("公共流程模板[id={template_id}]不存在").format(template_id=self.template_id))
+                logger.warning(_("公共流程模板[id={template_id}]不存在或无权访问").format(template_id=self.template_id))
             else:
                 name = template.name
         return name
@@ -251,20 +286,26 @@ class PeriodicTask(models.Model):
         if self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         elif self.template_source == COMMON:
-            return CommonTemplate.objects.get(pk=self.template_id)
+            # 支持全租户和单租户公共流程；未命中时抛出 DoesNotExist，保持原有异常语义
+            return CommonTemplate.objects.tenant_get(self.project.tenant_id, pk=self.template_id, is_deleted=False)
 
     @property
-    def template_expired(self):
-        """周期任务关联的流程模板是否已过时（当前版本与创建时版本不一致）"""
+    def is_latest(self):
+        """流程已删除、当前租户不可见或版本未知时，无法判断是否最新。"""
         if not self.template_version:
             return None
         try:
             template = self.template
-        except (TaskTemplate.DoesNotExist, CommonTemplate.DoesNotExist):
+            if template is None or template.pipeline_template_id is None:
+                return None
+            return self.template_version == template.version
+        except ObjectDoesNotExist:
             return None
-        if template is None:
-            return None
-        return self.template_version != template.version
+
+    @property
+    def template_expired(self):
+        latest = self.is_latest
+        return None if latest is None else not latest
 
     def set_enabled(self, enabled):
         self.task.set_enabled(enabled)
@@ -286,10 +327,30 @@ class PeriodicTask(models.Model):
             self.set_enabled(True)
 
     def modify_constants(self, constants):
+        if (
+            self.template_source not in NON_COMMON_TEMPLATE_TYPES
+            and self.template_for_existing_task.tenant_mode == TENANT_MODE_GLOBAL
+        ):
+            # 使用保存时的定义，不能信任调用方传入的参数，也不能用新版模板覆盖旧任务。
+            constants = constants.copy()
+            for key, field in self.task.execution_data["constants"].items():
+                if field.get("show_type") == "show" or not is_business_constant(field):
+                    continue
+                if is_variable_reference(field):
+                    constants.pop(key, None)
+                else:
+                    constants[key] = self.project.bk_biz_id
         return self.task.modify_constants(constants, must_disabled=False)
 
+    @property
+    def template_for_existing_task(self):
+        # 旧网关将 project/business 之外的来源按公共流程创建，但可能原样保存了带空格的来源。
+        if self.template_source not in NON_COMMON_TEMPLATE_TYPES:
+            return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
+        return self.template
+
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template.notify_receivers)
+        notify_receivers = task_notify_receivers(self.template_for_existing_task, self.project.tenant_id)
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.creator]
 
@@ -314,7 +375,7 @@ class PeriodicTask(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_type(self):
-        notify_type = json.loads(self.template.notify_type)
+        notify_type = json.loads(self.template_for_existing_task.notify_type)
         return (
             notify_type
             if isinstance(notify_type, dict)

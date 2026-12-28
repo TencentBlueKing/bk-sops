@@ -11,6 +11,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 from rest_framework import serializers
+
 from gcloud.constants import PROJECT
 
 
@@ -18,7 +19,7 @@ class TemplateParamsSerializer(serializers.Serializer):
     id = serializers.IntegerField(help_text="流程模版ID")
     version = serializers.CharField(help_text="流程模版版本", allow_blank=True)
     template_source = serializers.CharField(help_text="流程模版类型", default=PROJECT)
-    scheme_id_list = serializers.ListField(help_text="执行方案ID列表")
+    scheme_id_list = serializers.ListField(child=serializers.IntegerField(min_value=0), help_text="执行方案ID列表")
 
 
 class BatchTemplateFormWithSchemesSerializer(serializers.Serializer):

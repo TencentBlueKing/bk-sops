@@ -478,7 +478,10 @@ module.exports = {
         // 如果一个变量不会被重新赋值，必须使用 `const` 进行声明。
         'prefer-const': 'error',
         // https://eslint.org/docs/rules/no-eval
-        'no-eval': 'off'
+        'no-eval': 'error',
+
+        // https://eslint.org/docs/rules/no-new-func
+        'no-new-func': 'error'
     },
     overrides: [
         {

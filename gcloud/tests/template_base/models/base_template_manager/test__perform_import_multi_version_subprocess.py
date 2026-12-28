@@ -72,12 +72,6 @@ class DatImportMixin:
     interceptor = template
 
     def setUp(self):
-        for module in ("flow", "common_flow"):
-            grant = patch(
-                "gcloud.iam_auth.resource_creator_action.{}.register_grant_resource_creator_actions".format(module)
-            )
-            grant.start()
-            self.addCleanup(grant.stop)
         grants = patch("gcloud.template_base.models.batch_create.send")
         grants.start()
         self.addCleanup(grants.stop)
@@ -90,7 +84,7 @@ class DatImportMixin:
             self.scope = {"project_id": project.pk}
             fields = self.scope
         else:
-            self.scope = {}
+            self.scope = {"tenant_id": "default"}
             fields = {"tenant_id": "default"}
         self.initial_count = self.model.objects.count()
         old = Snapshot.objects.create_snapshot(tree("old"))

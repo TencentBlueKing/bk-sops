@@ -15,6 +15,7 @@ import datetime
 import logging
 import traceback
 from copy import deepcopy
+from time import time
 
 import ujson as json
 from django.core.exceptions import ObjectDoesNotExist
@@ -24,7 +25,9 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.models import ComponentModel
 from pipeline.core.constants import PE
 from pipeline.engine import states
+from pipeline.eri.models import Process as DBProcess
 from pipeline.eri.models import Schedule as DBSchedule
+from pipeline.eri.models import State as DBState
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.models import PipelineInstance
 
@@ -57,7 +60,13 @@ from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
 from gcloud.taskflow3.utils import fetch_node_id__auto_retry_info_map, parse_node_timeout_configs
 from gcloud.tasktmpl3.models import TaskTemplate
-from gcloud.template_base.utils import inject_original_template_info, inject_template_node_id, replace_template_id
+from gcloud.template_base.utils import (
+    can_set_template_input,
+    inject_original_template_info,
+    inject_template_node_id,
+    replace_template_id,
+    task_notify_receivers,
+)
 from gcloud.utils.components import format_component_name_with_remote, get_remote_plugin_name
 from gcloud.utils.dates import format_datetime, timestamp_to_datetime
 from gcloud.utils.managermixins import ClassificationCountMixin
@@ -634,7 +643,9 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
             "creator": kwargs["creator"],
             "description": kwargs.get("description", ""),
         }
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(
+            pipeline_tree, template.__class__, project=kwargs.get("execution_project")
+        )
         inject_template_node_id(pipeline_tree)
         pipeline_web_cleaner = PipelineWebTreeCleaner(pipeline_tree)
         nodes_attr = pipeline_web_cleaner.clean(with_subprocess=(not independent_subprocess))
@@ -711,8 +722,11 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
                         default_val = [item.strip() for item in default_val.split(",") if item.strip()]
 
                     constant["value"] = default_val
-            if key in constants:
+            if key in constants and can_set_template_input(template, constant):
                 constant["value"] = constants[key]
+
+        if isinstance(template, CommonTemplate) and task_info.get("execution_project") is not None:
+            template.bind_business(pipeline_tree, task_info["execution_project"], supplied=constants)
 
         # simplify var
         for key in simplify_vars:
@@ -880,7 +894,7 @@ class TaskFlowInstance(models.Model):
         elif self.template_source in NON_COMMON_TEMPLATE_TYPES:
             return TaskTemplate.objects.get(pk=self.template_id)
         else:
-            return CommonTemplate.objects.get(pk=self.template_id)
+            return CommonTemplate.objects.for_task_history(self.project.tenant_id).get(pk=self.template_id)
 
     @property
     def executor_proxy(self):
@@ -1102,44 +1116,129 @@ class TaskFlowInstance(models.Model):
             queue = settings.API_TASK_QUEUE_NAME_V2
         return queue
 
+    def _dispatch_child_action(self, dispatcher, action, username, **kwargs):
+        # 先保存操作和失败版本，允许信号登记新结果，待受理后再交付。
+        with transaction.atomic():
+            record = TaskCallBackRecord.objects.select_for_update().get(task_id=self.id, url="")
+            info = json.loads(record.extra_info)
+            record.expire_child_claims(info)
+            events = info.get("events", {})
+            if info.get("operation") or any(event["state"] == "sending" for event in events.values()):
+                return {
+                    "result": False,
+                    "message": _("子任务操作或回调处理中，请稍后重试"),
+                    "code": err_code.INVALID_OPERATION.code,
+                }
+            state = DBState.objects.get(node_id=dispatcher.node_id, root_id=self.pipeline_instance.instance_id)
+            parent = DBState.objects.get(node_id=info["node_id"])
+            if parent.version != info["node_version"] or parent.name not in (states.RUNNING, states.FAILED):
+                return {"result": False, "message": _("父节点已变更"), "code": err_code.INVALID_OPERATION.code}
+            started = time()
+            info["operation"] = {
+                "started": started,
+                "action": action,
+                "node_id": state.node_id,
+                "version": state.version,
+                "parent_state": parent.name,
+                "parent_version": parent.version,
+            }
+            record.extra_info = json.dumps(info)
+            record.save(update_fields=["extra_info"])
+
+        result = None
+        try:
+            result = dispatcher.dispatch(action, username, **kwargs)
+            return result
+        finally:
+            try:
+                with transaction.atomic():
+                    record = TaskCallBackRecord.objects.select_for_update().get(pk=record.pk)
+                    info = json.loads(record.extra_info)
+                    if info.get("operation", {}).get("started") != started:
+                        raise RuntimeError("child operation expired")
+                    operation = info.pop("operation")
+                    operation["accepted"] = result and result.get("result")
+                    info["last_operation"] = operation
+                    # 失败回调可能已通过插件校验但还没写入 FAILED。由调度或父节点恢复清除来源。
+                    if not operation["accepted"]:
+                        operation["state_changed"] = not DBState.objects.filter(
+                            node_id=dispatcher.node_id, version=operation["version"], name=states.FAILED
+                        ).exists()
+                        if operation["state_changed"]:
+                            logger.error("child action outcome unknown task=%s node=%s", self.id, dispatcher.node_id)
+                    record.extra_info = json.dumps(info)
+                    record.save(update_fields=["extra_info"])
+                if operation["accepted"] and operation["parent_state"] == states.FAILED:
+                    self.change_parent_task_node_state_to_running()
+                if any(event["state"] == "pending" for event in info.get("events", {}).values()):
+                    from gcloud.taskflow3.celery.tasks import _review_child
+
+                    transaction.on_commit(lambda: _review_child(record, None, []), robust=True)
+            except Exception:
+                logger.exception("child action needs review task=%s node=%s", self.id, dispatcher.node_id)
+
     def change_parent_task_node_state_to_running(self):
         if not self.is_child_taskflow:
             logger.info(f"[change_parent_task_node_state_to_running] taskflow[id={self.id}] is not child taskflow")
             return False
 
         with transaction.atomic():
-            record = TaskCallBackRecord.objects.filter(task_id=self.id).first()
-            if not record:
-                logger.info(
-                    f"[change_parent_task_node_state_to_running] taskflow[id={self.id}] callback record not found"
-                )
-                return False
+            record = TaskCallBackRecord.objects.select_for_update().get(task_id=self.id, url="")
             info = json.loads(record.extra_info)
             parent_node_id, parent_node_version = info["node_id"], info["node_version"]
             runtime = BambooDjangoRuntime()
-            node_state = runtime.get_state(parent_node_id)
+            parent_task_id = TaskFlowRelation.objects.get(task_id=self.id).parent_task_id
+            parent_task = TaskFlowInstance.objects.select_related("pipeline_instance").get(id=parent_task_id)
+            # 保留原失败现场，避免恢复后没有对应的进程接收回调。
+            try:
+                process = DBProcess.objects.select_for_update().get(current_node_id=parent_node_id, asleep=True)
+            except (DBProcess.DoesNotExist, DBProcess.MultipleObjectsReturned):
+                return False
+            if process.dead or process.frozen or process.suspended:
+                return False
+            node_state = DBState.objects.select_for_update().get(node_id=parent_node_id)
+            if (
+                process.root_pipeline_id != node_state.root_id
+                or parent_task.pipeline_instance.instance_id != node_state.root_id
+            ):
+                return False
+            if DBState.objects.filter(root_id=self.pipeline_instance.instance_id, name=states.FAILED).exists():
+                return False
+            if DBState.objects.filter(node_id=node_state.root_id, name__in=[states.REVOKED, states.FINISHED]).exists():
+                return False
             if node_state.name != states.FAILED or node_state.version != parent_node_version:
                 logger.info(
                     f"[change_parent_task_node_state_to_running] taskflow[id={self.id}] "
                     f"node_id={parent_node_id} node_version={parent_node_version} state check failed"
                 )
                 return False
-            schedule = runtime.get_schedule_with_node_and_version(parent_node_id, parent_node_version)
+            data_outputs = runtime.get_execution_data_outputs(parent_node_id)
+            if data_outputs.get("task_id") != self.id or info.get("task_success") is not False:
+                return False
+            schedule = (
+                DBSchedule.objects.select_for_update()
+                .filter(node_id=parent_node_id, version=parent_node_version, process_id=process.pk)
+                .first()
+            )
+            if not schedule or schedule.finished or schedule.scheduling:
+                return False
+            info["last_failure"] = data_outputs.get("ex_data")
+            info.pop("task_success")
+            info.pop("failure_event", None)
+            record.extra_info = json.dumps(info)
+            record.save(update_fields=["extra_info"])
             DBSchedule.objects.filter(id=schedule.id).update(expired=False)
             # FAILED 状态需要转换为 READY 之后才能转换为 RUNNING
             runtime.set_state(
                 node_id=parent_node_id, version=parent_node_version, to_state=states.READY, clear_archived_time=True
             )
             runtime.set_state(node_id=parent_node_id, version=parent_node_version, to_state=states.RUNNING)
-            data_outputs = runtime.get_execution_data_outputs(parent_node_id)
             data_outputs.pop("ex_data", None)
             runtime.set_execution_data_outputs(parent_node_id, data_outputs)
 
-            # 仅当父流程的节点状态为失败时，才需要唤醒父流程的节点
-            parent_task_id = TaskFlowRelation.objects.filter(task_id=self.id).first().parent_task_id
-            parent_task = TaskFlowInstance.objects.get(id=parent_task_id)
+        if parent_task.is_child_taskflow:
             parent_task.change_parent_task_node_state_to_running()
-            return True
+        return True
 
     def task_action(self, action, username):
         if self.current_flow != "execute_task":
@@ -1172,11 +1271,13 @@ class TaskFlowInstance(models.Model):
             return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
         try:
-            # 如果当前节点属于独立子任务，则先唤醒父任务
-            if self.is_child_taskflow and action in ["skip", "retry"]:
-                self.change_parent_task_node_state_to_running()
-
             dispatcher = NodeCommandDispatcher(engine_ver=self.engine_ver, node_id=node_id, taskflow_id=self.id)
+            if (
+                self.engine_ver == EngineConfig.ENGINE_VER_V2
+                and self.is_child_taskflow
+                and action in {"skip", "retry", "skip_cpg", "skip_exg", "retry_subprocess"}
+            ):
+                return self._dispatch_child_action(dispatcher, action, username, **kwargs)
             return dispatcher.dispatch(action, username, **kwargs)
         except Exception as e:
             logger.exception(traceback.format_exc())
@@ -1305,7 +1406,7 @@ class TaskFlowInstance(models.Model):
         return dispatcher.dispatch(command="callback", operator="", data=data, version=version)
 
     def get_stakeholders(self):
-        notify_receivers = json.loads(self.template.notify_receivers)
+        notify_receivers = self.get_notify_receivers()
         receiver_group = notify_receivers.get("receiver_group", [])
         receivers = [self.executor]
 
@@ -1336,7 +1437,7 @@ class TaskFlowInstance(models.Model):
         return sorted(set(receivers), key=receivers.index)
 
     def get_notify_receivers(self):
-        return json.loads(self.template.notify_receivers)
+        return task_notify_receivers(self.template, self.project.tenant_id)
 
     def get_notify_type(self):
         notify_type = json.loads(self.template.notify_type)
@@ -1347,7 +1448,7 @@ class TaskFlowInstance(models.Model):
         )
 
     def _get_ai_notify_template(self):
-        # 一次性任务没有模板，模板被删除后也无法再读取通知配置，此时视为未配置 AI 通知
+        # 一次性任务或模板已不存在时，视为未配置 AI 通知。
         try:
             return self.template
         except (ObjectDoesNotExist, ValueError):
@@ -1359,6 +1460,8 @@ class TaskFlowInstance(models.Model):
 
     def get_ai_notify_group(self):
         template = self._get_ai_notify_template()
+        if isinstance(template, CommonTemplate) and not template.owned_by_tenant(self.project.tenant_id):
+            return None
         return template.ai_notify_group if template else None
 
     def record_and_get_executor_proxy(self, operator):
@@ -1482,6 +1585,25 @@ class TaskCallBackRecord(models.Model):
     status = models.CharField(verbose_name=_("状态"), max_length=100, choices=CALLBACK_STATUSES, default="ready")
     extra_info = models.TextField(verbose_name=_("附加信息"), default="{}")
     callback_time = models.DateTimeField(verbose_name=_("回调时间"), null=True, blank=True)
+
+    def expire_child_claims(self, info):
+        # 超时只解除操作互斥，原回调结果仍须人工核实，不能自动重发。
+        cutoff = time() - 300
+        changed = False
+        operation = info.get("operation")
+        if operation and operation.get("started", 0) < cutoff:
+            info["last_operation"] = info.pop("operation")
+            operation.update(accepted=None, reason="operation_timeout")
+            changed = True
+        for event in info.get("events", {}).values():
+            if event["state"] == "sending" and event.get("started", 0) < cutoff:
+                event.update(state="unknown", reason="sending_timeout")
+                changed = True
+        if changed:
+            self.extra_info = json.dumps(info)
+            self.status = "fail"
+            self.save(update_fields=["extra_info", "status"])
+            logger.error("child operation or delivery timed out task=%s", self.task_id)
 
     class Meta:
         verbose_name = verbose_name_plural = _("任务回调记录")

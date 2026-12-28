@@ -60,9 +60,8 @@ def import_common_template(request):
     override = BooleanField().to_python(req_data.get("override", False))
 
     try:
-        # TODO 多租户
         import_result = CommonTemplate.objects.import_templates(
-            r["data"]["template_data"], override, request.user.username
+            r["data"]["template_data"], override, request.user.username, tenant_id=request.user.tenant_id
         )
     except Exception as e:
         logger.exception("[API] import common tempalte error: {}".format(e))

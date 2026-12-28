@@ -24,7 +24,8 @@ from pipeline.core.constants import PE
 
 from gcloud import err_code
 from gcloud.conf import settings
-from gcloud.constants import COMMON, PROJECT
+from gcloud.constants import COMMON, PROJECT, SYSTEM_TENANT_ID, TENANT_MODE_GLOBAL
+from gcloud.core import roles
 
 logger = logging.getLogger("root")
 
@@ -32,21 +33,56 @@ logger = logging.getLogger("root")
 def read_encoded_template_data(content):
     try:
         data = json.loads(base64.b64decode(content))
+        templates_data = data["template_data"]
+        data_digest = data["digest"]
     except Exception:
         message = _("模板解析失败: 文件解析异常, 模板参数缺陷. 请重试或联系管理员处理 | read_encoded_template_data")
         logger.error(message)
         return {"result": False, "message": message, "code": err_code.REQUEST_PARAM_INVALID.code}
 
     # check the validation of file
-    templates_data = data["template_data"]
-    check_digest = partial(check_template_digest, templates_data=templates_data, data_digest=data["digest"])
+    check_digest = partial(check_template_digest, templates_data=templates_data, data_digest=data_digest)
 
     if not check_digest(salt=settings.TEMPLATE_DATA_SALT):
         if not check_digest(salt=settings.OLD_COMMUNITY_TEMPLATE_DATA_SALT):
             message = _("模板解析失败: 文件解析异常, 模板参数非法. 请重试或联系管理员处理 | read_encoded_template_data")
             logger.error(message)
             return {"result": False, "message": message, "code": err_code.VALIDATION_ERROR.code}
+
+    is_valid, message = validate_template_data_structure(templates_data)
+    if not is_valid:
+        logger.error(message)
+        return {"result": False, "message": message, "code": err_code.VALIDATION_ERROR.code}
     return {"result": True, "data": data, "code": err_code.SUCCESS.code}
+
+
+def validate_template_data_structure(templates_data):
+    try:
+        templates = templates_data["template"]
+        pipeline_templates = templates_data["pipeline_template_data"]["template"]
+    except (KeyError, TypeError):
+        return False, _("模板解析失败: 文件缺少流程模板数据. 请重新导出后重试")
+
+    if not isinstance(templates, dict) or not isinstance(pipeline_templates, dict):
+        return False, _("模板解析失败: 流程模板数据格式错误. 请重新导出后重试")
+
+    for template_key, template in templates.items():
+        if not isinstance(template, dict):
+            return False, _("模板解析失败: 流程 [{}] 数据格式错误. 请重新导出后重试").format(template_key)
+        template_id = template.get("id", template_key)
+        pipeline_template_id = template.get("pipeline_template_str_id")
+        if pipeline_template_id is None:
+            pipeline_template_id = template.get("pipeline_template_id")
+        if pipeline_template_id is None or isinstance(pipeline_template_id, bool):
+            return False, _("模板解析失败: 流程 [{}] 缺少关联的流程定义. 请在源环境修复后重新导出").format(template_id)
+        pipeline_template_id = str(pipeline_template_id)
+        if not pipeline_template_id or pipeline_template_id not in pipeline_templates:
+            return False, _("模板解析失败: 流程 [{}] 关联的流程定义不存在. 请在源环境修复后重新导出").format(template_id)
+        pipeline_template = pipeline_templates[pipeline_template_id]
+        if not isinstance(pipeline_template, dict) or not pipeline_template.get("name"):
+            return False, _("模板解析失败: 流程 [{}] 关联的流程定义数据不完整. 请在源环境修复后重新导出").format(template_id)
+        template["pipeline_template_str_id"] = pipeline_template_id
+    return True, ""
 
 
 def check_template_digest(templates_data, data_digest, salt):
@@ -116,6 +152,76 @@ def inject_original_template_info(pipeline_tree: dict):
             act["template_source"] = COMMON if isinstance(template, common_template_model) else PROJECT
             act["original_template_id"] = str(template.id)
             act["original_template_version"] = template.version
+
+
+def _shared_receivers(raw):
+    """跨租户只保留能在目标业务重新解析的角色，过滤原项目人员组、指定接收人和固定群。"""
+    try:
+        receivers = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        receivers = {}
+    groups = receivers.get("receiver_group") if isinstance(receivers, dict) else None
+    if not isinstance(groups, list):
+        groups = []
+    return {
+        "receiver_group": [group for group in groups if isinstance(group, str) and group in roles.CC_V2_ROLE_MAP],
+        "more_receiver": "",
+        "extra_info": {},
+    }
+
+
+def filter_shared_notifications(data, tenant_id):
+    """处理序列化副本，保留 Web 和导入导出文件原有的字段类型。"""
+    if data.get("tenant_mode") != TENANT_MODE_GLOBAL or tenant_id == SYSTEM_TENANT_ID:
+        return data
+    raw = data.get("notify_receivers")
+    safe = _shared_receivers(raw)
+    return dict(data, notify_receivers=json.dumps(safe) if isinstance(raw, str) else safe, ai_notify_group={})
+
+
+def task_notify_receivers(template, tenant_id):
+    raw = template.notify_receivers
+    if getattr(template, "tenant_mode", None) == TENANT_MODE_GLOBAL and tenant_id != SYSTEM_TENANT_ID:
+        return _shared_receivers(raw)
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def is_business_constant(constant):
+    return (constant.get("source_tag") or "").endswith((".biz_cc_id", ".bk_biz_id"))
+
+
+def is_variable_reference(constant):
+    value = constant.get("value")
+    return constant.get("hook") or (isinstance(value, str) and value.startswith("${"))
+
+
+def can_set_template_input(template, constant):
+    """共享流程的隐藏业务字段只能由服务端绑定，不能先被外部传值覆盖。"""
+    return (
+        getattr(template, "tenant_mode", None) != TENANT_MODE_GLOBAL
+        or constant.get("show_type") == "show"
+        or not is_business_constant(constant)
+    )
+
+
+def bind_shared_business(pipeline_tree: dict, bk_biz_id: int, *, supplied=()):
+    """执行时只绑定固定业务 ID，保留模板定义的引用和显式填写的可见参数。"""
+    for act in pipeline_tree.get("activities", {}).values():
+        if act.get("type") == "SubProcess" and isinstance(act.get("pipeline"), dict):
+            bind_shared_business(act["pipeline"], bk_biz_id)
+        if act.get("type") != "ServiceActivity":
+            continue
+        data = act["component"]["data"]
+        for key in ("biz_cc_id", "bk_biz_id"):
+            field = data.get(key)
+            if isinstance(field, dict) and not is_variable_reference(field):
+                field["value"] = bk_biz_id
+    for key, constant in pipeline_tree.get("constants", {}).items():
+        if not is_business_constant(constant) or is_variable_reference(constant):
+            continue
+        if constant.get("show_type") == "show" and key in supplied:
+            continue
+        constant["value"] = bk_biz_id
 
 
 def replace_biz_id_value(pipeline_tree: dict, bk_biz_id: int):

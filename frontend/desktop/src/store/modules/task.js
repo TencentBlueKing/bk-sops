@@ -260,8 +260,9 @@ const task = {
          * @returns Object
          */
         getTaskStatus ({ commit }, data) {
-            const { instance_id, project_id } = data
+            const { instance_id, project_id, showPermissionPrompt } = data
             return axios.get(`taskflow/api/v4/root_state/${project_id}/`, {
+                showPermissionPrompt,
                 params: {
                     instance_id
                 }

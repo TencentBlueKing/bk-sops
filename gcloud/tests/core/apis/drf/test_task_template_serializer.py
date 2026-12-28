@@ -10,6 +10,8 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+from types import SimpleNamespace
+
 import factory
 from django.db.models import signals
 from django.test import TestCase
@@ -23,9 +25,12 @@ from gcloud.tasktmpl3.models import TaskTemplate
 class TestCreateTaskTemplateSerializerProjectCheck(TestCase):
     @factory.django.mute_signals(signals.pre_save, signals.post_save)
     def setUp(self):
-        self.project_a = Project.objects.create(name="project-a", creator="tester", bk_biz_id=1)
-        self.project_b = Project.objects.create(name="project-b", creator="tester", bk_biz_id=2)
-        self.snapshot = Snapshot.objects.create_snapshot({})
+        self.project_a = Project.objects.create(tenant_id="default", name="project-a", creator="tester", bk_biz_id=1)
+        self.project_b = Project.objects.create(tenant_id="default", name="project-b", creator="tester", bk_biz_id=2)
+        self.context = {"request": SimpleNamespace(user=SimpleNamespace(username="tester", tenant_id="default"))}
+        self.snapshot = Snapshot.objects.create_snapshot(
+            {"activities": {}, "gateways": {}, "start_event": {"id": "s"}, "end_event": {"id": "e"}}
+        )
         self.pipeline_template = PipelineTemplate.objects.create(
             template_id="test_template_id", creator="tester", snapshot=self.snapshot
         )
@@ -45,11 +50,15 @@ class TestCreateTaskTemplateSerializerProjectCheck(TestCase):
         }
 
     def test_update_with_same_project(self):
-        serializer = CreateTaskTemplateSerializer(instance=self.template, data=self.build_data(self.project_a.id))
+        serializer = CreateTaskTemplateSerializer(
+            context=self.context, instance=self.template, data=self.build_data(self.project_a.id)
+        )
         self.assertTrue(serializer.is_valid(), serializer.errors)
 
     def test_update_with_different_project(self):
-        serializer = CreateTaskTemplateSerializer(instance=self.template, data=self.build_data(self.project_b.id))
+        serializer = CreateTaskTemplateSerializer(
+            context=self.context, instance=self.template, data=self.build_data(self.project_b.id)
+        )
         self.assertFalse(serializer.is_valid())
         self.assertIn(
             "流程所属项目与请求项目不一致，不允许更新",
@@ -57,5 +66,5 @@ class TestCreateTaskTemplateSerializerProjectCheck(TestCase):
         )
 
     def test_create_is_not_affected(self):
-        serializer = CreateTaskTemplateSerializer(data=self.build_data(self.project_b.id))
+        serializer = CreateTaskTemplateSerializer(context=self.context, data=self.build_data(self.project_b.id))
         self.assertTrue(serializer.is_valid(), serializer.errors)

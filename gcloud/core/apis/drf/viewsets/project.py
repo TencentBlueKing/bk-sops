@@ -21,6 +21,7 @@ from gcloud.core.apis.drf.serilaziers import ProjectSerializer
 from gcloud.core.apis.drf.viewsets.base import GcloudListViewSet, GcloudUpdateViewSet
 from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
+from gcloud.iam_auth.policies import require_project_detail
 from gcloud.iam_auth.utils import get_user_projects
 
 
@@ -35,6 +36,16 @@ class ProjectPermission(IamPermission):
             IAMMeta.PROJECT_EDIT_ACTION, resource_func, check_hook=HAS_OBJECT_PERMISSION
         ),
     }
+
+    def has_object_permission(self, request, view, obj):
+        if view.action not in {"retrieve", "detail"}:
+            return super().has_object_permission(request, view, obj)
+
+        resource = type(self).resource_func(obj, request.user.tenant_id)[0]
+        require_project_detail(
+            request.user.username, request.user.tenant_id, resource, request.query_params.get("reexecute_task_id")
+        )
+        return True
 
 
 class ProjectFilter(AllLookupSupportFilterSet):
@@ -69,6 +80,7 @@ class ProjectSetViewSet(GcloudUpdateViewSet, GcloudListViewSet):
                 IAMMeta.PROJECT_EDIT_ACTION,
                 IAMMeta.FLOW_CREATE_ACTION,
                 IAMMeta.PROJECT_FAST_CREATE_TASK_ACTION,
+                IAMMeta.PROJECT_COMMON_CREATE_TASK_ACTION,
             ],
         )
 

@@ -270,7 +270,8 @@ class TraceRetentionTest(TraceFixtures, TestCase):
             "CLEAN_EXPIRED_V2_TASK_BATCH_NUM": 1,
             "CLEAN_EXPIRED_V2_TASK_CREATE_METHODS": ["api"],
         }
-        return [row["id"] for row in filter_clean_task_instances(config)]
+        candidates = filter_clean_task_instances(config, tenant_id=self.project.tenant_id)
+        return [row["id"] for row in candidates]
 
     def test_trace_does_not_delay_normal_cleanup(self):
         child = self.create_task("child", {}, child=True)

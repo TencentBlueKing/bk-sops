@@ -27,10 +27,10 @@
     import i18n from '@/config/i18n/index.js'
     import { mapState, mapMutations, mapActions } from 'vuex'
     import atomFilter from '@/utils/atomFilter.js'
+    import { executePluginForm } from '@/utils/pluginForm.js'
     import tools from '@/utils/tools.js'
     import RenderForm from '@/components/common/RenderForm/RenderForm.vue'
     import NoData from '@/components/common/base/NoData.vue'
-    import { executePluginFormScript } from '@/utils/pluginFormScript.js'
     export default {
         name: 'TaskParamEdit',
         components: {
@@ -304,7 +304,7 @@
                     // 输入参数
                     $.atoms[code] = {}
                     const renderFrom = resp.data.forms.renderform
-                    executePluginFormScript(renderFrom, code, this)
+                    executePluginForm(renderFrom, code, this)
                     const atomConfig = $.atoms[code]
                     return atomConfig
                 } catch (error) {

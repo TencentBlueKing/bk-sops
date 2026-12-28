@@ -150,7 +150,9 @@ class ReviewTests(unittest.TestCase):
                     "CODEBUDDY_INTERNET_ENVIRONMENT": "iOA",
                     "CODEBUDDY_CONFIG_DIR": str(work / "config"),
                     "CI": "true",
-                    "CLIENT_INFO_PRODUCT_VERSION": "2.147.0",
+                    "CLIENT_INFO_PRODUCT_VERSION": "2.192.0",
+                    "NODE_OPTIONS": "--require="
+                    + json.dumps(str(Path(__file__).resolve().with_name("ai_review_http.cjs"))),
                 },
             )
             self.assertEqual(command[command.index("--tools") + 1], "Read,Glob,Grep,StructuredOutput")
@@ -303,6 +305,32 @@ class ReviewTests(unittest.TestCase):
             live["head"] = expected["head"]
             live["state"] = "closed"
             self.assertFalse(review.current_pr("owner/repo", 1, expected))
+
+    def test_label_rerun_requires_exact_label_and_current_trigger_write_access(self):
+        pr = {"user": {"login": "author"}}
+        event = {"action": "labeled", "sender": {"login": "sender"}, "label": {"name": "AI-review-rerun"}}
+        with (
+            patch.object(review, "event_context", return_value=(event, "owner/repo", pr, 1)),
+            patch.dict(os.environ, {"GITHUB_TRIGGERING_ACTOR": "trigger"}),
+            patch.object(review, "api") as api,
+            patch.object(review, "current_pr", return_value=False) as current,
+            patch.object(review, "report_output") as output,
+        ):
+            review.prepare(None)
+            api.assert_not_called()
+            event["label"]["name"] = "ai-review-rerun"
+            for untrusted in ("author", "sender", "trigger"):
+                with self.subTest(untrusted=untrusted):
+                    output.reset_mock()
+                    permissions = {"author": "write", "sender": "write", "trigger": "write", untrusted: "triage"}
+                    api.side_effect = lambda path: {"permission": permissions[path.split("/")[-2]]}
+                    review.prepare(None)
+                    output.assert_called_once_with("skip_reason", "permission")
+                    current.assert_not_called()
+            api.side_effect = None
+            api.return_value = {"permission": "write"}
+            review.prepare(None)
+            current.assert_called_once_with("owner/repo", 1, pr)
 
     def test_prepare_rejects_untrusted_author_or_sender_before_preparing_model_input(self):
         pr = {"user": {"login": "author"}, "author_association": "OWNER"}

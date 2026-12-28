@@ -14,6 +14,7 @@ from gcloud.plugin_gateway.constants import (
 )
 from gcloud.plugin_gateway.services.builtin_catalog import BuiltinCatalogService
 from pipeline_plugins.components.collections.http.v1_0 import HttpComponent
+from pipeline_plugins.components.collections.sites.open.bk.approve.v1_0 import ApproveService
 from pipeline_plugins.components.collections.sites.open.cc.batch_transfer_host_module.v1_1 import (
     CCBatchTransferHostModule,
 )
@@ -24,6 +25,10 @@ from pipeline_plugins.components.collections.sites.open.job.fast_execute_script.
 
 
 class TestBuiltinOutputs(TestCase):
+    def test_approval_ticket_id(self):
+        outputs = {field.key: field for field in ApproveService().outputs_format()}
+        self.assertEqual(outputs["id"].schema.as_dict()["type"], "int")
+
     def test_host_transfer_uses_runtime_keys_and_array_items(self):
         schemas = {field.key: field.schema.as_dict() for field in CCBatchTransferHostModule().outputs_format()}
         self.assertEqual(set(schemas), {"transfer_host_module_success", "transfer_host_module_failed"})

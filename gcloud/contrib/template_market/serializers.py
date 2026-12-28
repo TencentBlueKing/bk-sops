@@ -31,8 +31,8 @@ class TemplatePreviewSerializer(serializers.Serializer):
 
 
 class TemplateProjectBaseSerializer(serializers.Serializer):
-    template_id = serializers.CharField(required=True, help_text="模板id")
-    project_id = serializers.CharField(required=True, help_text="项目id")
+    template_id = serializers.IntegerField(required=True, help_text="模板id")
+    project_id = serializers.IntegerField(required=True, help_text="项目id")
     template_source = serializers.CharField(help_text="流程模版类型", default=PROJECT)
 
 

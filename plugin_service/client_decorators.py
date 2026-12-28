@@ -3,9 +3,11 @@ import logging
 
 from . import env
 from .conf import PLUGIN_CLIENT_LOGGER
-from .utils import handle_plain_message
+from .utils import dump_masked, handle_plain_message
 
 logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
+
+MAX_DECORATOR_LOG_LENGTH = 500
 
 
 def data_parser(func):
@@ -16,10 +18,16 @@ def data_parser(func):
         try:
             result = func(*args, **kwargs)
         except Exception as e:
-            message = f"plugin client request {func.__name__} error: {e}, with params: {args} and kwargs: {kwargs}."
+            masked_args = dump_masked(args, max_length=MAX_DECORATOR_LOG_LENGTH)
+            masked_kwargs = dump_masked(kwargs, max_length=MAX_DECORATOR_LOG_LENGTH)
+            message = handle_plain_message(
+                f"plugin client request {func.__name__} error: {e}, "
+                f"with params: {masked_args} and kwargs: {masked_kwargs}."
+            )
             return False, {"message": message}
         if not result.get("result"):
-            logger.error(f"{func.__name__} request error: {result.get('message')}")
+            error_msg = handle_plain_message(str(result.get("message")))
+            logger.error(f"{func.__name__} request error: {error_msg}")
             data = {"message": result.get("message")}
             if "trace_id" in result:
                 data["trace_id"] = result["trace_id"]
@@ -40,15 +48,14 @@ def json_response_decoder(func):
     def wrapper(*args, **kwargs):
         response = func(*args, **kwargs)
         if response.status_code != 200:
-            inject_authorization = kwargs.get("inject_authorization") or {}
-            for auth_item in inject_authorization:
-                inject_authorization[auth_item] = "******"
-
+            masked_args = dump_masked(args, max_length=MAX_DECORATOR_LOG_LENGTH)
+            masked_kwargs = dump_masked(kwargs, max_length=MAX_DECORATOR_LOG_LENGTH)
             message = handle_plain_message(
                 f"{func.__name__} gets error status code [{response.status_code}], "
-                f"request with params: {args} and kwargs: {kwargs}. "
+                f"request with params: {masked_args} and kwargs: {masked_kwargs}. "
             )
-            logger.error(message + f"response content: {response.content}")
+            response_summary = dump_masked(response.content, max_length=MAX_DECORATOR_LOG_LENGTH)
+            logger.error(f"{message}response content: {response_summary}")
             return {"result": False, "data": None, "message": message}
         return response.json()
 

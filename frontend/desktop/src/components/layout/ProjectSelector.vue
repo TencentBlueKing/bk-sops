@@ -62,7 +62,7 @@
                     </div>
                 </div>
             </bk-option>
-            <div slot="extension" @click="jumpToOther">
+            <div slot="extension" @click="applyForBusinessPermission">
                 <i class="bk-icon icon-plus-circle"></i>
                 {{ $t('申请业务权限') }}
             </div>
@@ -71,7 +71,6 @@
 </template>
 <script>
     import { mapState, mapActions } from 'vuex'
-    import openOtherApp from '@/utils/openOtherApp.js'
     import bus from '@/utils/bus.js'
     import permission from '@/mixins/permission.js'
     import tools from '@/utils/tools.js'
@@ -234,10 +233,6 @@
                         this.$emit('reloadHome')
                     })
                 }
-            },
-            // 这里统一直接用后端提供的 host 跳转
-            jumpToOther () {
-                openOtherApp(window.BK_IAM_APP_CODE, window.BK_IAM_APPLY_URL)
             },
             async handleFavorToggle (option) {
                 try {

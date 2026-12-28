@@ -11,13 +11,37 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import logging
+import os
 
+from apigw_manager.apigw.authentication import ApiGatewayJWTGenericMiddleware
+from apigw_manager.apigw.providers import JWTTokenInvalid
+from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
+from django.http import JsonResponse
+
+from gcloud.core.utils.sites.open.tenant_tools import set_current_tenant_id
+from gcloud.iam_auth.resource_api_v4.auth import is_gateway_callback, is_v4_callback_request
 
 logger = logging.getLogger("root")
+
+
+def _get_cross_tenant_app_codes():
+    raw = getattr(settings, "APIGW_CROSS_TENANT_APP_CODES", None)
+    if raw is None:
+        raw = os.getenv("BKAPP_APIGW_CROSS_TENANT_APP_CODES", "")
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        return {str(code).strip() for code in raw if str(code).strip()}
+    return {code.strip() for code in str(raw).split(",") if code.strip()}
+
+
+def _allow_unlisted_global_apps():
+    raw = getattr(settings, "APIGW_ALLOW_UNLISTED_GLOBAL_APPS", None)
+    if raw is not None:
+        return bool(raw)
+    return os.getenv("BKAPP_APIGW_ALLOW_UNLISTED_GLOBAL_APPS", "").strip().lower() in ("1", "true", "yes")
 
 
 class CustomUserModelBackend(ModelBackend):
@@ -48,6 +72,19 @@ class CustomUserModelBackend(ModelBackend):
         return user
 
 
+class ApiGatewayJWTMiddleware(ApiGatewayJWTGenericMiddleware):
+    def __call__(self, request):
+        try:
+            return super().__call__(request)
+        except JWTTokenInvalid:
+            # SDK 在进入视图之前验签，只有 V4 资源回调需要转换为 IAM 的错误响应。
+            if not is_v4_callback_request(request):
+                raise
+            from gcloud.iam_auth.resource_api_v4.dispatcher import unauthorized_response
+
+            return unauthorized_response(request.META.get("HTTP_X_REQUEST_ID", ""))
+
+
 class ApiGatewayJWTUserMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -75,10 +112,73 @@ class ApiGatewayJWTUserMiddleware:
         if hasattr(request, "user") and request.user.is_authenticated:
             return self.get_response(request)
 
-        jwt_user = (jwt_info.payload.get("user") or {}).copy()
+        payload = getattr(jwt_info, "payload", None) or {}
+        jwt_user = (payload.get("user") or {}).copy()
         jwt_user.setdefault("bk_username", jwt_user.pop("username", None))
-        tenant_id = request.headers.get("X-Bk-Tenant-Id")
+        jwt_user_tenant_id = (jwt_user.get("tenant_id") or "").strip()
+
+        app = getattr(request, "app", None)
+        jwt_app = payload.get("app") or {}
+        app_code = (
+            getattr(app, "bk_app_code", None) or jwt_app.get("bk_app_code") or jwt_app.get("app_code") or ""
+        ).strip()
+        app_tenant_mode = (getattr(app, "tenant_mode", None) or jwt_app.get("tenant_mode") or "").strip()
+        app_tenant_id = (getattr(app, "tenant_id", None) or jwt_app.get("tenant_id") or "").strip()
+        header_tenant_id = (request.headers.get("X-Bk-Tenant-Id") or "").strip()
+
+        if app_tenant_mode == "single":
+            if not app_tenant_id:
+                return JsonResponse({"result": False, "message": "app tenant_id is missing"}, status=403)
+            if jwt_user_tenant_id and jwt_user_tenant_id != app_tenant_id:
+                return JsonResponse(
+                    {"result": False, "message": "user tenant_id does not match app tenant"}, status=403
+                )
+            if header_tenant_id and header_tenant_id != app_tenant_id:
+                return JsonResponse({"result": False, "message": "tenant_id does not match app tenant"}, status=403)
+            tenant_id = app_tenant_id
+        elif app_tenant_mode == "global":
+            if jwt_user_tenant_id:
+                if header_tenant_id and header_tenant_id != jwt_user_tenant_id:
+                    return JsonResponse(
+                        {"result": False, "message": "tenant_id does not match user tenant"}, status=403
+                    )
+                tenant_id = jwt_user_tenant_id
+            elif settings.ENABLE_MULTI_TENANT_MODE:
+                if not header_tenant_id:
+                    return JsonResponse({"result": False, "message": "X-Bk-Tenant-Id header is required"}, status=403)
+                allowed_global_apps = _get_cross_tenant_app_codes()
+                if (
+                    app_code not in allowed_global_apps
+                    and not _allow_unlisted_global_apps()
+                    and not is_gateway_callback(request)
+                ):
+                    return JsonResponse(
+                        {"result": False, "message": "app is not allowed to specify tenant"}, status=403
+                    )
+                tenant_id = header_tenant_id
+            else:
+                tenant_id = header_tenant_id or "default"
+        else:
+            # 租户模式缺失或非预期值时，仅依据已签名载荷中的租户信息确定范围
+            if jwt_user_tenant_id:
+                if header_tenant_id and header_tenant_id != jwt_user_tenant_id:
+                    return JsonResponse(
+                        {"result": False, "message": "tenant_id does not match user tenant"}, status=403
+                    )
+                tenant_id = jwt_user_tenant_id
+            elif app_tenant_id:
+                if header_tenant_id and header_tenant_id != app_tenant_id:
+                    return JsonResponse({"result": False, "message": "tenant_id does not match app tenant"}, status=403)
+                tenant_id = app_tenant_id
+            elif settings.ENABLE_MULTI_TENANT_MODE:
+                return JsonResponse(
+                    {"result": False, "message": "app tenant_mode is missing or unsupported"}, status=403
+                )
+            else:
+                tenant_id = header_tenant_id or "default"
+
         jwt_user["tenant_id"] = tenant_id
 
-        request.user = self.get_user(request, gateway_name=jwt_info.gateway_name, **jwt_user)
+        request.user = self.get_user(request, gateway_name=getattr(jwt_info, "gateway_name", None), **jwt_user)
+        set_current_tenant_id(tenant_id or "")
         return self.get_response(request)

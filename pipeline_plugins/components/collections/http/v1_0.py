@@ -24,9 +24,8 @@ from pipeline.conf import settings
 from pipeline.core.flow.activity import StaticIntervalGenerator
 from pipeline.core.flow.io import ArrayItemSchema, IntItemSchema, ObjectItemSchema, StringItemSchema
 from pipeline.utils.boolrule import BoolRule
-from requests import request
 
-from gcloud.utils.validate import DomainValidator
+from gcloud.utils.validate import DomainValidator, OutboundRequestValidationError, safe_outbound_request
 from pipeline_plugins.base import BasePluginService
 
 __group_name__ = _("蓝鲸服务(BK)")
@@ -98,7 +97,10 @@ class HttpRequestService(BasePluginService):
                 schema=ObjectItemSchema(description=_("HTTP 请求响应内容，内部结构不固定"), property_schemas={}),
             ),
             self.OutputItem(
-                name=_("状态码"), key="status_code", type="int", schema=IntItemSchema(description=_("HTTP 请求响应状态码"))
+                name=_("状态码"),
+                key="status_code",
+                type="int",
+                schema=IntItemSchema(description=_("HTTP 请求响应状态码")),
             ),
         ]
 
@@ -117,13 +119,6 @@ class HttpRequestService(BasePluginService):
         success_exp = data.inputs.bk_http_success_exp.strip()
         other = {"headers": {}, "timeout": timeout}
 
-        valid_url, allowed_domains = DomainValidator.validate(url)
-        if not valid_url:
-            data.outputs.ex_data = _("仅允许访问域名({allowed_domains})下的URL").format(
-                allowed_domains=",".join(allowed_domains),
-            )
-            return False
-
         if method.upper() not in ["GET", "HEAD"]:
             other["data"] = body.encode("utf-8")
             other["headers"] = {"Content-type": "application/json"}
@@ -135,7 +130,19 @@ class HttpRequestService(BasePluginService):
         self.logger.info("send {} request to {}".format(method, url))
 
         try:
-            response = request(method=method, url=url, verify=False, **other)
+            response = safe_outbound_request(
+                method=method,
+                url=url,
+                validator=DomainValidator.validate,
+                max_redirects=getattr(settings, "HTTP_PLUGIN_MAX_REDIRECTS", 3),
+                verify=getattr(settings, "HTTP_PLUGIN_VERIFY_SSL", True),
+                **other,
+            )
+        except OutboundRequestValidationError as e:
+            data.outputs.ex_data = _("仅允许访问域名({allowed_domains})下的URL").format(
+                allowed_domains=",".join(e.allowed_domains),
+            )
+            return False
         except Exception as e:
             err = _("请求异常，详细信息: {}")
             self.logger.error(err.format(traceback.format_exc()))

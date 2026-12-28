@@ -95,7 +95,7 @@ export default {
                 this.pageResult = { offset, limit, size: list.length, hasNext: results.length > limit }
                 this.updateCount(this.pageResult)
                 this.executeStatus = {}
-                this.getExecuteStatus('executeStatus', result)
+                this.getExecuteStatus('executeStatus', result, { showPermissionPrompt: false })
                 this.setTaskListData(result)
                 if (this.initOpenTask.length) {
                     const task = result.find(item => item.id === Number(this.initOpenTask[0]))

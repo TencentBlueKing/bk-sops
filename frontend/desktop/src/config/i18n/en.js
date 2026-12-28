@@ -744,6 +744,7 @@ const en = {
     '常用项目': 'Frequently Used',
     '项目，项目集的权限请前往': 'Project and project set permission can be apply at',
     '权限中心': 'IAM',
+    '权限中心地址未配置，请联系管理员': 'The IAM URL is not configured. Contact the administrator.',
     '进行申请；如需新建项目，项目集请前往': '. Create project at',
     '项目id：': 'Project ID: ',
     '时区：': 'Timezone: ',
@@ -1331,6 +1332,8 @@ const en = {
     '已有业务，但尚未获取资源': "Have business, but haven't acquired resources",
     '前往权限中心申请相关的业务权限': 'Go to the bk-iam apply for related business',
     '申请业务权限': 'Apply For Business',
+    '浏览器拦截了权限申请窗口，请允许弹窗后重试': 'The browser blocked the permission request window. Allow pop-ups and try again.',
+    '获取权限申请链接失败': 'Unable to get the permission request link',
     '新接入业务': 'New access business',
     '还没有接入新的业务': "Haven't access the new business",
     '需要前往配置平台新建业务': 'Need to go to CMDB to creat new business',
@@ -2029,6 +2032,9 @@ const en = {
     '输入关键词搜索,批量搜索使用逗号分隔': 'Enter keywords to search, batch search using commas to separate',
     '个周期任务涉及到流程的更新，请及时处理。': 'scheduled tasks involving process updates, please handle them in time.',
     '流程更新': 'Process Update',
+    '全租户': 'All Tenants',
+    '是否全租户': 'All Tenants',
+    '本批导入流程全部设为全租户': 'Set all imported flows to all tenants',
     '请输入ID/流程名': 'Please enter ID/Process Name'
 }
 

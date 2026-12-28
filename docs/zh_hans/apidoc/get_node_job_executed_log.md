@@ -2,9 +2,13 @@
 
 获取任务节点的JOB平台执行日志
 
-使用当前用户的身份向作业平台查询日志，用户需具备任务查看权限和相应的作业日志查看权限。
+使用当前用户的身份向作业平台查询日志，用户需具备项目、任务和相应的作业日志查看权限。
 
-支持快速执行脚本、执行作业等只提交单个 JOB 实例的插件，也支持快速分发文件、分发本地文件等会提交多个 JOB 实例的插件（此时会汇总所有 JOB 实例的日志，需配合传入 component_code）。
+文件分发节点可能生成多个作业实例，接口按实例顺序汇总日志。传入 `target_ip` 时，仅返回匹配该 IP 的步骤日志。如果所有实例均未匹配，或任一实例查询失败，接口返回失败，`logs` 为空。
+
+如果查询业务集时 CMDB 请求超时或返回错误，接口返回 `result=false` 和空字符串 `logs`，不会继续向作业平台查询日志。
+
+JOB 请求超时或响应缺少必要字段时，接口返回 `result=false` 和 `logs=""`，不返回其他实例的部分日志。明确返回空字符串或空文件日志列表表示查询成功但没有日志内容。当 JOB 标明是脚本日志（`log_type=1`）且未返回 `log_content` 或该字段为 `null` 时，也按空日志处理。按 `target_ip` 过滤时，跳过有主机 ID 但没有 IP 的记录。主机 ID 和 IP 都缺失时，查询失败。
 
 #### 接口参数
 
@@ -13,8 +17,8 @@
 |   bk_biz_id    |   string     |   是   |  所属业务ID |
 |   task_id      |   string     |   是   |  任务ID |
 |   node_id      |   string     |   是   |  节点ID |
+|   component_code | string | 否 | 兼容历史调用，可省略。接口根据节点执行时的输入识别业务或业务集，从节点输出获取作业实例 ID。 |
 |   target_ip    |   string     |   否   |  目标IP，用于过滤指定机器的日志 |
-|   component_code |   string   |   否   |  节点对应的插件 code。只提交单个 JOB 实例的插件（如 job_fast_execute_script 快速执行脚本、job_execute_task 执行作业）可不传；会提交多个 JOB 实例的插件（如 job_fast_push_file 快速分发文件、job_push_local_files 分发本地文件、all_biz_job_fast_push_file 业务集快速分发文件）必须传入，否则接口只按单个 JOB 实例（job_inst_id）处理，无法汇总多个实例的日志 |
 |   scope        |   string     |   否   |  bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目 |
 
 ### 请求参数示例
@@ -28,8 +32,8 @@
     "bk_biz_id": "2",
     "task_id": "10",
     "node_id": "node0df0431f8f553925af01a94854bd",
+    "component_code": "job_fast_execute_script",
     "target_ip": "127.0.0.1",
-    "component_code": "job_fast_push_file",
     "scope": "cmdb_biz"
 }
 ```

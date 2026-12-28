@@ -12,17 +12,17 @@ specific language governing permissions and limitations under the License.
 """
 
 import traceback
+
 import ujson as json
-
 from django.db import transaction
-from django.views.decorators.http import require_POST
 from django.http.response import JsonResponse
+from django.views.decorators.http import require_POST
 
-from gcloud.core.decorators import check_is_superuser
-from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.common_template.models import CommonTemplate
+from gcloud.core.decorators import check_is_superuser
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.admin import AdminEditViewInterceptor
+from gcloud.tasktmpl3.models import TaskTemplate
 
 
 @require_POST
@@ -32,7 +32,14 @@ def restore_template(request):
     data = json.loads(request.body)
     template_id = data["template_id"]
 
-    res = TaskTemplate.objects.filter(id=template_id, is_deleted=True).update(is_deleted=False)
+    qs = TaskTemplate.objects.filter(id=template_id, is_deleted=True)
+    if not getattr(request.user, "is_superuser", False):
+        tenant_id = getattr(request.user, "tenant_id", "")
+        if not tenant_id:
+            return JsonResponse({"result": True, "data": {"affect": 0}})
+        qs = qs.filter(project__tenant_id=tenant_id)
+
+    res = qs.update(is_deleted=False)
 
     return JsonResponse({"result": True, "data": {"affect": res}})
 
@@ -99,6 +106,7 @@ def refresh_template_notify_type(request):
     return JsonResponse({"result": True, "data": replace_results})
 
 
+@check_is_superuser()
 @iam_intercept(AdminEditViewInterceptor())
 def make_template_notify_type_loadable(request):
     task_templates = TaskTemplate.objects.filter(is_deleted=False)

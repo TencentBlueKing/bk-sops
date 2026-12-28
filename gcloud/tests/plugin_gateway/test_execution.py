@@ -1,11 +1,17 @@
+import os
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.db import IntegrityError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from gcloud.plugin_gateway.exceptions import PluginGatewayConflictError, PluginGatewayPluginNotEnabledError
+from gcloud.core.models import Project
+from gcloud.plugin_gateway.exceptions import (
+    PluginGatewayConflictError,
+    PluginGatewayContextResolveError,
+    PluginGatewayPluginNotEnabledError,
+)
 from gcloud.plugin_gateway.models import PluginGatewayRun, PluginGatewaySourceConfig
 from gcloud.plugin_gateway.services.execution import PluginGatewayExecutionService
 from gcloud.plugin_gateway.tasks import sweep_expired_plugin_gateway_runs
@@ -20,6 +26,7 @@ class PluginGatewayExecutionServiceTestCase(TestCase):
             display_name="BKFlow",
             default_project_id=2001,
             callback_domain_allow_list=["bkflow.example.com"],
+            allowed_app_codes=["bkflow-app", "job-app"],
             is_enabled=True,
         )
         self.payload = {
@@ -213,3 +220,52 @@ class PluginGatewayExecutionServiceTestCase(TestCase):
         self.assertEqual(result.run_status, PluginGatewayRun.Status.CANCELLED)
         self.assertEqual(run.run_status, PluginGatewayRun.Status.CANCELLED)
         mock_callback_run.assert_called_once()
+
+    def test_create_run_rejects_unlisted_caller_app_code(self):
+        with self.assertRaises(PermissionError):
+            PluginGatewayExecutionService.create_run("other-app", self.payload)
+
+    def test_create_run_rejects_unbound_source_by_default_and_allows_with_env_flag(self):
+        self.source_config.allowed_app_codes = []
+        self.source_config.save(update_fields=["allowed_app_codes"])
+
+        with patch.dict(os.environ, {"PLUGIN_GATEWAY_ALLOW_UNBOUND_SOURCE_APPS": ""}):
+            with self.assertRaises(PermissionError):
+                PluginGatewayExecutionService.create_run("bkflow-app", self.payload)
+
+        with patch.dict(os.environ, {"PLUGIN_GATEWAY_ALLOW_UNBOUND_SOURCE_APPS": "true"}):
+            run, created = PluginGatewayExecutionService.create_run("bkflow-app", self.payload)
+            self.assertTrue(created)
+            self.assertEqual(run.caller_app_code, "bkflow-app")
+
+    @override_settings(BK_IAM_SKIP=False)
+    @patch("gcloud.plugin_gateway.services.execution.get_iam_client")
+    def test_create_run_enforces_project_view_iam_and_tenant_match(self, mock_get_iam_client):
+        project = Project.objects.create(
+            name="tenant_a_proj", creator="admin", bk_biz_id=301, from_cmdb=True, tenant_id="tenant-a"
+        )
+        self.source_config.default_project_id = project.id
+        self.source_config.save(update_fields=["default_project_id"])
+
+        payload = dict(self.payload)
+        payload["operator"] = "alice"
+        payload["tenant_id"] = "tenant-a"
+        payload["context"] = {"scope_type": "biz", "scope_value": "301", "operator": "alice"}
+
+        mock_iam = MagicMock()
+        mock_iam.is_allowed.return_value = False
+        mock_get_iam_client.return_value = mock_iam
+
+        with self.assertRaises(PermissionError):
+            PluginGatewayExecutionService.create_run("bkflow-app", payload)
+
+        mock_iam.is_allowed.return_value = True
+        run, created = PluginGatewayExecutionService.create_run("bkflow-app", payload)
+        self.assertTrue(created)
+        self.assertEqual(run.trigger_payload["tenant_id"], "tenant-a")
+
+        other_tenant_payload = dict(payload)
+        other_tenant_payload["client_request_id"] = "req-tenant-b"
+        other_tenant_payload["tenant_id"] = "tenant-b"
+        with self.assertRaises(PluginGatewayContextResolveError):
+            PluginGatewayExecutionService.create_run("bkflow-app", other_tenant_payload)

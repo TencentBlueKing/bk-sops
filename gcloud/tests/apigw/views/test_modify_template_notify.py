@@ -97,6 +97,11 @@ class ModifyTemplateNotifyTmpAPITest(APITest):
         tm_module = "gcloud.template_base.domains.template_manager.TemplateManager"
         patchers = [
             mock.patch(
+                "{}.settings.BK_APIGW_STAGE_NAME".format(view_module),
+                "test",
+                create=True,
+            ),
+            mock.patch(
                 "{}.get_client_by_username".format(view_module),
                 self.mock_get_client_by_username,
             ),
@@ -429,7 +434,8 @@ class ModifyTemplateNotifyTmpAPITest(APITest):
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch(PROJECT_GET, MagicMock(return_value=proj)))
-            stack.enter_context(mock.patch(COMMONTEMPLATE_GET, MagicMock(return_value=template)))
+            writable = stack.enter_context(mock.patch.object(CommonTemplate.objects, "writable_by"))
+            writable.return_value.get.return_value = template
             for patcher in self._common_patches(
                 post_save=mock_post_save,
                 operate_record=mock_operate_record,

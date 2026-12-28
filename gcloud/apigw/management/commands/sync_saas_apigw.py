@@ -13,8 +13,9 @@ specific language governing permissions and limitations under the License.
 
 import os
 
+from django.conf import settings
 from django.core.management import call_command
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 import env
 
@@ -24,6 +25,12 @@ class Command(BaseCommand):
         if not env.IS_PAAS_V3:
             print("[bk-sops]current version is not open v3,skip sync_saas_apigw")
             return
+
+        # 同步 stage 配置不会限制版本发布范围，空的发布环境列表会触发全环境发布。
+        stage = getattr(settings, "BK_APIGW_STAGE_NAME", None)
+        expected_stage = {"dev": "dev", "stag": "stage", "prod": "prod"}.get(settings.ENVIRONMENT)
+        if not expected_stage or stage != expected_stage:
+            raise CommandError(f"请检查 {settings.ENVIRONMENT} 环境的 BK_APIGW_STAGE_NAME 配置，已停止同步网关")
 
         definition_file_path = os.path.join(__file__.rsplit("/", 1)[0], "data/api-definition.yml")
         resources_file_path = os.path.join(__file__.rsplit("/", 1)[0], "data/api-resources.yml")
@@ -50,11 +57,17 @@ class Command(BaseCommand):
         print("[bk-sops]call sync_resource_docs_by_archive with definition: %s" % definition_file_path)
         call_command("sync_resource_docs_by_archive", file=definition_file_path)
 
-        print("[bk-sops]call create_version_and_release_apigw with definition: %s" % definition_file_path)
-        call_command("create_version_and_release_apigw", "--generate-sdks", file=definition_file_path)
+        print(f"[bk-sops]call create_version_and_release_apigw with stage: {stage}, file: {definition_file_path}")
+        call_command("create_version_and_release_apigw", "--generate-sdks", file=definition_file_path, stage=[stage])
 
         print("[bk-sops] call grant_apigw_permissions with definition: %s" % definition_file_path)
         call_command("grant_apigw_permissions", file=definition_file_path)
+
+        if settings.SYNC_APIGW_MCP_SERVERS:
+            print("[bk-sops]call sync_apigw_stage_mcp_servers with definition: %s" % definition_file_path)
+            call_command("sync_apigw_stage_mcp_servers", file=definition_file_path)
+        else:
+            print("[bk-sops]skip MCP server sync by configuration")
 
         print("[bk-sops]call fetch_apigw_public_key")
         call_command("fetch_apigw_public_key")

@@ -11,51 +11,120 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import logging
+from collections import defaultdict
+from functools import partial
 
-from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
-from gcloud.iam_auth import IAMMeta, get_iam_client
+from django.conf import settings
+from django.db import transaction
 
-logger = logging.getLogger("root")
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.repository import local_resource_queryset
+
+logger = logging.getLogger(__name__)
 
 
-def resource_creator_action_params(instance, resource_type, with_ancestors=False):
-    params = {
-        "system": IAMMeta.SYSTEM_ID,
-        "type": resource_type,
-        "id": instance.id,
-        "name": instance.name,
-        "creator": instance.creator,
-    }
+def grant_on_commit(instance, resource_type):
+    """Grant only newly created V3 resources, using their final owner after commit."""
+    if settings.IAM_VERSION != "v3" or not instance.pk:
+        return
+    _schedule_grants([instance], resource_type, batch=False)
+
+
+def grant_templates_on_commit(templates, resource_type):
+    """Keep V3 bulk imports batched, using the owner and name persisted at commit time."""
+    if settings.IAM_VERSION == "v3":
+        _schedule_grants(templates, resource_type, batch=True)
+
+
+def _schedule_grants(instances, resource_type, batch):
+    from gcloud.iam_auth.v3 import valid_tenant
+
+    by_tenant = defaultdict(dict)
+    project_tenants = {}
+    for obj in instances:
+        if not obj.pk:
+            continue
+        project_id = getattr(obj, "project_id", None)
+        if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
+            tenant_id = obj.owner_tenant_id
+        elif project_id:
+            if project_id not in project_tenants:
+                project_tenants[project_id] = obj.project.tenant_id
+            tenant_id = project_tenants[project_id]
+        else:
+            continue
+        if valid_tenant(tenant_id):
+            by_tenant[tenant_id][obj.pk] = project_id
+    for tenant_id, projects in by_tenant.items():
+        transaction.on_commit(partial(grant_creators, resource_type, projects, batch, tenant_id))
+
+
+def grant_creators(resource_type, projects, batch, tenant_id, expected_creator=None):
+    """Re-read the committed rows. A retry may only target the original failed creator."""
+    if settings.IAM_VERSION != "v3":
+        return
+    try:
+        if resource_type == IAMMeta.COMMON_FLOW_RESOURCE:
+            from gcloud.common_template.models import CommonTemplate
+
+            resources = CommonTemplate.objects.writable_by(tenant_id)
+        else:
+            resources = local_resource_queryset(resource_type, tenant_id)
+        resources = resources.filter(pk__in=projects)
+        if batch:
+            resources = resources.select_related("pipeline_template")
+        groups = defaultdict(list)
+        for obj in resources:
+            if not obj.creator or getattr(obj, "project_id", None) != projects[obj.pk]:
+                continue
+            if expected_creator is not None and obj.creator != expected_creator:
+                continue
+            groups[obj.creator].append(_creator_instance(obj, projects[obj.pk] is not None))
+    except Exception:
+        logger.exception("IAM V3 failed to load %s resources for creator grant", resource_type)
+        return
+
+    for creator, instances in groups.items():
+        if _send_grant(resource_type, creator, instances, batch, tenant_id) or expected_creator is not None:
+            continue
+        # Never enqueue SDK payloads: the ESB client adds credentials in place.
+        from gcloud.iam_auth.tasks import retry_creator_grant
+
+        failed = [(item["id"], projects[item["id"]]) for item in instances]
+        try:
+            retry_creator_grant.apply_async(
+                args=(resource_type, failed, creator, batch, tenant_id), countdown=30, expires=120
+            )
+        except Exception:
+            logger.exception("IAM V3 failed to schedule %s creator grant retry", resource_type)
+
+
+def _send_grant(resource_type, creator, instances, batch, tenant_id):
+    from gcloud.iam_auth.v3 import client_for
+
+    payload = {"system": IAMMeta.SYSTEM_ID, "type": resource_type, "creator": creator}
+    try:
+        client = client_for(tenant_id)
+        if batch:
+            payload["instances"] = instances
+            ok, _ = client.grant_batch_resource_creator_actions(payload, bk_username=creator)
+        else:
+            payload.update(instances[0])
+            ok, _ = client.grant_resource_creator_actions(payload, bk_username=creator)
+        if not ok:
+            logger.error("IAM V3 creator grant failed for %s (%s resources)", resource_type, len(instances))
+        return ok
+    except Exception:
+        logger.exception("IAM V3 creator grant failed for %s (%s resources)", resource_type, len(instances))
+        return False
+
+
+def _creator_instance(instance, with_ancestors):
+    params = {"id": instance.id, "name": instance.name}
     if with_ancestors:
         params.update(
             {"ancestors": [{"system": IAMMeta.SYSTEM_ID, "type": IAMMeta.PROJECT_RESOURCE, "id": instance.project_id}]}
         )
-    return params
-
-
-def batch_resource_creator_action_params(instance: list, resource_type, creator, with_ancestors=False):
-    params = {
-        "system": IAMMeta.SYSTEM_ID,
-        "type": resource_type,
-        "creator": creator,
-    }
-    if with_ancestors:
-        params.update(
-            {
-                "instances": [
-                    {
-                        "id": ins.id,
-                        "name": ins.name,
-                        "ancestors": [
-                            {"system": IAMMeta.SYSTEM_ID, "type": IAMMeta.PROJECT_RESOURCE, "id": ins.project_id}
-                        ],
-                    }
-                    for ins in instance
-                ]
-            }
-        )
-    else:
-        params.update({"instances": [{"id": ins.id, "name": ins.name} for ins in instance]})
     return params
 
 
@@ -70,73 +139,3 @@ def resource_creator_action_attribute_params(resource_type, creator, attributes)
         ],
     }
     return params
-
-
-def register_grant_resource_creator_actions(instance, resource_type, with_ancestors=False):
-    tenant_id = get_current_tenant_id()
-    iam = get_iam_client(tenant_id)
-    try:
-        application = resource_creator_action_params(instance, resource_type, with_ancestors)
-
-        ok, message = iam.grant_resource_creator_actions(application)
-        if not ok:
-            logging.error(
-                "[{resource_type}({resource_id}) created grant] {api} failed".format(
-                    resource_type=resource_type, resource_id=instance.id, api="grant_resource_creator_actions"
-                )
-            )
-    except Exception:
-        logging.exception(
-            "[{resource_type}({resource_id}) created grant] {api} failed".format(
-                resource_type=resource_type, resource_id=instance.id, api="grant_resource_creator_actions"
-            )
-        )
-
-
-def register_batch_grant_resource_creator_actions(instance: list, response_type, creator, with_ancestors=False):
-    tenant_id = get_current_tenant_id()
-    iam = get_iam_client(tenant_id)
-    try:
-        application = batch_resource_creator_action_params(instance, response_type, creator, with_ancestors)
-
-        ok, message = iam.grant_batch_resource_creator_actions(application)
-        if not ok:
-            logging.error(
-                "[{resource_type}({resource_id}) batch created grant] {api} failed".format(
-                    resource_type=response_type,
-                    resource_id=[ins.id for ins in instance],
-                    api="grant_batch_resource_creator_actions",
-                )
-            )
-    except Exception:
-        logging.exception(
-            "[{resource_type}({resource_id}) batch created grant] {api} failed".format(
-                resource_type=response_type,
-                resource_id=[ins.id for ins in instance],
-                api="grant_batch_resource_creator_actions",
-            )
-        )
-
-
-def register_grant_resource_creator_action_attributes(resource_type, creator, tenant_id, attributes):
-    iam = get_iam_client(tenant_id)
-    try:
-        application = resource_creator_action_attribute_params(resource_type, creator, attributes)
-
-        ok, message = iam.grant_resource_creator_action_attributes(application)
-        logging.info("ok: %s" % ok)
-        logging.info("message: %s" % message)
-        logging.info(f"application:{application}")
-        logging.info(f"tenant_id:{tenant_id}")
-        if not ok:
-            logging.error(
-                "[{resource_type} resource attributes of {creator} created grant] {api} failed".format(
-                    resource_type=resource_type, creator=creator, api="grant_resource_creator_action_attributes"
-                )
-            )
-    except Exception:
-        logging.error(
-            "[{resource_type} resource attributes of {creator} created grant] {api} failed".format(
-                resource_type=resource_type, creator=creator, api="grant_resource_creator_action_attributes"
-            )
-        )

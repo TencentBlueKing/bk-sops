@@ -1,6 +1,36 @@
 import bus from '@/utils/bus.js'
+import { normalizeIamApplyUrlError, normalizeIamApplyUrlResponse } from '@/utils/iamApplyUrl.js'
+
 const permission = {
     methods: {
+        async applyForBusinessPermission () {
+            // Open the tab in the click handler before waiting for IAM.
+            const tab = window.open('about:blank', '_blank')
+            if (!tab) {
+                this.$bkMessage({ theme: 'error', message: this.$t('浏览器拦截了权限申请窗口，请允许弹窗后重试') })
+                return
+            }
+            tab.opener = null
+
+            const fallbackMessage = this.$t('获取权限申请链接失败')
+            let error
+            try {
+                // The backend uses the current SOPS system and tenant. Project scope is selected in IAM.
+                const response = await this.$store.dispatch('getIamUrl', { actions: [{ id: 'project_view' }] })
+                const result = normalizeIamApplyUrlResponse(response, fallbackMessage)
+                if (result.url) {
+                    if (!tab.closed) {
+                        tab.location.replace(result.url)
+                    }
+                    return
+                }
+                error = result.error
+            } catch (e) {
+                error = normalizeIamApplyUrlError(e, fallbackMessage)
+            }
+            tab.close()
+            this.$bkMessage({ theme: 'error', message: error })
+        },
         /**
          * 判断当前权限是否满足需要的权限
          * @param {Array} reqPermission 需要申请的权限
@@ -32,7 +62,18 @@ const permission = {
             const { actions, resources, system } = this.$store.state.permissionMeta
             const bksops = system.find(item => item.id === 'bk_sops')
             const { id: systemId, name: systemName } = bksops
-            const actionsData = this.assembleActionsData(reqPermission, curPermission, resourceData, actions, resources, systemId, systemName)
+            const pairedActions = {
+                common_flow_create_task: 'project_common_create_task',
+                common_flow_create_periodic_task: 'project_common_create_periodic'
+            }
+            const requiredPermissions = [...reqPermission]
+            reqPermission.forEach((actionId) => {
+                const pairedAction = pairedActions[actionId]
+                if (pairedAction && Array.isArray(resourceData.project) && !requiredPermissions.includes(pairedAction)) {
+                    requiredPermissions.push(pairedAction)
+                }
+            })
+            const actionsData = this.assembleActionsData(requiredPermissions, curPermission, resourceData, actions, resources, systemId, systemName)
 
             const data = {
                 system_id: systemId,
@@ -64,6 +105,12 @@ const permission = {
                     const relateResources = []
                     permActionData.relate_resources.forEach((reItem) => {
                         const resourceMap = resources.find(item => item.id === reItem)
+                        const instanceData = resourceData[resourceMap.id]
+                        // IAM V4 may omit instances and let the user select the
+                        // resource scope on the permission application page.
+                        if (!Array.isArray(instanceData) || instanceData.length === 0) {
+                            return
+                        }
                         const instances = this.assembleInstances(resources, resourceMap, resourceData)
                         relateResources.push({
                             system_id: systemId,

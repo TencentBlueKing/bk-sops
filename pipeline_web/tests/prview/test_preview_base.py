@@ -14,8 +14,8 @@ specific language governing permissions and limitations under the License.
 import json
 
 from django.core.exceptions import ValidationError
-from mock import patch, MagicMock
 from django.test import TestCase
+from mock import MagicMock, patch
 
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
@@ -26,14 +26,14 @@ class MockTemplateScheme(object):
             self.data = json.dumps(data)
 
     objects = MagicMock()
-    objects.in_bulk = MagicMock(
+    objects.filter.return_value.in_bulk = MagicMock(
         return_value={1: MockScheme(["node1", "node3"]), 2: MockScheme(["node1", "node5"]), 3: MockScheme(["node5"])}
     )
 
 
 class PipelineTemplateWebPreviewerTestCase(TestCase):
     def setUp(self):
-        MockTemplateScheme.objects.in_bulk.reset_mock()
+        MockTemplateScheme.objects.reset_mock()
 
     @patch("pipeline_web.preview_base.TemplateScheme", MockTemplateScheme)
     def test_get_template_exclude_task_nodes_with_schemes(self):
@@ -52,9 +52,10 @@ class PipelineTemplateWebPreviewerTestCase(TestCase):
             },
         }
         exclude_task_nodes = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-            pipeline_tree, scheme_id_list
+            pipeline_tree, scheme_id_list, template_id=47
         )
-        MockTemplateScheme.objects.in_bulk.assert_called_once_with([1, 2, 3])
+        MockTemplateScheme.objects.filter.assert_called_once_with(template_id=47)
+        MockTemplateScheme.objects.filter.return_value.in_bulk.assert_called_once_with({1, 2, 3})
 
         self.assertEqual(set(exclude_task_nodes), {"node4"})
 
@@ -76,7 +77,7 @@ class PipelineTemplateWebPreviewerTestCase(TestCase):
         }
         with self.assertRaises(ValidationError):
             PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_schemes(
-                pipeline_tree, scheme_id_list, check_schemes_exist=True
+                pipeline_tree, scheme_id_list, template_id=47
             )
 
     def test_preview_pipeline_tree_exclude_task_nodes(self):

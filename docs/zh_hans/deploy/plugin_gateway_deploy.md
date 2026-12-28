@@ -107,6 +107,21 @@ Beat 进程中显式设置 `BKAPP_ENABLE_PLUGIN_GATEWAY_SWEEP=1`，同时保持 
 
 ## 3. 初始化来源配置
 
+### 存量来源升级
+
+启用了开放插件网关的环境，先按来源核实实际调用方的应用编码。完成数据库迁移后，在恢复流量前执行以下命令。将 `bkflow` 和 `bkflow-app` 换成实际来源和应用编码。多个调用方在同一条命令里重复传 `--app-code`。
+
+```bash
+# 查看已启用但未绑定调用方的来源
+python manage.py bind_plugin_gateway_apps
+# 预览
+python manage.py bind_plugin_gateway_apps --source bkflow --app-code bkflow-app
+# 核对后写入
+python manage.py bind_plugin_gateway_apps --source bkflow --app-code bkflow-app --apply
+```
+
+命令只初始化空名单，重复执行相同配置会跳过，已有其他授权时拒绝覆盖。历史调用不会自动转为授权。验证允许的应用可以查询插件详情和创建执行记录，其他应用会被拒绝。以下初始化示例仅用于新增来源，请勿用示例值覆盖存量配置。
+
 当前版本没有独立的来源配置页面，`PluginGatewaySourceConfig` 需要通过 Django shell、初始化脚本或数据迁移录入。
 
 推荐在 Django shell 中初始化：
@@ -124,6 +139,7 @@ PluginGatewaySourceConfig.objects.update_or_create(
         "display_name": "BKFlow",
         "default_project_id": 2001,
         "callback_domain_allow_list": ["bkflow.example.com"],
+        "allowed_app_codes": ["bkflow-app"],
         "scope_project_map": {
             "bkflow_space:space-1": 2001,
         },
@@ -140,6 +156,7 @@ PluginGatewaySourceConfig.objects.update_or_create(
 |------|------|
 | `source_key` | 消费方调用时使用的来源标识 |
 | `display_name` | 来源展示名 |
+| `allowed_app_codes` | 允许调用的应用编码列表，与来源标识分别配置。默认空列表拒绝调用 |
 | `default_project_id` | 未传 `project_id` 时的默认回填值 |
 | `callback_domain_allow_list` | 允许回调的域名白名单 |
 | `scope_project_map` | 当 `context.scope_type/scope_value` 无法按业务自动解析时的项目映射，键格式为 `<scope_type>:<scope_value>` |

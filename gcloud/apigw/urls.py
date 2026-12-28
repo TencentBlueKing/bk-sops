@@ -131,6 +131,7 @@ urlpatterns = [
     re_path(r"^create_task/(?P<template_id>\d+)/(?P<project_id>\d+)/$", create_task),
     re_path(r"^modify_template_notify/(?P<template_id>\d+)/(?P<project_id>\d+)/$", modify_template_notify),
     re_path(r"^create_template/(?P<project_id>\d+)/$", create_template),
+    re_path(r"^create_template_scheme/(?P<project_id>\d+)/(?P<template_id>\d+)/$", create_template_scheme),
     re_path(r"^fast_create_task/(?P<project_id>\d+)/$", fast_create_task),
     re_path(r"^start_task/(?P<task_id>\d+)/(?P<project_id>\d+)/$", start_task),
     re_path(r"^operate_task/(?P<task_id>\d+)/(?P<project_id>\d+)/$", operate_task),
@@ -170,7 +171,6 @@ urlpatterns = [
     re_path(r"^get_plugin_detail/(?P<project_id>\d+)/$", get_plugin_detail),
     re_path(r"^get_user_project_list/$", get_user_project_list),
     re_path(r"^get_user_project_detail/(?P<project_id>\d+)/$", get_user_project_detail),
-    re_path(r"^create_template_scheme/(?P<project_id>\d+)/(?P<template_id>\d+)/$", create_template_scheme),
     re_path(
         r"^get_template_schemes/(?P<project_id>\d+)/(?P<template_id>\d+)/$",
         get_template_schemes,

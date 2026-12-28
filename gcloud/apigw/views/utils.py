@@ -22,7 +22,7 @@ from pipeline.variable_framework.models import VariableModel
 from gcloud.constants import COMMON
 from gcloud.tasktmpl3.domains import varschema
 from gcloud.tasktmpl3.domains.constants import analysis_pipeline_constants_ref
-from gcloud.template_base.utils import replace_template_id
+from gcloud.template_base.utils import replace_template_id, task_notify_receivers
 from gcloud.utils.dates import format_datetime
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
@@ -46,7 +46,7 @@ def info_data_from_period_task(task, detail=True, tz=None, include_edit_info=Non
             {
                 "editor": task.editor,
                 "edit_time": format_datetime(task.edit_time, tz),
-                "is_latest": task.template_version == task.template.version if task.template_version else None,
+                "is_latest": task.is_latest,
             }
         )
 
@@ -80,6 +80,7 @@ def format_template_data(
     include_executor_proxy=None,
     include_notify=None,
     unfold_subprocess=False,
+    tenant_id=None,
 ):
     if unfold_subprocess:
         from pipeline_web.wrapper import PipelineTemplateWebWrapper
@@ -90,7 +91,7 @@ def format_template_data(
         # 将顶层 SubProcess.template_id 从用户 pk 转回内部 UUID（unfold_subprocess 需要）
         replace_template_id(template.__class__, pipeline_tree)
         # 递归展开所有子流程，写入 act["pipeline"]
-        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__)
+        PipelineTemplateWebWrapper.unfold_subprocess(pipeline_tree, template.__class__, project=project)
         # 将整棵树所有层级转回用户可见 pk
         replace_template_id_recursive(template.__class__, pipeline_tree, reverse=True)
     else:
@@ -128,7 +129,12 @@ def format_template_data(
                 notify_type = {"success": notify_type, "fail": notify_type}
         except Exception:
             notify_type = {"success": [], "fail": []}
-        data.update({"notify_type": notify_type, "notify_receivers": json.loads(template.notify_receivers)})
+        data.update(
+            {
+                "notify_type": notify_type,
+                "notify_receivers": task_notify_receivers(template, getattr(project, "tenant_id", tenant_id)),
+            }
+        )
 
     if include_subprocess:
         data.update(
@@ -142,7 +148,13 @@ def format_template_data(
 
 
 def format_template_list_data(
-    templates, project=None, return_id_list=False, tz=None, include_executor_proxy=None, include_notify=None
+    templates,
+    project=None,
+    return_id_list=False,
+    tz=None,
+    include_executor_proxy=None,
+    include_notify=None,
+    tenant_id=None,
 ):
     data = []
     ids = []
@@ -178,7 +190,12 @@ def format_template_list_data(
                     notify_type = {"success": notify_type, "fail": notify_type}
             except Exception:
                 notify_type = {"success": [], "fail": []}
-            item.update({"notify_type": notify_type, "notify_receivers": json.loads(tmpl.notify_receivers)})
+            item.update(
+                {
+                    "notify_type": notify_type,
+                    "notify_receivers": task_notify_receivers(tmpl, getattr(project, "tenant_id", tenant_id)),
+                }
+            )
 
         if include_executor_proxy and hasattr(tmpl, "executor_proxy"):
             item.update({"executor_proxy": tmpl.executor_proxy})

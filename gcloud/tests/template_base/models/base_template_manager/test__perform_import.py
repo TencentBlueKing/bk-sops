@@ -32,6 +32,7 @@ class MockArgs(object):
             "pipeline_template_data": {
                 "template": {
                     "nb35afe8b9f335cb9f36f6c55906fcd9": {
+                        "tree": {"activities": {}},
                         "template_id": "nb35afe8b9f335cb9f36f6c55906fcd9",
                         "name": "定时器1",
                     }
@@ -90,6 +91,9 @@ class MockBaseTemplateManagerModel(object):
             template.name = "定时器1"
             template.pipeline_template_id = list(pipeline_template_id__in)[0]
             return [template]
+        return self
+
+    def select_for_update(self):
         return self
 
     def values_list(self, pipeline_template_id, flat):

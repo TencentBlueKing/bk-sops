@@ -69,9 +69,7 @@ class ExportMultiVersionSubprocessTest(TestCase):
 
         manager.filter = fake_filter
 
-        with mock.patch.object(
-            PipelineTemplateWebWrapper, "export_templates", return_value=pipeline_template_data
-        ):
+        with mock.patch.object(PipelineTemplateWebWrapper, "export_templates", return_value=pipeline_template_data):
             result = manager.export_templates(template_id_list=[self._selected[0]["id"]])
 
         # 取出按 pipeline_template_id 反查子流程模板记录的 filter 调用，验证其入参
@@ -90,9 +88,9 @@ class ExportMultiVersionSubprocessTest(TestCase):
         # 模拟 pipeline 层导出：同一子流程被两个父流程按不同版本引用 -> 两个导出键，template_id 都是 "sub"
         pipeline_template_data = {
             "template": {
-                "parent_a": {"template_id": "parent_a", "name": "父流程A"},
-                "sub": {"template_id": "sub", "name": "子流程"},
-                "sub_uniq": {"template_id": "sub", "name": "子流程"},
+                "parent_a": {"tree": {"activities": {}}, "template_id": "parent_a", "name": "父流程A"},
+                "sub": {"tree": {"activities": {}}, "template_id": "sub", "name": "子流程"},
+                "sub_uniq": {"tree": {"activities": {}}, "template_id": "sub", "name": "子流程"},
             }
         }
 
