@@ -23,6 +23,7 @@ from threading import BoundedSemaphore, Lock
 import requests
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import states as bamboo_engine_states
+from cachetools import TTLCache, cached
 from django.db import connections
 from pipeline.eri.runtime import BambooDjangoRuntime
 
@@ -38,25 +39,13 @@ TRACE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 READY_WAIT = 20
 MAX_DURATION = 30 * 60
 PREVIEW_REQUEST_OPTIONS = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
-PREVIEW_DETAIL_CACHE_TTL = 60
-PREVIEW_DETAIL_CACHE_MAX_SIZE = 256
 # Leave threads available for regular requests in the default 10-thread Web worker.
 _stream_slots = BoundedSemaphore(3)
-_preview_detail_cache = {}
-_preview_detail_cache_lock = Lock()
+_preview_detail_cache = TTLCache(maxsize=256, ttl=60)
 
 
 class ExecutionPreviewUnavailable(Exception):
     """The current attempt has no usable answer preview."""
-
-
-def is_execution_preview_enabled():
-    return env.ENABLE_NODE_EXECUTION_PREVIEW
-
-
-def clear_preview_detail_cache():
-    with _preview_detail_cache_lock:
-        _preview_detail_cache.clear()
 
 
 def parse_after_sequence(value):
@@ -79,27 +68,11 @@ def sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
-def _node_component_code(task, node_id, subprocess_stack):
-    tree = task.pipeline_instance.execution_data
-    try:
-        for subprocess_id in subprocess_stack:
-            tree = tree["activities"][subprocess_id]["pipeline"]
-        node = tree["activities"][node_id]
-    except (KeyError, TypeError):
-        raise ExecutionPreviewUnavailable("node_not_found")
-    return (node.get("component") or {}).get("code") if node.get("type") == "ServiceActivity" else None
-
-
-def locate_execution(task, node_id, subprocess_stack, loop, version, *, stream):
-    if task.engine_ver != 2:
-        raise ExecutionPreviewUnavailable("engine_not_supported")
-    if not task.has_node(node_id) or _node_component_code(task, node_id, subprocess_stack) != "remote_plugin":
-        raise ExecutionPreviewUnavailable("node_not_found")
-
+def locate_execution(node_id, loop, version, *, stream):
     runtime = BambooDjangoRuntime()
     states = bamboo_engine_api.get_children_states(runtime=runtime, node_id=node_id)
     state = (states.data or {}).get(node_id) if states.result else None
-    if not version or not loop or not state or state.get("version") != version or str(state.get("loop")) != str(loop):
+    if not state or state.get("version") != version or str(state.get("loop")) != str(loop):
         raise ExecutionPreviewUnavailable("execution_changed")
 
     running = state["state"] == bamboo_engine_states.RUNNING
@@ -117,48 +90,28 @@ def locate_execution(task, node_id, subprocess_stack, loop, version, *, stream):
     return inputs["plugin_code"], inputs["plugin_version"], trace_id, node_execution_id(node_id, version, loop)
 
 
-def _get_preview_client(plugin_code, version, *, tenant_id, clock=time.monotonic):
-    cache_key = (plugin_code, version, tenant_id)
-    now = clock()
-    with _preview_detail_cache_lock:
-        cached = _preview_detail_cache.get(cache_key)
-        if cached is not None and now < cached[2]:
-            apigw_name, protocol, _ = cached
-            if protocol != env.OUTPUT_STREAM_PROTOCOL:
-                raise ExecutionPreviewUnavailable("unsupported")
-            return PluginServiceApiClient.from_apigw(plugin_code, apigw_name, tenant_id=tenant_id)
-        if cached is not None:
-            _preview_detail_cache.pop(cache_key, None)
-
+@cached(cache=_preview_detail_cache, lock=Lock())
+def _get_preview_client(plugin_code, version, *, tenant_id):
+    # 客户端只保存网关和插件信息，每次请求单独构造请求头和响应。
     client = PluginServiceApiClient(plugin_code, tenant_id=tenant_id, request_options=PREVIEW_REQUEST_OPTIONS)
     with client.get_detail_response(version, **PREVIEW_REQUEST_OPTIONS) as response:
         if response.status_code != 200:
             raise ExecutionPreviewUnavailable(_reason(response))
         detail = response.json()
-    data = detail.get("data") if isinstance(detail, dict) and detail.get("result") else None
-    protocol = output_stream_capability(data).get("protocol") or ""
-    apigw_name = getattr(client, "plugin_apigw_name", None)
-    if isinstance(apigw_name, str) and apigw_name:
-        with _preview_detail_cache_lock:
-            if len(_preview_detail_cache) >= PREVIEW_DETAIL_CACHE_MAX_SIZE:
-                expired_keys = [k for k, v in _preview_detail_cache.items() if now >= v[2]]
-                for k in expired_keys:
-                    _preview_detail_cache.pop(k, None)
-                if len(_preview_detail_cache) >= PREVIEW_DETAIL_CACHE_MAX_SIZE:
-                    _preview_detail_cache.pop(next(iter(_preview_detail_cache)))
-            _preview_detail_cache[cache_key] = (apigw_name, protocol, now + PREVIEW_DETAIL_CACHE_TTL)
-    if protocol != env.OUTPUT_STREAM_PROTOCOL:
-        raise ExecutionPreviewUnavailable("unsupported")
+    if not isinstance(detail, dict) or not detail.get("result") or not isinstance(detail.get("data"), dict):
+        raise ExecutionPreviewUnavailable("upstream_error")
+    if output_stream_capability(detail["data"]).get("protocol") != env.OUTPUT_STREAM_PROTOCOL:
+        return None
     return client
 
 
 def _request_execution_preview(target, *, stream, tenant_id, after_sequence=0):
     plugin_code, version, trace_id, execution_id = target
     client = _get_preview_client(plugin_code, version, tenant_id=tenant_id)
+    if client is None:
+        raise ExecutionPreviewUnavailable("unsupported")
     if stream:
-        if after_sequence:
-            return client.get_execution_output_stream(trace_id, execution_id, after_sequence=after_sequence)
-        return client.get_execution_output_stream(trace_id, execution_id)
+        return client.get_execution_output_stream(trace_id, execution_id, after_sequence=after_sequence)
     return client.get_execution_reasoning(trace_id, execution_id)
 
 
@@ -183,27 +136,15 @@ def _reason(response):
     return "unsupported"
 
 
-def iter_output_stream(
-    task,
-    node_id,
-    subprocess_stack,
-    loop,
-    version,
-    *,
-    tenant_id,
-    clock=time.monotonic,
-    sleep=time.sleep,
-    after_sequence=0,
-):
-    started = clock()
+def iter_output_stream(node_id, loop, version, *, tenant_id, after_sequence=0):
+    started = time.monotonic()
     try:
         while True:
             try:
-                target = locate_execution(task, node_id, subprocess_stack, loop, version, stream=True)
-                preview_kwargs = {"stream": True, "tenant_id": tenant_id}
-                if after_sequence:
-                    preview_kwargs["after_sequence"] = after_sequence
-                with _request_execution_preview(target, **preview_kwargs) as response:
+                target = locate_execution(node_id, loop, version, stream=True)
+                with _request_execution_preview(
+                    target, stream=True, tenant_id=tenant_id, after_sequence=after_sequence
+                ) as response:
                     if response.status_code != 200:
                         raise ExecutionPreviewUnavailable(_reason(response))
                     if "text/event-stream" not in response.headers.get("Content-Type", "").lower():
@@ -214,7 +155,7 @@ def iter_output_stream(
                         for chunk in response.iter_content(chunk_size=None):
                             if chunk:
                                 yield chunk
-                            if clock() - started >= MAX_DURATION:
+                            if time.monotonic() - started >= MAX_DURATION:
                                 yield sse("end", {"reason": "timeout"})
                                 return
                     except requests.RequestException:
@@ -223,7 +164,7 @@ def iter_output_stream(
                     return
             except ExecutionPreviewUnavailable as exc:
                 reason = str(exc)
-                if reason != "not_ready" or clock() - started >= READY_WAIT:
+                if reason != "not_ready" or time.monotonic() - started >= READY_WAIT:
                     event = "end" if reason in {"busy", "not_ready", "upstream_error"} else "unsupported"
                     yield sse(event, {"reason": reason})
                     return
@@ -233,7 +174,7 @@ def iter_output_stream(
                 return
             _close_idle_connections()
             yield b": waiting\n\n"
-            sleep(1)
+            time.sleep(1)
     finally:
         _close_idle_connections()
 
@@ -245,17 +186,31 @@ def _resolve_request(project_id, query, tenant_id):
         )
     except TaskFlowInstance.DoesNotExist:
         raise ExecutionPreviewUnavailable("node_not_found")
-    return (
-        task,
-        query["node_id"],
-        json.loads(query.get("subprocess_stack", "[]")),
-        query.get("loop"),
-        query.get("version"),
-    )
+
+    if task.engine_ver != 2:
+        raise ExecutionPreviewUnavailable("engine_not_supported")
+    # 按子流程路径定位任务执行快照中的节点，等待 trace_id 时只需重读执行状态和数据。
+    node_id = query["node_id"]
+    tree = task.pipeline_instance.execution_data
+    try:
+        for subprocess_id in json.loads(query.get("subprocess_stack", "[]")):
+            subprocess = tree["activities"][subprocess_id]
+            if subprocess["type"] != "SubProcess":
+                raise ExecutionPreviewUnavailable("node_not_found")
+            tree = subprocess["pipeline"]
+        node = tree["activities"][node_id]
+    except (KeyError, TypeError):
+        raise ExecutionPreviewUnavailable("node_not_found")
+    if node.get("type") != "ServiceActivity" or (node.get("component") or {}).get("code") != "remote_plugin":
+        raise ExecutionPreviewUnavailable("node_not_found")
+    loop, version = query.get("loop"), query.get("version")
+    if not loop or not version:
+        raise ExecutionPreviewUnavailable("execution_changed")
+    return node_id, loop, version
 
 
 def iter_node_output_stream(project_id, query, *, tenant_id, last_event_id=None):
-    if not is_execution_preview_enabled():
+    if not env.ENABLE_NODE_EXECUTION_PREVIEW:
         yield sse("unsupported", {"reason": "disabled"})
         return
     if not _stream_slots.acquire(blocking=False):
@@ -263,10 +218,9 @@ def iter_node_output_stream(project_id, query, *, tenant_id, last_event_id=None)
         return
     try:
         after_sequence = parse_after_sequence(query.get("after_sequence") or last_event_id)
-        kwargs = {"tenant_id": tenant_id}
-        if after_sequence:
-            kwargs["after_sequence"] = after_sequence
-        yield from iter_output_stream(*_resolve_request(project_id, query, tenant_id), **kwargs)
+        yield from iter_output_stream(
+            *_resolve_request(project_id, query, tenant_id), tenant_id=tenant_id, after_sequence=after_sequence
+        )
     except ExecutionPreviewUnavailable as exc:
         yield sse("unsupported", {"reason": str(exc)})
     finally:
@@ -275,7 +229,7 @@ def iter_node_output_stream(project_id, query, *, tenant_id, last_event_id=None)
 
 def get_execution_reasoning(project_id, query, *, tenant_id):
     try:
-        if not is_execution_preview_enabled():
+        if not env.ENABLE_NODE_EXECUTION_PREVIEW:
             raise ExecutionPreviewUnavailable("disabled")
         target = locate_execution(*_resolve_request(project_id, query, tenant_id), stream=False)
         with _request_execution_preview(target, stream=False, tenant_id=tenant_id) as response:

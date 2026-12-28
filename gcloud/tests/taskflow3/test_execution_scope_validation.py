@@ -435,7 +435,7 @@ class TemplateAndEntrypointExecutorProxyTestCase(SimpleTestCase):
             )
 
         existing_tree = _build_two_node_tree(act1_code="sleep_timer", act1_proxy="bob")
-        existing_template = SimpleNamespace(pipeline_template_id="pt_1", pipeline_tree=existing_tree)
+        existing_template = SimpleNamespace(project_id=1, pipeline_template_id="pt_1", pipeline_tree=existing_tree)
         update_serializer = CreateTaskTemplateSerializer(instance=existing_template, context={"request": request})
         attrs = {
             "pipeline_tree": json.dumps(copy.deepcopy(existing_tree)),

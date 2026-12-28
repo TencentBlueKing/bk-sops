@@ -100,7 +100,7 @@ class PluginFormRenderPolicyHelperTestCase(SimpleTestCase):
 
 class PluginDetailRenderPolicyViewTestCase(TestCase):
     def setUp(self):
-        self.user = get_user_model().objects.create_user(username="policy-user", tenant_id="default")
+        self.user = get_user_model().objects.create_user(username="policy-user", tenant_id="tenant-a")
         self.client.force_login(self.user)
         self.login_patcher = patch(
             "blueapps.account.middlewares.LoginRequiredMiddleware.authenticate",

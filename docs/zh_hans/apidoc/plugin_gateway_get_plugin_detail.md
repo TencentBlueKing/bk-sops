@@ -51,11 +51,17 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
       "input": {
         "type": "component_js",
         "key": "job_execute_task",
-        "data": "https://bk-sops.example/static/components/job_execute_task.js",
+        "data": "https://bk-sops.example/static/components/atoms/job/job_execute_task.js",
         "is_embedded": false,
         "base": null
       },
-      "output": null
+      "output": {
+        "type": "component_js",
+        "key": "job_execute_task",
+        "data": "https://bk-sops.example/static/components/atoms/job/job_execute_task_output.js",
+        "is_embedded": false,
+        "base": null
+      }
     },
     "form_context": {
       "project": {
@@ -73,7 +79,7 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
     },
     "outputs": [
       {
-        "key": "job_instance_id",
+        "key": "job_inst_id",
         "name": "作业实例 ID",
         "type": "int",
         "desc": "JOB instance id",
@@ -84,7 +90,7 @@ GET /apigw/plugin-gateway/plugins/builtin__job_execute_task/?version=legacy&sour
     "output_schema": {
       "type": "object",
       "properties": {
-        "job_instance_id": {"type": "int", "description": "JOB instance id"}
+        "job_inst_id": {"type": "int", "description": "JOB instance id"}
       }
     },
     "polling": {

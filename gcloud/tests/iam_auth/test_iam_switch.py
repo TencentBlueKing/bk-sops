@@ -1,5 +1,4 @@
 import base64
-import importlib
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -49,7 +48,6 @@ def eq(field, value):
 
 @override_settings(
     IAM_VERSION="v3",
-    IAM_VERSION_EXPLICIT=True,
     ENABLE_MULTI_TENANT_MODE=False,
     IAM_V3_GATEWAY="https://example.test/bk-iam/prod",
     BK_IAM_SKIP=True,
@@ -549,6 +547,15 @@ class IAMSwitchTest(TestCase):
         post.assert_called_once()
         self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "system")
 
+    @override_settings(BK_IAM_SKIP=False)
+    @patch("gcloud.iam_auth.management.commands.ensure_iam_v4_model.ensure_switch_model")
+    def test_upgrade_preserves_v3_model_without_global_skip(self, ensure):
+        call_command("ensure_iam_v4_model")
+        ensure.assert_not_called()
+        with override_settings(IAM_VERSION="v4", IAM_V4_MODEL_REGISTRATION_TENANT_ID="system"):
+            call_command("ensure_iam_v4_model")
+            ensure.assert_called_once_with("system")
+
     def test_configuration_and_migrations(self):
         validate_settings()
         with override_settings(IAM_VERSION="unknown"), self.assertRaises(ImproperlyConfigured):
@@ -559,24 +566,15 @@ class IAMSwitchTest(TestCase):
             ImproperlyConfigured
         ):
             validate_settings()
-        for name in (
-            "0016_bk_sops_iam_v4_model",
-            "0017_retry_bk_sops_iam_v4_model",
-            "0018_sync_bk_sops_iam_v4_roles",
-            "0019_sync_bk_sops_iam_v4_role_metadata",
-        ):
-            module = importlib.import_module("bksops_iam_migrations.migrations." + name)
-            with override_settings(BK_IAM_SKIP=False), patch("gcloud.iam_auth.model_registration._api_request") as api:
-                module.forward_func(None, None)
-                api.assert_not_called()
         with self.assertRaises(CommandError):
             call_command("register_iam_v4_model", tenant_id="system")
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
-    def test_explicit_v4_preserves_imported_model_and_handles_missing_system(self, api):
+    def test_v4_preserves_imported_model_and_handles_missing_system(self, api):
         model, roles = load_models()
-        api.side_effect = [model["system"]] + [
+        imported = dict(model["system"], managers=["old_manager"], clients=[*model["system"]["clients"], "other"])
+        api.side_effect = [imported] + [
             {"count": len(items), "results": items} for items in (model["resource_types"], model["actions"], roles)
         ]
         call_command("ensure_iam_v4_model")
@@ -588,7 +586,7 @@ class IAMSwitchTest(TestCase):
     @override_settings(
         IAM_VERSION="v4",
         BK_IAM_SKIP=False,
-        BK_IAM_RESOURCE_API_HOST="https://example.test",
+        BK_API_URL_TMPL="https://{api_name}.example.test",
         IAM_V4_SYSTEM_MANAGERS=("manager",),
     )
     @patch("gcloud.iam_auth.model_registration._api_request")
@@ -624,7 +622,7 @@ class IAMSwitchTest(TestCase):
             call_command("ensure_iam_v4_model")
         self.assertEqual([c.args[0].method for c in api.call_args_list], ["GET"] * 4)
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
     def test_v4_switch_checks_later_pages_before_creating_missing_objects(self, api):
         model, roles = load_models()
@@ -1027,7 +1025,7 @@ class IAMSwitchTest(TestCase):
         validate_settings()
         with patch("gcloud.iam_auth.v3.IAM") as sdk:
             client_for("default")
-            self.assertEqual(sdk.call_args.args, (settings.BK_APP_CODE, settings.BK_APP_SECRET))
+            self.assertEqual(sdk.call_args.args, (settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET))
             self.assertEqual(sdk.call_args.kwargs["bk_iam_host"], settings.IAM_V3_INNER_HOST)
             self.assertEqual(sdk.call_args.kwargs["bk_paas_host"], settings.BK_PAAS_ESB_HOST)
             with self.assertRaises(IAMV4ProtocolError):
@@ -1047,7 +1045,10 @@ class IAMSwitchTest(TestCase):
                 md5sum="new", data={"activities": {}, "gateways": {}, "flows": {}, "events": {}, "constants": {}}
             ),
         )
-        data = {"template": {"31": {"id": 31, "pipeline_template_str_id": "old"}}, "pipeline_template_data": {}}
+        data = {
+            "template": {"31": {"id": 31, "pipeline_template_str_id": "old"}},
+            "pipeline_template_data": {"template": {}},
+        }
         info = {"override_template": [], "new_template": [{"id": 31, "name": "import"}]}
         with self.captureOnCommitCallbacks(execute=True), patch.object(
             Wrapper, "import_templates", return_value={Wrapper.ID_MAP_KEY: {"old": "new"}}
@@ -1094,7 +1095,7 @@ class IAMSwitchTest(TestCase):
             new = self._template(kind + "new", "bob")
             data = {
                 "template": {str(obj.id): {"id": obj.id, "pipeline_template_str_id": "old"}},
-                "pipeline_template_data": {},
+                "pipeline_template_data": {"template": {}},
             }
             info = {"override_template": [], "new_template": [{"id": obj.id, "name": "import"}]}
             grant.reset_mock()
@@ -1129,7 +1130,10 @@ class IAMSwitchTest(TestCase):
                 original = self._template(key, "bob")
                 obj = model.objects.create(pipeline_template=original, is_deleted=case != "active", **defaults)
                 target = self._template(key + "new", "bob") if case == "restored_changed" else original
-                data = {"template": {str(obj.pk): {"pipeline_template_str_id": "source"}}, "pipeline_template_data": {}}
+                data = {
+                    "template": {str(obj.pk): {"pipeline_template_str_id": "source"}},
+                    "pipeline_template_data": {"template": {}},
+                }
                 info = {"override_template": [], "new_template": [{"id": obj.pk, "name": key}]}
                 with self.captureOnCommitCallbacks(execute=True), patch.object(
                     Wrapper, "import_templates", return_value={Wrapper.ID_MAP_KEY: {"source": target.template_id}}
@@ -1161,7 +1165,10 @@ class IAMSwitchTest(TestCase):
             ("common_flow", CommonTemplate, {}),
         ):
             ids = {str(i): self._template(kind + str(i), "bob").template_id for i in range(5)}
-            data = {"template": {k: {"pipeline_template_str_id": k} for k in ids}, "pipeline_template_data": {}}
+            data = {
+                "template": {k: {"pipeline_template_str_id": k} for k in ids},
+                "pipeline_template_data": {"template": {}},
+            }
             info = {"override_template": [], "new_template": [{"id": k, "name": v} for k, v in ids.items()]}
             batch.reset_mock()
             with self.captureOnCommitCallbacks(execute=True), patch.object(
@@ -1321,7 +1328,7 @@ class IAMSwitchTest(TestCase):
             user_enter_handler("alice")
             self.assertEqual(queue.call_count, 2)
 
-    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_IAM_RESOURCE_API_HOST="https://example.test")
+    @override_settings(IAM_VERSION="v4", BK_IAM_SKIP=False, BK_API_URL_TMPL="https://{api_name}.example.test")
     @patch("gcloud.iam_auth.model_registration._api_request")
     def test_switch_refuses_mismatched_model_without_writing(self, api):
         model, roles = load_models()

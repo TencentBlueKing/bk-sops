@@ -6,6 +6,114 @@ info:
   title: API Gateway Resources
   description: ''
 paths:
+  # {% if settings.IAM_VERSION == "v4" %}
+  /iam/resource/api/v4/:
+    post:
+      operationId: iam_resource_callback_v4
+      description: IAM V4 与审计中心按租户查询资源实例
+      tags: [限制接口]
+      parameters:
+        - name: X-Bk-Tenant-Id
+          in: header
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, method]
+              properties:
+                type:
+                  type: string
+                  enum: [project, flow, task, common_flow, mini_app, periodic_task, clocked_task]
+                method: {type: string, enum: [list_instance, fetch_instance_info]}
+                page:
+                  type: object
+                  required: [page, page_size]
+                  properties:
+                    page: {type: integer, minimum: 1}
+                    page_size: {type: integer, minimum: 1, maximum: 1000}
+                filter:
+                  type: object
+                  properties:
+                    keyword: {type: string, maxLength: 128}
+                    parent:
+                      type: object
+                      required: [type, id]
+                      properties:
+                        type: {type: string, enum: [project]}
+                        id: {type: string}
+                    ids: {type: array, minItems: 1, maxItems: 1000, items: {type: string}}
+                ancestors:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, id]
+                    properties:
+                      type: {type: string, enum: [project]}
+                      id: {type: string}
+                requires: {type: array, uniqueItems: true, items: {type: string}}
+      responses:
+        '200':
+          description: 实例分页结果或详情列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    oneOf:
+                      - type: object
+                        properties:
+                          count: {type: integer}
+                          results:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id: {type: string}
+                                display_name: {type: string}
+                      - type: array
+                        items:
+                          type: object
+                          properties:
+                            id: {type: string}
+                            display_name: {type: string}
+                            _bk_iam_path_: {type: string}
+                            _bk_iam_approvers_: {type: array, items: {type: string}}
+        default:
+          description: 请求失败
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: {type: string}
+                      message: {type: string}
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        descriptionEn: IAM V4 resource lookup
+        backend:
+          type: HTTP
+          method: post
+          path: /{env.api_sub_path}iam/resource/api/v4/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+  # {% endif %}
   /callback/{token}/:
     post:
       operationId: callback
@@ -1079,7 +1187,7 @@ paths:
   /get_task_node_data/{bk_biz_id}/{task_id}/:
     get:
       operationId: get_task_node_data
-      description: 获取节点执行时实际的输入输出参数
+      description: 获取节点执行时实际的输入输出参数。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - task
       responses:
@@ -1161,8 +1269,7 @@ paths:
           type: string
           default: cmdb_biz
         required: false
-        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
-          ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
       - in: query
         name: node_id
         schema:
@@ -1206,7 +1313,7 @@ paths:
   /get_task_node_detail/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_node_detail
-      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。
+      description: 查询任务节点执行详情。节点详情中的项目常量取自任务所属项目。传入业务 ID 时，系统先解析对应的标准运维项目。缺少执行快照时无法核对节点路径，返回查询失败。
       tags:
       - task
       responses:
@@ -1332,7 +1439,7 @@ paths:
   /get_task_status/{task_id}/{bk_biz_id}/:
     get:
       operationId: get_task_status
-      description: 查询任务执行状态
+      description: 查询任务执行状态。缺少执行快照时保留节点状态，跳过节点名称补全。
       tags:
       - task
       responses:
@@ -1347,7 +1454,7 @@ paths:
                     properties:
                       id:
                         type: string
-                        description: 任务或节点执行态ID，不等于 task_id
+                        description: 任务或节点执行态 ID，不等于 task_id。未执行或已过期时可能不返回。
                       name:
                         type: string
                         description: 节点名称
@@ -1359,11 +1466,35 @@ paths:
                         description: 重试和跳过总次数
                       state:
                         type: string
-                        description: 任务或节点状态，CREATED：未执行，RUNNING：执行中，FAILED：失败，SUSPENDED：暂停，REVOKED：已终止，FINISHED：已完成
+                        description: 任务或节点状态，CREATED：未执行，EXPIRED：已过期，RUNNING：执行中，FAILED：失败，SUSPENDED：暂停，REVOKED：已终止，FINISHED：已完成
                       ex_data:
                         type: object
                         description: key为失败节点ID，value为失败节点错误数据
                         additionalProperties: true
+                      failed_node_info:
+                        type: object
+                        description: 按需返回。键为失败节点 ID，值为自动重试信息。无执行态 ID 时返回空对象。
+                        additionalProperties:
+                          type: object
+                          properties:
+                            node_id:
+                              type: string
+                            auto_retry_times:
+                              type: integer
+                            max_auto_retry_times:
+                              type: integer
+                      auto_retry_status:
+                        type: object
+                        description: 按需返回。无执行态 ID 时返回 false 和空列表。
+                        properties:
+                          exist_auto_retry_nodes:
+                            type: boolean
+                            description: 是否有节点等待自动重试
+                          auto_retry_nodes:
+                            type: array
+                            description: 等待自动重试的节点 ID 列表
+                            items:
+                              type: string
                       children:
                         type: object
                         description: 任务节点执行详情
@@ -1418,6 +1549,20 @@ paths:
         required: false
         description: bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id
           的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目
+      - name: with_failed_node_info
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: 是否返回失败节点信息
+      - name: with_auto_retry_status
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: 是否返回等待自动重试的失败节点
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: true
@@ -1676,10 +1821,52 @@ paths:
       operationId: get_template_schemes
       description: 获取模板的执行方案列表
       tags:
-        - 通用接口
-        - template
+      - 通用接口
+      - template
       responses:
-        default:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 成功与否
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
           description: ''
       parameters:
       - in: path
@@ -1700,8 +1887,7 @@ paths:
           type: string
           default: cmdb_biz
         required: false
-        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务
-          ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
       - in: query
         name: with_constants
         schema:
@@ -2545,6 +2731,174 @@ paths:
         authConfig:
           userVerifiedRequired: true
         disabledStages: []
+  /create_template_scheme/{bk_biz_id}/{template_id}/:
+    post:
+      operationId: create_template_scheme
+      description: 创建流程模板的执行方案
+      tags:
+      - 通用接口
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码，0 表示成功
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                        description: 执行方案ID
+                      unique_id:
+                        type: string
+                        description: 执行方案唯一ID
+                      name:
+                        type: string
+                        description: 执行方案名称
+                      data:
+                        type: string
+                        description: 执行方案中包含的节点ID列表（JSON字符串）
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 操作是否成功
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
+          description: ''
+      parameters:
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              - data
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+                  description: 执行方案名称
+                data:
+                  oneOf:
+                  - type: string
+                    minLength: 1
+                  - type: array
+                    items:
+                      type: string
+                  description: 执行方案包含的节点ID列表，支持 JSON 字符串或字符串列表，节点必须为该流程 pipeline_tree 中真实存在且为可选（optional=true）的节点
+                scope:
+                  type: string
+                  default: cmdb_biz
+                  description: 唯一 ID 的范围，取值为 cmdb_biz 或 project，为 cmdb_biz 时 bk_biz_id 代表业务 ID，反之代表项目 ID，不传时默认为 cmdb_biz
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /{env.api_sub_path}apigw/create_template_scheme/{bk_biz_id}/{template_id}/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          userVerifiedRequired: true
+        disabledStages: []
+  /get_node_job_executed_log/{task_id}/{bk_biz_id}/:
+    get:
+      operationId: get_node_job_executed_log
+      description: 获取任务节点的作业平台(JOB)执行日志。使用当前用户的身份向作业平台查询日志，用户需具备任务查看权限和相应的作业日志查看权限。
+      tags: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                    description: true/false查询成功与否
+                  logs:
+                    type: string
+                    description: JOB平台执行日志内容
+                  message:
+                    type: string
+                    description: result=false时错误信息
+          description: ''
+      parameters:
+      - in: path
+        name: task_id
+        schema:
+          type: string
+        required: true
+        description: 任务ID
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 所属业务ID或项目ID，由 scope 决定
+      - in: query
+        name: node_id
+        schema:
+          type: string
+        required: true
+        description: 任务中节点ID
+      - in: query
+        name: target_ip
+        schema:
+          type: string
+        required: false
+        description: 目标IP，用于过滤指定机器的日志
+      - in: query
+        name: scope
+        schema:
+          type: string
+          default: cmdb_biz
+        required: false
+        description: bk_biz_id 检索的作用域。默认为 cmdb_biz，此时检索的是绑定的 CMDB 业务 ID 为 bk_biz_id 的项目；当值为 project 时则检索项目 ID 为 bk_biz_id 的项目
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: get
+          path: /{env.api_sub_path}apigw/get_node_job_executed_log/{task_id}/{bk_biz_id}/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
   /system/callback/{token}/:
     post:
       operationId: system_callback
@@ -2988,9 +3342,51 @@ paths:
       operationId: system_get_template_schemes
       description: 获取模板的执行方案列表
       tags:
-        - 通用接口
+      - 通用接口
       responses:
-        default:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    description: 错误码
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
+                    description: result=true 时返回数据，详情见下面说明
+                  result:
+                    type: boolean
+                    description: true/false 成功与否
+                  message:
+                    type: string
+                    description: result=false 时错误信息
+                  trace_id:
+                    type: string
+                    description: open telemetry trace_id
           description: ''
       x-bk-apigateway-resource:
         isPublic: false
@@ -3002,11 +3398,33 @@ paths:
           path: /{env.api_sub_path}apigw/get_template_schemes/{bk_biz_id}/{template_id}/
           matchSubpath: false
           timeout: 0
-          upstreams: { }
-          transformHeaders: { }
+          upstreams: {}
+          transformHeaders: {}
         authConfig:
           userVerifiedRequired: false
-        disabledStages: [ ]
+        disabledStages: []
+      parameters:
+      - in: path
+        name: bk_biz_id
+        schema:
+          type: string
+        required: true
+        description: 项目唯一 ID，项目 ID 或 CMDB 业务 ID
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板ID
+      - name: with_constants
+        in: query
+        description: 是否需要返回执行方案的变量详情
+        schema:
+          type: string
+          default: 'false'
+          enum:
+          - 'true'
+          - 'false'
   /system/get_user_project_detail/{bk_biz_id}/:
     get:
       operationId: system_get_user_project_detail
@@ -3434,7 +3852,7 @@ paths:
         backend:
           type: HTTP
           method: post
-          path: /{env.api_sub_path}apigw/copy_template_across_project/{bk_biz_id}/
+          path: /{env.api_sub_path}apigw/copy_template_across_project/{project_id}/
           matchSubpath: false
           timeout: 0
           upstreams: { }
@@ -6323,7 +6741,7 @@ paths:
   /tools/get_task_status/{task_id}/{bk_biz_id}/:
     get:
       operationId: tools_get_task_status
-      description: 查询任务执行状态
+      description: 查询任务执行状态。缺少执行快照时保留节点状态，跳过节点名称补全。
       tags:
       - task
       - Tools
@@ -6339,7 +6757,7 @@ paths:
                     properties:
                       id:
                         type: string
-                        description: 任务或节点执行态ID，不等于 task_id
+                        description: 任务或节点执行态 ID，不等于 task_id。未执行或已过期时可能不返回。
                       name:
                         type: string
                         description: 节点名称
@@ -6351,11 +6769,35 @@ paths:
                         description: 重试和跳过总次数
                       state:
                         type: string
-                        description: 任务或节点状态，CREATED：未执行，RUNNING：执行中，FAILED：失败，SUSPENDED：暂停，REVOKED：已终止，FINISHED：已完成
+                        description: 任务或节点状态，CREATED：未执行，EXPIRED：已过期，RUNNING：执行中，FAILED：失败，SUSPENDED：暂停，REVOKED：已终止，FINISHED：已完成
                       ex_data:
                         type: object
                         description: key为失败节点ID，value为失败节点错误数据
                         additionalProperties: true
+                      failed_node_info:
+                        type: object
+                        description: 按需返回。键为失败节点 ID，值为自动重试信息。无执行态 ID 时返回空对象。
+                        additionalProperties:
+                          type: object
+                          properties:
+                            node_id:
+                              type: string
+                            auto_retry_times:
+                              type: integer
+                            max_auto_retry_times:
+                              type: integer
+                      auto_retry_status:
+                        type: object
+                        description: 按需返回。无执行态 ID 时返回 false 和空列表。
+                        properties:
+                          exist_auto_retry_nodes:
+                            type: boolean
+                            description: 是否有节点等待自动重试
+                          auto_retry_nodes:
+                            type: array
+                            description: 等待自动重试的节点 ID 列表
+                            items:
+                              type: string
                       children:
                         type: object
                         description: 任务节点执行详情
@@ -6415,13 +6857,15 @@ paths:
         required: false
         schema:
           type: boolean
-        description: 返回失败节点信息
+          default: false
+        description: 是否返回失败节点信息
       - name: with_auto_retry_status
         in: query
         required: false
         schema:
           type: boolean
-        description: 返回自动重试状态
+          default: false
+        description: 是否返回等待自动重试的失败节点
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: false
@@ -7376,6 +7820,26 @@ paths:
                     type: array
                     items:
                       type: object
+                      properties:
+                        id:
+                          type: string
+                          description: 执行方案唯一ID（字符串，格式为 {模板ID}-{方案名}）
+                        scheme_id:
+                          type: integer
+                          description: 执行方案主键ID（整型）
+                        name:
+                          type: string
+                          description: 执行方案名称
+                        data:
+                          type: string
+                          description: 执行方案中包含的节点ID列表（JSON字符串）
+                        detail:
+                          type: object
+                          description: 执行方案详情，包含输入参数信息
+                          properties:
+                            constants:
+                              type: object
+                              description: 执行方案对应的输入参数
       parameters:
       - in: path
         name: bk_biz_id

@@ -1,10 +1,4 @@
 const en = {
-    '生成中，最终结果以节点完成后的输出为准': 'Generating. The final answer appears when the node finishes.',
-    '生成完毕，等待节点结束': 'Answer generated. Waiting for the node to finish.',
-    '连接中断，正在重连': 'Connection interrupted. Reconnecting.',
-    '连接中断，节点结束后将显示最终输出': 'Connection interrupted. The final answer appears when the node finishes.',
-    '原文': 'Raw text',
-    '复制原文': 'Copy raw text',
     // 导航
     '标准运维': 'Standard OPS',
     '首页': 'Home',
@@ -833,6 +827,20 @@ const en = {
     '执行信息': 'Execution Info',
     '输入参数': 'Input Parameters',
     '输出参数': 'Output Parameters',
+    '输出预览': 'Output preview',
+    '生成中': 'Generating',
+    '思考中': 'Thinking',
+    '思考过程': 'Reasoning',
+    '思考失败': 'Thinking failed',
+    '查看输出': 'View output',
+    '智能体': 'AI agent',
+    '生成中，最终结果以节点完成后的输出为准': 'Generating. The final answer appears when the node finishes.',
+    '生成完毕，等待节点结束': 'Answer generated. Waiting for the node to finish.',
+    '连接中断，正在重连': 'Connection interrupted. Reconnecting.',
+    '连接中断，节点结束后将显示最终输出': 'Connection interrupted. The final answer appears when the node finishes.',
+    '原文': 'Raw text',
+    '复制原文': 'Copy raw text',
+    '智能体输出': 'Agent output',
     '输出表单': 'Output Form',
     '参数名': 'Name',
     '节点日志': 'Node Logs',
@@ -1313,6 +1321,9 @@ const en = {
     '职能化统计': 'Helper Team',
     '非职能化': 'Non Helper-Team',
     '总计': 'Total',
+    '任务列表加载失败': 'Failed to load tasks',
+    '重试统计总数': 'Retry count',
+    '总数统计中...': 'Counting tasks...',
     '总数': 'Total',
     '业务名称': 'Business name',
     '数量': 'Amount',
@@ -1651,6 +1662,10 @@ const en = {
     '终止任务将停止执行任务，但执行中节点将运行完成': 'Terminating a task will stop executing tasks, but executing nodes will run to completion',
     '确定继续往后执行?': 'Want to continue?',
     '删除变量将导致所有变量引用失效，请及时检查并更新节点配置': 'Deleting a variable will cause all variable references to become invalid. Please check and update node setttings.',
+    '该变量被引用': 'The variable is referenced ',
+    '处，删除后将导致以下引用失效：': ' place(s), and the following references will become invalid:',
+    '该变量暂未被引用': 'The variable is not referenced yet',
+    '变量引用信息查询失败，请稍后重试': 'Failed to query variable references, please try again later',
     '此流程无执行方案，无需选择': 'No node-group',
     '最近 x 次成功执行耗时': 'Time Cost for the last {num} successful records',
     '暂无成功执行历史': 'No Records',
@@ -2019,7 +2034,8 @@ const en = {
     '流程更新': 'Process Update',
     '全租户': 'All Tenants',
     '是否全租户': 'All Tenants',
-    '本批导入流程全部设为全租户': 'Set all imported flows to all tenants'
+    '本批导入流程全部设为全租户': 'Set all imported flows to all tenants',
+    '请输入ID/流程名': 'Please enter ID/Process Name'
 }
 
 export default en

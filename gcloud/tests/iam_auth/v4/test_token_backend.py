@@ -10,6 +10,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 
 from gcloud.core.middlewares import TenantMiddleware
 from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
+from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService
 from gcloud.utils.timezone import get_user_timezone
 from gcloud.utils.token_backend import TenantAwareTokenBackend, get_bk_token_userinfo
 
@@ -113,10 +114,9 @@ class LoginCompatibilityTest(TestCase):
             "data": {"bk_username": "user", "bk_role": "0", "time_zone": "Asia/Shanghai"},
         }
 
-    def login_and_revisit(self, expected_tenant="default"):
+    def login_and_revisit(self, expected_tenant="default", session_key=None):
         login = LoginRequiredMiddleware(lambda req: None)
         tenant = TenantMiddleware(lambda req: None)
-        session_key = None
         for _ in range(2):
             request = RequestFactory().get("/")
             request.COOKIES["bk_token"] = "token"
@@ -131,6 +131,11 @@ class LoginCompatibilityTest(TestCase):
                 self.assertEqual(request.user.username, "user")
                 self.assertEqual(request.user.tenant_id, expected_tenant)
                 self.assertEqual(get_current_tenant_id(), expected_tenant)
+                response = tenant.process_view(request, None, (), {})
+                if expected_tenant:
+                    self.assertIsNone(response)
+                else:
+                    self.assertEqual(response.status_code, 403)
                 request.session.save()
                 session_key = request.session.session_key
             finally:
@@ -188,3 +193,31 @@ class LoginCompatibilityTest(TestCase):
                     lookup.assert_called_once_with({"bk_token": "token"}, headers={"X-Bk-Tenant-Id": "tenant-a"})
         self.assertEqual(self.gateway.call_count, 2)
         self.esb.bk_login.is_login.assert_not_called()
+
+    @mock.patch.dict("os.environ", BKPAAS_ESB_ENABLED="false")
+    def test_single_tenant_gateway_session_switches_iam_without_rewriting_login_tenant(self):
+        self.gateway.return_value.status_code = 200
+        self.gateway.return_value.json.return_value = {"data": {"bk_username": "user", "tenant_id": "tenant-a"}}
+        session_key = None
+        for version, expected in (("v3", "default"), ("v4", "tenant-a"), ("v3", "default")):
+            with self.subTest(version=version), self.settings(IAM_VERSION=version):
+                request = self.login_and_revisit(expected, session_key)
+                session_key = request.session.session_key
+                endpoint = "v3.IAM.is_allowed" if version == "v3" else "v4.IAMV4Client.direct_auth"
+                with mock.patch(f"gcloud.iam_auth.{endpoint}", return_value=False) as check:
+                    self.assertFalse(
+                        PermissionService().is_allowed(
+                            request.user.username, request.user.tenant_id, PermissionCheck(IAMMeta.ADMIN_VIEW_ACTION)
+                        )
+                    )
+                    check.assert_called_once()
+                    if version == "v4":
+                        self.assertEqual(check.call_args.args[0], "tenant-a")
+                with mock.patch("gcloud.utils.timezone.get_client_by_request") as client:
+                    lookup = client.return_value.api.get_bk_token_userinfo
+                    lookup.return_value = {"data": {"time_zone": "UTC"}}
+                    self.assertEqual(get_user_timezone(request, use_cache=False), "UTC")
+                    lookup.assert_called_once_with({"bk_token": "token"}, headers={"X-Bk-Tenant-Id": "tenant-a"})
+                request.user.refresh_from_db()
+                self.assertEqual(request.user.tenant_id, "tenant-a")
+        self.gateway.assert_called_once()

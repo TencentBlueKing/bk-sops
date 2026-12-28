@@ -15,7 +15,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from gcloud.iam_auth.domains import build_iam_v4_api_url
+from gcloud.iam_auth.domains import build_iam_v4_api_url, build_iam_v4_callback_url
 
 
 def validate_settings():
@@ -26,7 +26,8 @@ def validate_settings():
     if settings.IAM_VERSION == "v3":
         if settings.ENABLE_MULTI_TENANT_MODE and not settings.IAM_V3_GATEWAY:
             raise ImproperlyConfigured("Multi-tenant IAM V3 requires an IAM gateway")
-        if not all((settings.BK_APP_CODE, settings.BK_APP_SECRET, settings.BK_IAM_SYSTEM_ID)):
+        identity = (settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, settings.BK_IAM_SYSTEM_ID)
+        if not all(value and value.strip() for value in identity):
             raise ImproperlyConfigured("missing IAM V3 credentials or system ID")
         endpoints = (
             [settings.IAM_V3_GATEWAY]
@@ -56,7 +57,7 @@ def validate_settings():
             "BK_IAM_SYSTEM_ID": settings.BK_IAM_SYSTEM_ID,
             "BKIAM_APIGW_NAME": settings.BKIAM_APIGW_NAME,
             "IAM V4 endpoint": build_iam_v4_api_url(),
-            "IAM V4 callback host": getattr(settings, "BK_IAM_RESOURCE_API_HOST", ""),
+            "IAM V4 gateway callback": build_iam_v4_callback_url(),
             "IAM V4 model tenant": getattr(settings, "IAM_V4_MODEL_REGISTRATION_TENANT_ID", ""),
         }
         missing = [name for name, value in required.items() if not value]

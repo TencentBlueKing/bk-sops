@@ -7,13 +7,41 @@ RESTART_INTERVAL=${CELERY_RESTART_INTERVAL:-604800}
 # 随机偏移百分比，默认 10%（表示 ±10% 的随机偏移）
 RESTART_RANDOM_PERCENT=${CELERY_RESTART_RANDOM_PERCENT:-10}
 
-# 获取 celery 命令参数
-CELERY_ARGS="$@"
+# 发布退出时，只通知当前子进程。timeout 会把 TERM 转发给 Celery。
+STOPPING=0
+CHILD_PID=
+shutdown() {
+    STOPPING=1
+    if [[ -n "$CHILD_PID" ]]; then
+        trap '' TERM
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        wait "$CHILD_PID" || true
+        exit 0
+    fi
+}
+trap shutdown TERM
+
+# Bash 等待前台命令时会推迟执行 trap，改用可被信号中断的 wait。
+run_child() {
+    local status=0
+    if (( STOPPING )); then
+        exit 0
+    fi
+    "$@" &
+    CHILD_PID=$!
+    # 覆盖子进程启动到保存 PID 之间收到 TERM 的情况。
+    if (( STOPPING )); then
+        shutdown
+    fi
+    wait "$CHILD_PID" || status=$?
+    CHILD_PID=
+    return "$status"
+}
 
 echo "[$(date)] Celery auto-restart wrapper started"
 echo "[$(date)] Base restart interval: ${RESTART_INTERVAL} seconds"
 echo "[$(date)] Random offset: ±${RESTART_RANDOM_PERCENT}%"
-echo "[$(date)] Celery args: ${CELERY_ARGS}"
+echo "[$(date)] Celery args: $*"
 echo "[$(date)] First startup: immediate (no initial delay)"
 
 while true; do
@@ -33,14 +61,11 @@ while true; do
     echo "[$(date)] This cycle restart interval: ${ACTUAL_INTERVAL} seconds (base: ${RESTART_INTERVAL}, offset: ${RANDOM_OFFSET})"
 
     # 使用 timeout 命令限制运行时间
-    # --foreground: 前台运行，确保信号传递
+    # --foreground: timeout 只向受管的 Celery 进程转发信号
     # --kill-after=600: 如果 TERM 信号无效，600秒后强制 KILL
-    # 临时禁用 set -e，以便捕获真实的退出码
-    set +e
-    timeout --foreground --kill-after=600 ${ACTUAL_INTERVAL}s \
-        celery ${CELERY_ARGS}
-    EXIT_CODE=$?
-    set -e
+    EXIT_CODE=0
+    run_child timeout --foreground --kill-after=600 "${ACTUAL_INTERVAL}s" \
+        celery "$@" || EXIT_CODE=$?
 
     if [ $EXIT_CODE -eq 124 ]; then
         # 124 是 timeout 的正常退出码
@@ -49,9 +74,9 @@ while true; do
         echo "[$(date)] Worker exited normally, restarting..."
     else
         echo "[$(date)] Worker exited with error code $EXIT_CODE, waiting 10s before restart..."
-        sleep 10
+        run_child sleep 10
     fi
 
     # 短暂延迟，避免频繁重启
-    sleep 2
+    run_child sleep 2
 done

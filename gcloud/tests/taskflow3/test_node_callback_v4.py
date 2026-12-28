@@ -21,6 +21,43 @@ from django.test import RequestFactory, SimpleTestCase
 from mock import MagicMock, patch
 
 from gcloud.taskflow3.apis.django.v4.node_callback import node_callback
+from pipeline_plugins.components.utils.sites.open.utils import get_node_callback_url
+
+
+class NodeCallbackUpgradeTest(SimpleTestCase):
+    @patch("gcloud.taskflow3.apis.django.v4.node_callback.start_trace")
+    @patch("gcloud.taskflow3.apis.django.v4.node_callback.NodeCommandDispatcher")
+    @patch("gcloud.taskflow3.apis.django.v4.node_callback.TaskFlowInstance.objects.filter")
+    def test_inflight_callbacks_require_the_original_key(self, lookup, dispatcher, trace):
+        key = Fernet.generate_key()
+        with self.settings(CALLBACK_KEY=key):
+            url = get_node_callback_url("root", "node", "version")
+            token = url.rstrip("/").rsplit("/", 1)[1]
+            legacy_token = Fernet(key).encrypt(b"2:node:version").decode()
+
+        lookup.return_value.values.return_value.__getitem__.return_value = {"id": 42, "project_id": 1}
+        dispatcher.return_value.dispatch.return_value = {"result": True, "message": "success", "code": 0}
+        for issued, task_id in ((token, 42), (legacy_token, None)):
+            with self.subTest(task_id=task_id):
+                request = RequestFactory().post("/", {"status": 3}, content_type="application/json")
+                dispatcher.reset_mock()
+                lookup.reset_mock()
+                with self.settings(CALLBACK_KEY=Fernet.generate_key(), IAM_VERSION="v3"):
+                    self.assertEqual(node_callback(request, issued).status_code, 400)
+                lookup.assert_not_called()
+                dispatcher.assert_not_called()
+
+                with self.settings(CALLBACK_KEY=key, IAM_VERSION="v3"):
+                    response = node_callback(request, issued)
+                self.assertTrue(json.loads(response.content)["result"])
+                dispatcher.assert_called_once_with(engine_ver=2, node_id="node", taskflow_id=task_id)
+                dispatcher.return_value.dispatch.assert_called_once_with(
+                    command="callback", operator="", version="version", data={"status": 3}
+                )
+                if task_id:
+                    lookup.assert_called_once_with(pipeline_instance__instance_id="root")
+                else:
+                    lookup.assert_not_called()
 
 
 class NodeCallbackV4LogTestCase(SimpleTestCase):

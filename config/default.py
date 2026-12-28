@@ -30,6 +30,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.celery.queues import ScalableQueues
 
 import env
+from config.iam import resolve_iam_identity
 from gcloud.exceptions import ApiRequestError
 
 # 测试数据库迁移和请求中间件不得访问真实外部服务。
@@ -100,7 +101,7 @@ INSTALLED_APPS += (
     "pipeline.variable_framework",
     "pipeline.engine",
     "pipeline.log",
-    "pipeline.contrib.statistics",
+    "gcloud.analysis_statistics.apps.HistoricalStatisticsConfig",
     "pipeline.contrib.periodic_task",
     "pipeline.contrib.external_plugins",
     "pipeline.contrib.engine_admin",
@@ -169,7 +170,7 @@ MIDDLEWARE += (
     "gcloud.core.middlewares.ObjectDoesNotExistExceptionMiddleware",
     "gcloud.iam_auth.middleware.IAMPermissionDeniedMiddleware",
     "pipeline_plugins.middlewares.PluginApiRequestHandleMiddleware",
-    "apigw_manager.apigw.authentication.ApiGatewayJWTGenericMiddleware",  # JWT 认证
+    "gcloud.utils.middleware.ApiGatewayJWTMiddleware",  # JWT 认证
     "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware",  # JWT 透传的应用信息
     # "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware",  # JWT 透传的用户信息
     "gcloud.utils.middleware.ApiGatewayJWTUserMiddleware",
@@ -196,8 +197,10 @@ BK_APP_SECRET = SECRET_KEY
 if env.IS_PAAS_V3 or ENABLE_IPV6 or ENABLE_GSE_V2:
     BK_API_URL_TMPL = env.BK_APIGW_URL_TMPL
 
+# 默认与显式 V4 使用相同的发布检查，保留已迁移的模型。
+IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
+BK_APIGW_NAME = "bk-sops"
 if env.IS_PAAS_V3:
-    BK_APIGW_NAME = "bk-sops"
     BK_APIGW_MANAGER_MAINTAINERS = env.BK_APIGW_MANAGER_MAINTAINERS
 
     api_host = urlparse(env.BKAPP_APIGW_API_HOST)
@@ -208,7 +211,9 @@ if env.IS_PAAS_V3:
     BK_APIGW_CALLBACK_SERVER_HOST = callback_host.netloc
     BK_APIGW_CALLBACK_SERVER_SUB_PATH = callback_host.path.lstrip("/")
 
-    BK_APIGW_RESOURCE_DOCS_ARCHIVE_FILE = os.path.join(BASE_DIR, "gcloud", "apigw", "docs", "apigw-docs.tar.gz")
+    BK_APIGW_RESOURCE_DOCS_ARCHIVE_FILE = os.path.join(
+        BASE_DIR, "gcloud", "apigw", "docs", "apigw-docs.tgz" if IAM_VERSION == "v4" else "apigw-docs.tar.gz"
+    )
 
 # 默认数据库AUTO字段类型
 DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
@@ -261,7 +266,7 @@ LOGGING = get_logging_config_dict(locals())
 # mako模板中：<script src="/a.js?v=${ STATIC_VERSION }"></script>
 # 如果静态资源修改了以后，上线前改这个版本号即可
 
-STATIC_VERSION = "3.35.20-rc.1"
+STATIC_VERSION = "3.35.22-rc.7"
 DEPLOY_DATETIME = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 # apigw-manager 会按 PEP 440 转换预发布后缀，网关资源版本按 SemVer 校验。
 apigw_base_version, _, apigw_prerelease = STATIC_VERSION.partition("-")
@@ -409,19 +414,18 @@ BK_JOB_HOST = env.BK_JOB_HOST
 BK_NODEMAN_HOST = env.BK_NODEMAN_HOST
 
 BKPAAS_USER_URL = env.BKPAAS_USER_URL
+BK_IAM_SAAS_HOST = os.getenv("BKPAAS_IAM_URL", "")
+if IAM_VERSION == "v3":
+    BK_IAM_SAAS_HOST = os.getenv("BK_IAM_V3_SAAS_HOST") or BK_IAM_SAAS_HOST
 
 # ESB 默认版本配置 '' or 'v2'
 DEFAULT_BK_API_VER = "v2"
 # ESB 域名配置
 BK_PAAS_ESB_HOST = env.BKAPP_SOPS_PAAS_ESB_HOST
 
-# 未指定版本时，保留原来的 V4 部署注册流程。显式选择 V4 时先检查 IAM 已迁移的模型。
-IAM_VERSION = os.getenv("BKAPP_IAM_VERSION", "v4").strip().lower()
-IAM_VERSION_EXPLICIT = "BKAPP_IAM_VERSION" in os.environ
-BK_IAM_SAAS_HOST = os.getenv("BKPAAS_IAM_URL", "")
-if IAM_VERSION == "v3":
-    BK_IAM_SAAS_HOST = os.getenv("BK_IAM_V3_SAAS_HOST") or BK_IAM_SAAS_HOST
-BK_IAM_SYSTEM_ID = BK_APP_CODE
+BK_IAM_SYSTEM_ID, IAM_V3_APP_CODE, IAM_V3_APP_SECRET = resolve_iam_identity(
+    IAM_VERSION, BK_APP_CODE, BK_APP_SECRET, os.environ
+)
 BK_IAM_SYSTEM_NAME = "标准运维"
 BKIAM_APIGW_NAME = "bkiam"
 BK_IAM_V4_API_URL = ""
@@ -429,7 +433,6 @@ BK_IAM_RESOURCE_API_HOST = env.BK_SOPS_HOST
 IAM_V4_BATCH_AUTH_CHUNK_SIZE = 20
 IAM_V4_TENANT_HEADER = "X-Bk-Tenant-Id"
 IAM_V4_REQUEST_TIMEOUT = 10
-IAM_V4_CALLBACK_TOKEN_CACHE_SECONDS = 300
 IAM_V4_MODEL_REGISTRATION_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "system"
 IAM_V4_SYSTEM_MANAGERS = tuple(item.strip() for item in env.BK_APIGW_MANAGER_MAINTAINERS if item.strip())
 
@@ -718,6 +721,31 @@ from gcloud.contrib.cleaner import settings as cleaner_settings  # noqa
 from gcloud.taskflow3.celery import settings as taskflow3_celery_settings  # noqa
 from gcloud.taskflow3.domains.queues import PrepareAndStartTaskQueueResolver  # noqa
 
+# 新统计与导出分别排队，由同一组 stats-worker 消费。保留引擎原路由供旧版本排空在途消息。
+ANALYSIS_STATISTICS_QUEUE = "analysis_statistics"
+CELERY_QUEUES.append(Queue(ANALYSIS_STATISTICS_QUEUE, default_exchange, routing_key=ANALYSIS_STATISTICS_QUEUE))
+CELERY_ROUTES.update(
+    {
+        f"gcloud.analysis_statistics.{name}": {
+            "queue": ANALYSIS_STATISTICS_QUEUE,
+            "routing_key": ANALYSIS_STATISTICS_QUEUE,
+        }
+        for name in (
+            "tasks.taskflowinstance_post_save_statistics_task",
+            "tasks.tasktemplate_post_save_statistics_task",
+            "tasks.pipeline_archive_statistics_task",
+            "tasks.backfill_template_variable_statistics_task",
+            "data_migrate.tasks.migrate_schedule",
+        )
+    }
+)
+TASK_TRACE_QUEUE = "task_execution_trace"
+CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
+CELERY_ROUTES["gcloud.analysis_statistics.tasks.report_execution_trace"] = {
+    "queue": TASK_TRACE_QUEUE,
+    "routing_key": TASK_TRACE_QUEUE,
+}
+
 API_TASK_QUEUE_NAME_V2 = "api"
 PERIODIC_TASK_QUEUE_NAME_V2 = "periodic_task"
 CELERY_QUEUES.extend(eri_queues.CELERY_QUEUES)
@@ -737,13 +765,21 @@ CELERY_QUEUES.extend(
 CELERYBEAT_SCHEDULE = locals().get("CELERYBEAT_SCHEDULE", {})
 CELERYBEAT_SCHEDULE.update(
     {
+        "review_child_callbacks": {
+            "task": "gcloud.taskflow3.celery.tasks.review_child_callbacks",
+            "schedule": 60.0,
+            "options": {
+                "queue": taskflow3_celery_settings.CHILD_EVENT_QUEUE,
+                "routing_key": taskflow3_celery_settings.CHILD_EVENT_QUEUE,
+            },
+        },
         "sweep_expired_plugin_gateway_runs": {
             "task": "gcloud.plugin_gateway.tasks.sweep_expired_plugin_gateway_runs",
             "schedule": 60.0,
             "options": {"queue": OPEN_PLUGIN_POLLING_QUEUE_NAME},
             # 保留条目，让 DatabaseScheduler 同步停用数据库中已有的周期任务。
             "enabled": PLUGIN_GATEWAY_ENABLE and env.ENABLE_PLUGIN_GATEWAY_SWEEP,
-        }
+        },
     }
 )
 
@@ -793,6 +829,8 @@ MIGRATE_TOKEN = env.MIGRATE_TOKEN
 # keywords to shield in node log
 LOG_SHIELDING_KEYWORDS = SECRET_KEY + "," + env.BKAPP_LOG_SHIELDING_KEYWORDS
 LOG_SHIELDING_KEYWORDS = LOG_SHIELDING_KEYWORDS.strip().strip(",").split(",") if LOG_SHIELDING_KEYWORDS else []
+if IAM_V3_APP_SECRET and IAM_V3_APP_SECRET not in LOG_SHIELDING_KEYWORDS:
+    LOG_SHIELDING_KEYWORDS.append(IAM_V3_APP_SECRET)
 
 # variable key blacklist
 VARIABLE_KEY_BLACKLIST = env.VARIABLE_KEY_BLACKLIST.strip().strip(",").split(",") if env.VARIABLE_KEY_BLACKLIST else []
@@ -993,6 +1031,25 @@ CELERY_SEND_EVENTS = env.CELERY_SEND_EVENTS
 
 ENABLE_OTEL_TRACE = env.ENABLE_OTEL_TRACE
 
+# 独立于技术诊断 Trace，可指定工时统计专用的 OTLP gRPC 应用。
+TASK_EXECUTION_TRACE_ENABLED = os.getenv("BKAPP_TASK_EXECUTION_TRACE_ENABLED", "0") == "1"
+TASK_TRACE_ENDPOINT = os.getenv("BKAPP_TASK_TRACE_ENDPOINT", "")
+TASK_TRACE_AGENT_APPS = dict(
+    (app.strip(), agent.strip())
+    for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",")
+    for app, _, agent in [pair.partition("=")]
+    if app.strip() and agent.strip()
+)
+TASK_TRACE_AGENT_PLUGINS = {
+    code.strip() for code in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",") if code.strip()
+}
+TASK_TRACE_AGENT_PLUGIN_PREFIXES = tuple(
+    prefix.strip()
+    for prefix in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES", "aidev-").split(",")
+    if prefix.strip()
+)
+
+
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API
 
 # 系统访问地址
@@ -1063,9 +1120,14 @@ ARCHIVE_EXPIRED_V2_TASK_BATCH_NUM = env.ARCHIVE_EXPIRED_V2_TASK_BATCH_NUM
 # 流程卡住治理（诊断检测打底 M1）
 # PIPELINE_DIAGNOSTICS_* 由 bamboo-pipeline diagnostics 的 conf.py 读取（getattr(settings, "PIPELINE_DIAGNOSTICS_<NAME>")）。
 PIPELINE_DIAGNOSTICS_SCAN_ENABLED = env.DIAGNOSTICS_SCAN_ENABLED
+DIAGNOSTICS_DETECTION_ENABLED = env.DIAGNOSTICS_DETECTION_ENABLED
+DIAGNOSTICS_SCANNERS = env.DIAGNOSTICS_SCANNERS
+DIAGNOSTICS_SUPPLEMENT_SCAN_ENABLED = env.DIAGNOSTICS_SUPPLEMENT_SCAN_ENABLED
+DIAGNOSTICS_OBSERVABILITY_MODE = env.DIAGNOSTICS_OBSERVABILITY_MODE
 PIPELINE_DIAGNOSTICS_EVENT_ENABLED = env.DIAGNOSTICS_EVENT_ENABLED
 PIPELINE_DIAGNOSTICS_ALERT_ENABLED = env.DIAGNOSTICS_ALERT_ENABLED
 PIPELINE_DIAGNOSTICS_APPLY_ENABLED = env.DIAGNOSTICS_APPLY_ENABLED
+DIAGNOSTICS_MANUAL_APPLY_ENABLED = env.DIAGNOSTICS_MANUAL_APPLY_ENABLED
 PIPELINE_DIAGNOSTICS_STALL_THRESHOLD_SECONDS = env.DIAGNOSTICS_STALL_THRESHOLD_SECONDS
 PIPELINE_DIAGNOSTICS_SCAN_BATCH = env.DIAGNOSTICS_SCAN_BATCH
 PIPELINE_DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS = env.DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS
@@ -1077,6 +1139,36 @@ DIAGNOSTICS_SUPPLEMENT_BATCH = env.DIAGNOSTICS_SUPPLEMENT_BATCH
 DIAGNOSTICS_SUPPLEMENT_MIN_RUNNING_SECONDS = env.DIAGNOSTICS_SUPPLEMENT_MIN_RUNNING_SECONDS
 DIAGNOSTICS_SUPPLEMENT_MAX_RUNNING_SECONDS = env.DIAGNOSTICS_SUPPLEMENT_MAX_RUNNING_SECONDS
 DIAGNOSTICS_SUPPLEMENT_CLOSE_BATCH = env.DIAGNOSTICS_SUPPLEMENT_CLOSE_BATCH
+# 流程卡住治理三期 P3-1（检测全覆盖）
+PIPELINE_DIAGNOSTICS_WINDOW_SCAN_ENABLED = env.DIAGNOSTICS_WINDOW_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_WINDOW_TIERS = env.DIAGNOSTICS_WINDOW_TIERS
+PIPELINE_DIAGNOSTICS_WINDOW_MAX_ROOTS = env.DIAGNOSTICS_WINDOW_MAX_ROOTS
+PIPELINE_DIAGNOSTICS_SIGNATURE_SCAN_ENABLED = env.DIAGNOSTICS_SIGNATURE_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_SYNC_ADVANCE_ENABLED = env.DIAGNOSTICS_SYNC_ADVANCE_ENABLED
+PIPELINE_DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS
+PIPELINE_DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS
+PIPELINE_DIAGNOSTICS_POLL_EXCLUDE_CODES = env.DIAGNOSTICS_POLL_EXCLUDE_CODES
+PIPELINE_DIAGNOSTICS_CALLBACK_SCAN_ENABLED = env.DIAGNOSTICS_CALLBACK_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS = env.DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS
+DIAGNOSTICS_SIGNATURE_SCAN_CRON = env.DIAGNOSTICS_SIGNATURE_SCAN_CRON
+DIAGNOSTICS_CALLBACK_SCAN_INTERVAL = env.DIAGNOSTICS_CALLBACK_SCAN_INTERVAL
+# 流程卡住治理三期 P3-2（引擎门禁）：bamboo-engine 只读 BambooSettings，不读 Django settings
+PIPELINE_FENCE_EMIT_ENABLED = env.PIPELINE_FENCE_EMIT_ENABLED
+PIPELINE_FENCE_ENFORCE = env.PIPELINE_FENCE_ENFORCE
+PIPELINE_FENCE_MODE = env.PIPELINE_FENCE_MODE
+BambooSettings.FENCE_EMIT_ENABLED = PIPELINE_FENCE_EMIT_ENABLED
+BambooSettings.FENCE_ENFORCE = PIPELINE_FENCE_ENFORCE
+BambooSettings.SYNC_ADVANCE_CHECKPOINT_ENABLED = env.PIPELINE_SYNC_ADVANCE_CHECKPOINT_ENABLED
+# 流程卡住治理三期 P3-3（恢复台账与人工重放）
+PIPELINE_DIAGNOSTICS_RECOVERY_ENABLED = env.DIAGNOSTICS_RECOVERY_ENABLED
+DIAGNOSTICS_RECOVERY_POLICY = env.DIAGNOSTICS_RECOVERY_POLICY
+PIPELINE_DIAGNOSTICS_RECOVERY_SETTLE_SECONDS = env.DIAGNOSTICS_RECOVERY_SETTLE_SECONDS
+DIAGNOSTICS_RECOVERY_CRON = env.DIAGNOSTICS_RECOVERY_CRON
+# 流程卡住治理三期 P3-4（自动重放灰度）：引擎按点分路径调用范围判定函数，项目白名单由它读取
+PIPELINE_DIAGNOSTICS_RECOVERY_MODE = env.DIAGNOSTICS_RECOVERY_MODE
+PIPELINE_DIAGNOSTICS_AUTO_REPLAY_TYPES = env.DIAGNOSTICS_AUTO_REPLAY_TYPES
+PIPELINE_DIAGNOSTICS_RECOVERY_SCOPE_RESOLVER = "gcloud.contrib.admin.diagnostics.recovery_scope.in_recovery_scope"
+DIAGNOSTICS_RECOVERY_PROJECT_IDS = env.DIAGNOSTICS_RECOVERY_PROJECT_IDS
 
 # 是否启动swagger ui
 ENABLE_SWAGGER_UI = env.ENABLE_SWAGGER_UI

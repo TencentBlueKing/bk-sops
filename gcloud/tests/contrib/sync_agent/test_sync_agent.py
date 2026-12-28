@@ -81,16 +81,14 @@ class AgentPackageSafetyTest(unittest.TestCase):
         definition = (ROOT / "gcloud/apigw/management/commands/data/api-definition.yml").read_text()
         template = Engine().from_string(definition)
         cls.gateway = yaml.safe_load(template.render(Context({"settings": {"SYNC_APIGW_MCP_SERVERS": True}})))
-        cls.legacy = yaml.safe_load(template.render(Context({"settings": {"SYNC_APIGW_MCP_SERVERS": False}})))
+        cls.no_mcp = yaml.safe_load(template.render(Context({"settings": {"SYNC_APIGW_MCP_SERVERS": False}})))
 
-    def test_legacy_stage_preserves_gateway_release_but_does_not_submit_mcp(self):
-        self.assertEqual(self.gateway["spec_version"], 2)
-        self.assertNotIn("spec_version", self.legacy)
-        self.assertNotIn("stages", self.legacy)
-        self.assertEqual(self.legacy["stage"]["proxy_http"]["timeout"], 120)
-        self.assertEqual(self.legacy["stage"]["vars"], self.gateway["stages"][0]["vars"])
-        for key in ("resource_docs", "release", "grant_permissions"):
-            self.assertEqual(self.gateway[key], self.legacy[key])
+    def test_disabling_mcp_preserves_the_rest_of_the_gateway_definition(self):
+        from copy import deepcopy
+
+        expected = deepcopy(self.gateway)
+        del expected["stages"][0]["mcp_servers"]
+        self.assertEqual(self.no_mcp, expected)
 
     def test_package_validation_does_not_include_knowledgebase_imports(self):
         for space, generate_type in (("bkaidev", "space"), ("system-bkaidev", "global")):

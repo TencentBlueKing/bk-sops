@@ -21,6 +21,7 @@ from api.utils.request import batch_request
 from gcloud.conf import settings
 from gcloud.constants import Type
 from gcloud.core.models import EnvironmentVariables
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
@@ -138,7 +139,7 @@ class VarSetModuleSelector(LazyVariable, SelfExplainVariable):
         """
         if "executor" not in self.pipeline_data or "biz_cc_id" not in self.pipeline_data:
             raise Exception("ERROR: executor and biz_cc_id of pipeline is needed")
-        tenant_id = self.pipeline_data.get("tenant_id", "")
+        tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         operator = self.pipeline_data.get("executor", "")
         bk_biz_id = int(self.pipeline_data.get("biz_cc_id", 0))
         bk_set_id = int(self.value.get("bk_set_id", 0))

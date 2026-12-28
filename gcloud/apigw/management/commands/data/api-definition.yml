@@ -1,6 +1,4 @@
-{% if settings.SYNC_APIGW_MCP_SERVERS %}
 spec_version: 2
-{% endif %}
 
 apigateway:
   description: 标准运维（{{ settings.BK_APP_CODE }}）API 网关，包含了项目、流程、任务等资源的查询和操作接口
@@ -12,7 +10,6 @@ apigateway:
     - "{{ member }}"
     {% endfor %}
 
-{% if settings.SYNC_APIGW_MCP_SERVERS %}
 stages:
   - name: {{ settings.BK_APIGW_STAGE_NAME }}
     vars:
@@ -29,6 +26,7 @@ stages:
             - host: http://{{ settings.BK_APIGW_API_SERVER_HOST }}
               weight: 100
 
+{% if settings.SYNC_APIGW_MCP_SERVERS %}
     mcp_servers:
       - name: "task"
         title: "标准运维-任务管理"
@@ -161,26 +159,6 @@ stages:
         category_names:
           - "Automation"
 
-{% else %}
-stage:
-  name: {{ settings.BK_APIGW_STAGE_NAME }}
-  vars:
-    api_sub_path: {{ settings.BK_APIGW_API_SERVER_SUB_PATH }}
-    callback_sub_path: {{ settings.BK_APIGW_CALLBACK_SERVER_SUB_PATH }}
-    callback_host: {{ settings.BK_APIGW_CALLBACK_SERVER_HOST }}
-  proxy_http:
-    timeout: 120
-    upstreams:
-      loadbalance: roundrobin
-      hosts:
-        - host: http://{{ settings.BK_APIGW_API_SERVER_HOST }}
-          weight: 100
-  rate_limit:
-    enabled: false
-    rate:
-      tokens: 5000
-      period: 60
-
 {% endif %}
 resource_docs:
   # 资源文档的归档文件，可为 tar.gz，zip 格式文件；创建归档文件可使用指令 `tar czvf xxx.tgz en zh`
@@ -199,6 +177,14 @@ release:
 
 
 grant_permissions:
+{% if settings.IAM_VERSION == "v4" %}
+  - bk_app_code: "bk_iam_v4"
+    grant_dimension: "resource"
+    resource_names: [iam_resource_callback_v4]
+  - bk_app_code: "bk_audit"
+    grant_dimension: "resource"
+    resource_names: [iam_resource_callback_v4]
+{% endif %}
   - bk_app_code: "bk_paas"
     grant_dimension: "resource"
     resource_names:

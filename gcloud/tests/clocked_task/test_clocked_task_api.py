@@ -24,7 +24,7 @@ from django_test_toolkit.mixins.blueking import LoginExemptMixin, StandardRespon
 from django_test_toolkit.mixins.drf import DrfPermissionExemptMixin
 from django_test_toolkit.testcases import ToolkitApiTestCase
 
-from gcloud.clocked_task.models import ClockedTask
+from gcloud.clocked_task.models import ClockedTask, DjangoCeleryBeatPeriodicTask
 from gcloud.clocked_task.serializer import ClockedTaskSerializer
 from gcloud.core.models import Project
 
@@ -125,7 +125,9 @@ class ClockedTaskTestCase(
         self.assertEqual(test_clocked_task.task_name, response.data["data"]["task_name"])
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
+    @patch("django.conf.settings.TASK_EXECUTION_TRACE_ENABLED", True)
     def test_create_clocked_task(self):
+
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
         task_serialized_data.pop("id")
         plan_start_time = datetime.datetime.now(tz=pytz.timezone(settings.TIME_ZONE)) + datetime.timedelta(hours=1)
@@ -139,6 +141,14 @@ class ClockedTaskTestCase(
         response = self.client.post(url, data=data, content_type="application/json")
         self.assertStandardSuccessResponse(response)
         self.assertEqual(ClockedTask.objects.count(), self.INITIAL_CLOCKED_TASK_NUMBER + 1)
+        saved = ClockedTask.objects.get(pk=response.data["data"]["id"])
+        scheduled = DjangoCeleryBeatPeriodicTask.objects.get(pk=saved.clocked_task_id)
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
+        self.assertNotIn("_apm_context", json.loads(saved.task_params))
+        self.assertNotIn("_apm_context", response.data["data"]["task_parameters"])
+        saved.modify_clock(plan_start_time + datetime.timedelta(hours=1))
+        scheduled.refresh_from_db()
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
 
     @patch("django.conf.settings.ENABLE_MULTI_TENANT_MODE", False)
     def test_create_clocked_task_with_multiple_appoint_method(self):

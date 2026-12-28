@@ -94,6 +94,9 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
     def validate(self, attrs):
         pipeline_tree = json.loads(attrs["pipeline_tree"])
         self._validate_ai_notify_group(attrs.get("ai_notify_group"))
+        project_id = attrs["project"].id
+        if self.instance and project_id != self.instance.project_id:
+            raise serializers.ValidationError(_("流程所属项目与请求项目不一致，不允许更新"))
 
         user = getattr(self.context.get("request"), "user", None)
         username = getattr(user, "username", "")

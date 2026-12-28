@@ -110,6 +110,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("### ⚠️ 历史复核边界\n\n历史记录", body)
         self.assertNotIn("全部通过", body)
 
+    def test_stderr_hint_uses_only_bounded_tail_and_fixed_labels(self):
+        for data, expected in (
+            (b"", "none"),
+            (b"PRIVATE_SOURCE", "unknown"),
+            (b"Invalid API key: PRIVATE_KEY", "auth"),
+            (b"ECONNRESET", "network"),
+            (b"AI_REVIEW_HTTP=429\nAI_REVIEW_HTTP=429\n", "http_429 count=2"),
+            (b"AI_REVIEW_HTTP=429 PRIVATE_SOURCE", "unknown"),
+            (b"rate limit" + b"x" * 65536, "unknown"),
+            (b"x" * 65536 + b"ETIMEDOUT", "timeout"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(review.stderr_hint(io.BytesIO(data), len(data)), expected)
+
     def test_timeout_and_invalid_outputs_report_fixed_codes_without_transcripts(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -120,6 +134,7 @@ class ReportTests(unittest.TestCase):
             for kind in ("timeout", "empty_output", "invalid_output", "client_exit"):
 
                 def fail(*args, **kwargs):
+                    kwargs["stderr"].write(b"::error::dummy-test-key PRIVATE_SOURCE rate limit\xff")
                     if kind == "timeout":
                         raise subprocess.TimeoutExpired(["PRIVATE_TRANSCRIPT"], 900)
                     if kind == "invalid_output":
@@ -134,12 +149,38 @@ class ReportTests(unittest.TestCase):
                         "AI_REVIEW_MODEL": "test-model",
                         "GITHUB_OUTPUT": str(output),
                     },
-                ), patch.object(review.subprocess, "run", side_effect=fail):
-                    with self.assertRaises(ValueError) as caught:
+                ), patch.object(review.subprocess, "run", side_effect=fail), patch.object(review.time, "sleep"):
+                    with self.assertLogs(level="INFO") as captured, self.assertRaises(ValueError) as caught:
                         review.run_review(work, "fake-codebuddy")
+                    logs = "\n".join(captured.output)
+                    status = {"timeout": "timeout", "client_exit": "1"}.get(kind, "0")
+                    self.assertIn(f"Review client exit={status} elapsed_ms=", logs)
+                    self.assertIn("stderr_hint=rate_limit", logs)
+                    self.assertIn(f"stdout_bytes={18 if kind == 'invalid_output' else 0} stderr_bytes=", logs)
+                    for private in ("PRIVATE_TRANSCRIPT", "PRIVATE_SOURCE", "dummy-test-key", "::error::"):
+                        self.assertNotIn(private, logs)
                     self.assertNotIn("PRIVATE_TRANSCRIPT", str(caught.exception))
                     self.assertEqual(output.read_text(), f"failure_reason={kind}\n")
                     self.assertFalse((work / "review.json").exists())
+
+    def test_429_precedes_failed_exit_or_error_json(self):
+        for code in (0, 1):
+            with self.subTest(exit_code=code), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / "source").mkdir()
+
+                def fail(*args, **kwargs):
+                    kwargs["stderr"].write(b"AI_REVIEW_HTTP=429\n")
+                    kwargs["stdout"].write('{"type":"result","is_error":true}')
+                    return subprocess.CompletedProcess([], code)
+
+                metadata = {**self.meta, "anchors": {}}
+                with patch.object(review.subprocess, "run", side_effect=fail) as run:
+                    result = review.review_batch(
+                        work, "fake", "model", "key", metadata, b"", "", review.time.monotonic() + 30
+                    )
+                run.assert_called_once()
+                self.assertEqual(result, (None, review.RATE_LIMITED))
 
     def test_validate_reports_real_mixed_results_and_keeps_failure_exit(self):
         class Cases(unittest.TestCase):
@@ -220,11 +261,27 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 1)
             self.assertIn("自测未完成", summary.read_text())
 
-    def test_workflow_status_explains_failure_skip_and_publication(self):
+    def workflow_source(self):
         workflow = Path(__file__).parents[1] / "workflows/code_review.yml"
         if not workflow.exists():
             workflow = Path(__file__).with_name("code_review.yml")
-        source = workflow.read_text().split("python3 -I - <<'PY'\n", 1)[1].rsplit("          PY", 1)[0]
+        return workflow.read_text()
+
+    def test_review_uses_target_branch_and_publish_pins_checkout_commit(self):
+        workflow = self.workflow_source()
+        review_job, publish_job = workflow.split("\n  review:\n")[1].split("\n  publish:\n")
+        self.assertIn("ref: refs/heads/${{ github.event.pull_request.base.ref }}", review_job)
+        self.assertIn("tooling_sha: ${{ steps.tooling.outputs.commit }}", review_job)
+        self.assertIn("needs.review.outputs.tooling_sha != ''", publish_job)
+        self.assertIn("ref: ${{ needs.review.outputs.tooling_sha }}", publish_job)
+        self.assertIn("group: ai-review-publish-${{ github.event.pull_request.number }}", publish_job)
+        self.assertIn("cancel-in-progress: false", publish_job)
+        self.assertNotIn("pull_request.head", review_job + publish_job)
+        self.assertIn("github.event.label.name == 'ai-review-rerun'", review_job)
+        self.assertIn("github.event.action == 'labeled' && format('label-{0}', github.run_id)", workflow)
+
+    def test_workflow_status_explains_failure_skip_and_publication(self):
+        source = self.workflow_source().split("python3 -I - <<'PY'\n", 1)[1].rsplit("          PY", 1)[0]
         source = textwrap.dedent(source)
         common = {
             "EVENT_NAME": "pull_request_target",
@@ -246,8 +303,10 @@ class ReportTests(unittest.TestCase):
             ({"INSTALLED": "false"}, "当前目标分支尚未接入"),
             ({"SKIP_REASON": "permission"}, "没有仓库写权限"),
             ({"REVIEW_RESULT": "failure", "MODEL_RESULT": "failure", "FAILURE_REASON": "timeout"}, "900 秒"),
+            ({"REVIEW_RESULT": "failure", "FAILURE_REASON": "rate_limit"}, "HTTP 429"),
             ({"REVIEW_RESULT": "failure", "FAILURE_REASON": "unexpected"}, "具体原因尚未确认"),
             ({"READY": "true", "PUBLISH_RESULT": "failure"}, "尚未完成发布"),
+            ({"READY": "true", "PUBLISH_RESULT": "success", "PARTIAL": "true"}, "仅完成部分审查"),
             ({"READY": "true", "PUBLISH_RESULT": "success"}, "结果已发布"),
         ]
         for changes, expected in scenarios:

@@ -192,6 +192,9 @@ class ImportInterceptor(ViewInterceptor):
                 if not_allowed_list:
                     raise MultiAuthFailedException(IAMMeta.SYSTEM_ID, subject, edit_action, not_allowed_list)
 
+        # 写入时复用本次请求已鉴权的清单，避免重新查询后把新建变成覆盖。
+        request.dat_import_check = check_info
+
 
 class AgentGenerateProcessInterceptor(ViewInterceptor):
     def process(self, request, *args, **kwargs):

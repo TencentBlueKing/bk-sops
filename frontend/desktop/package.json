@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
+  "engines": {
+    "node": ">=22.23.4 <23"
+  },
   "scripts": {
     "dev": "cross-env NODE_ENV=development webpack-dev-server --config ./builds/webpack.dev.config.js",
     "build": "cross-env NODE_ENV=production webpack --config ./builds/webpack.prod.config.js && npm run verify:artifacts",
@@ -61,7 +64,7 @@
     "vue-router": "^3.0.1",
     "vuedraggable": "^2.16.0",
     "vuex": "^3.0.1",
-    "xlsx": "^0.18.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "xss": "^1.0.15"
   },
   "devDependencies": {

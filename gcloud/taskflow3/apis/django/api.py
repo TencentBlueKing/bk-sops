@@ -28,6 +28,7 @@ from rest_framework.decorators import api_view
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import GATEWAY_CREATE_METHODS, record_start
 from gcloud.conf import settings
 from gcloud.constants import COMMON, PROJECT, TASK_CREATE_METHOD, JobBizScopeType
 from gcloud.contrib.analysis.analyse_items import task_flow_instance
@@ -81,7 +82,6 @@ from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskComm
 from gcloud.taskflow3.domains.execution_preview import (
     ExecutionPreviewUnavailable,
     get_execution_reasoning,
-    is_execution_preview_enabled,
     iter_node_output_stream,
 )
 from gcloud.taskflow3.models import TaskFlowInstance, TimeoutNodeConfig
@@ -91,6 +91,7 @@ from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle, get_task_operation_frequence
 from packages.bkapi.jobv3_cloud.shortcuts import get_client_by_username
 from pipeline_web.preview import preview_template_tree
+from plugin_service import env as plugin_service_env
 
 logger = logging.getLogger("root")
 
@@ -275,7 +276,12 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
-    if is_execution_preview_enabled() and task.engine_ver == 2 and component_code == "remote_plugin" and ctx["result"]:
+    if (
+        plugin_service_env.ENABLE_NODE_EXECUTION_PREVIEW
+        and task.engine_ver == 2
+        and component_code == "remote_plugin"
+        and ctx["result"]
+    ):
         ctx["data"]["output_stream_enabled"] = True
 
     return JsonResponse(ctx)
@@ -285,7 +291,7 @@ def detail(request, project_id):
 @request_validate(DetailValidator)
 @iam_intercept(DetailViewInterceptor())
 def output_stream(request, project_id):
-    last_event_id = request.META.get("HTTP_LAST_EVENT_ID") if hasattr(request, "META") else None
+    last_event_id = request.META.get("HTTP_LAST_EVENT_ID")
     response = StreamingHttpResponse(
         iter_node_output_stream(project_id, request.GET, tenant_id=request.user.tenant_id, last_event_id=last_event_id),
         content_type="text/event-stream; charset=utf-8",
@@ -386,6 +392,8 @@ def task_action(request, action, project_id):
 
     ctx = task.task_action(action, username)
     if ctx.get("result") is True:
+        if action == "start" and task.create_method in GATEWAY_CREATE_METHODS:
+            record_start(task, {"source": "web"})
         bk_audit_add_event_on_commit(
             username=request.user.username,
             action_id=IAMMeta.TASK_OPERATE_ACTION,

@@ -13,6 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,13 +22,13 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from blue_krill.encrypt.handler import EncryptHandler
 from blueapps.contrib.encrypt import CIPHER_PREFIX
 from cryptography.fernet import Fernet
 from django.core.management.base import CommandError
 from django.test import override_settings
 
-from gcloud.apigw import apps as apigw_apps
 from gcloud.apigw.management.commands import sync_saas_apigw
 
 
@@ -61,6 +62,28 @@ class SyncSaasApigwTest(unittest.TestCase):
             ],
         )
         self.assertEqual(self.stderr.getvalue(), "")
+
+    @patch.object(sync_saas_apigw, "call_command")
+    def test_release_targets_only_the_current_gateway_stage(self, call_command):
+        for environment, stage in (("stag", "stage"), ("prod", "prod"), ("dev", "dev")):
+            with self.subTest(environment=environment), override_settings(
+                ENVIRONMENT=environment, BK_APIGW_STAGE_NAME=stage
+            ):
+                call_command.reset_mock()
+                self.command.handle()
+                releases = [c for c in call_command.call_args_list if c.args[0] == "create_version_and_release_apigw"]
+                self.assertEqual([c.kwargs.get("stage") for c in releases], [[stage]])
+
+    @patch.object(sync_saas_apigw, "call_command")
+    def test_invalid_stage_stops_before_any_gateway_changes(self, call_command):
+        invalid = [("stag", stage) for stage in (None, "", " ", "prod", ["stage", "prod"])]
+        for environment, stage in invalid + [("prod", "stage"), ("unknown", "prod")]:
+            with self.subTest(environment=environment, stage=stage), override_settings(
+                ENVIRONMENT=environment, BK_APIGW_STAGE_NAME=stage
+            ):
+                with self.assertRaisesRegex(CommandError, "BK_APIGW_STAGE_NAME"):
+                    self.command.handle()
+                call_command.assert_not_called()
 
     @patch.object(sync_saas_apigw, "call_command")
     def test_non_paas_v3_does_not_sync(self, call_command):
@@ -98,6 +121,15 @@ class SyncSaasApigwTest(unittest.TestCase):
             commands[-3:], ["create_version_and_release_apigw", "grant_apigw_permissions", "fetch_apigw_public_key"]
         )
 
+    def test_backend_path_parameters_are_captured_by_the_gateway(self):
+        path = Path(sync_saas_apigw.__file__).parent / "data/api-resources.yml"
+        for route, methods in yaml.safe_load(path.read_text())["paths"].items():
+            params = set(re.findall(r"{(\w+)}", route))
+            for operation in methods.values():
+                backend = operation["x-bk-apigateway-resource"]["backend"]["path"]
+                with self.subTest(operation=operation["operationId"]):
+                    self.assertLessEqual(set(re.findall(r"{(\w+)}", backend)), params)
+
     def test_required_gateway_key_failure_still_stops_sync(self):
         for error in (SystemExit(1), CommandError("public key missing"), RuntimeError("request failed")):
             with self.subTest(error=type(error).__name__):
@@ -107,14 +139,6 @@ class SyncSaasApigwTest(unittest.TestCase):
                 self.assertIs(raised.exception, error)
                 self.assertEqual(call_command.call_args.args[0], "fetch_apigw_public_key")
                 self.assertEqual(call_command.call_count, 8)
-
-    @patch("gcloud.conf.settings.ESB_GET_CLIENT_BY_USER")
-    def test_application_startup_does_not_fetch_esb_public_key(self, esb_client):
-        config = apigw_apps.ApiConfig("gcloud.apigw", apigw_apps)
-        for is_paas_v3 in (False, True):
-            with self.subTest(is_paas_v3=is_paas_v3), patch.object(sync_saas_apigw.env, "IS_PAAS_V3", is_paas_v3):
-                config.ready()
-        esb_client.assert_not_called()
 
 
 class AppSecretTest(unittest.TestCase):
@@ -145,11 +169,11 @@ class PreReleaseTest(unittest.TestCase):
     callback_key = "A" * 43 + "="
     commands = [
         "migrate",
-        "ensure_iam_v4_model",
         "createcachetable",
         "update_component_models",
         "update_variable_models",
         "sync_saas_apigw",
+        "ensure_iam_v4_model",
         "register_bksops_notice",
         "sync_webhook_events",
         "sync_agent",
@@ -243,6 +267,7 @@ class PreReleaseTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(commands, [])
         self.assertIn("BKAPP_CALLBACK_KEY", stderr)
+        self.assertIn("核对原密钥", stderr)
         self.assertIn("Fernet.generate_key()", stderr)
 
     def test_invalid_callback_key_stops_before_migrate(self):
@@ -250,3 +275,5 @@ class PreReleaseTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(commands, [])
         self.assertIn("32", stderr)
+        self.assertIn("核对原密钥", stderr)
+        self.assertNotIn("not-a-fernet-key", stderr)

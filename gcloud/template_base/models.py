@@ -10,7 +10,9 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import copy
 import json
+import logging
 from collections import defaultdict
 
 from django.apps import apps
@@ -35,6 +37,8 @@ from pipeline_web.core.models import NodeInTemplate
 from pipeline_web.parser.clean import PipelineWebTreeCleaner
 from pipeline_web.scheme_import import SchemeImportError
 from pipeline_web.wrapper import PipelineTemplateWebWrapper
+
+logger = logging.getLogger("root")
 
 
 class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin):
@@ -91,7 +95,8 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         except SubprocessExpiredError as e:
             raise FlowExportError(str(e))
 
-        all_template_ids = set(pipeline_temp_data["template"].keys())
+        # 同一流程模板可能因为引用了多个版本而以不同的导出键存在，这里需要取回其原始模板 ID
+        all_template_ids = {template_info["template_id"] for template_info in pipeline_temp_data["template"].values()}
         additional_template_id = all_template_ids - set(pipeline_template_id_list)
         subprocesses = self.filter(pipeline_template_id__in=additional_template_id)
         if template_source_type == PROJECT:
@@ -183,7 +188,26 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
                         required[node["template_id"]].update(selected)
         return required
 
-    def import_operation_check(self, template_data, extra_filters=None):
+    @staticmethod
+    def _extra_version_keys(template_data):
+        # DAT 业务记录按流程去重，同一子流程的其他版本只在流程定义里有独立的导出键。
+        business_keys = {row["pipeline_template_str_id"] for row in template_data["template"].values()}
+        return sorted(set(template_data["pipeline_template_data"]["template"]) - business_keys)
+
+    def _version_targets(self, keys, scope, lock=False):
+        # 只有版本导出键唯一对应当前范围内的业务记录时才能复用。
+        definitions = PipelineTemplate.objects.filter(template_id__in=keys)
+        rows = self.filter(pipeline_template_id__in=keys, **scope)
+        if lock:
+            definitions = definitions.select_for_update()
+            rows = rows.select_for_update()
+        else:
+            rows = rows.select_related("pipeline_template")
+        occupied = set(definitions.values_list("template_id", flat=True))
+        targets = {row.pipeline_template_id: row for row in rows}
+        return targets, occupied == set(targets) and len(targets) == len(rows)
+
+    def import_operation_check(self, template_data, extra_filters=None, version_scope=None):
         template = template_data["template"]
         pipeline_template = template_data["pipeline_template_data"]["template"]
 
@@ -203,11 +227,30 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
                 {"id": tmpl.id, "name": tmpl.pipeline_template.name, "template_id": tmpl.pipeline_template.template_id}
             )
 
-        result = {"can_override": True, "new_template": new_template, "override_template": override_template}
-        return result
+        can_override = True
+        keys = self._extra_version_keys(template_data)
+        if keys:
+            targets, can_override = self._version_targets(keys, version_scope or {})
+            # 同一记录不能既作为普通流程又作为额外版本被覆盖。
+            if {str(row.pk) for row in targets.values()}.intersection(str(pk) for pk in template):
+                can_override = False
+            for key in keys:
+                target = targets.get(key)
+                # 首次覆盖需新建；重复覆盖按真实业务 ID 请求编辑权限。软删除按新建处理。
+                tid = key
+                if can_override and target and not target.is_deleted:
+                    tid = target.pk
+                    override_template.append({"id": tid, "name": target.name, "template_id": key})
+                new_template.append({"id": tid, "name": pipeline_template[key]["name"]})
+
+        return {
+            "can_override": can_override,
+            "new_template": new_template,
+            "override_template": override_template if can_override else [],
+        }
 
     @transaction.atomic
-    def _perform_import(self, template_data, check_info, override, defaults_getter, operator):
+    def _perform_import(self, template_data, check_info, override, defaults_getter, operator, version_scope=None):
         template = template_data["template"]
         tid_to_reuse = {}
 
@@ -225,19 +268,63 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
                         "code": err_code.INVALID_OPERATION.code,
                     }
 
-        # find old template_id for override using
-        # import_id -> reuse_id
-        for template_to_be_replaced in check_info["override_template"]:
-            task_template_id = template_to_be_replaced["id"]
-            # pipeline_template_id
-            template_id = template_data["template"][str(task_template_id)]["pipeline_template_str_id"]
-            tid_to_reuse[template_id] = template_to_be_replaced["template_id"]
+        version_targets = {}
+        version_keys = self._extra_version_keys(template_data)
+        if override:
+            # 普通流程按业务 ID 复用；额外版本的导出键本身就是目标流程定义 ID。
+            by_id = {int(pk): row["pipeline_template_str_id"] for pk, row in template.items()}
+            approved_versions = {}
+            for row in check_info["override_template"]:
+                if row["id"] in by_id:
+                    tid_to_reuse[by_id[row["id"]]] = row["template_id"]
+                else:
+                    approved_versions[row["template_id"]] = row["id"]
+            if version_keys:
+                version_targets, valid = self._version_targets(version_keys, version_scope or {}, lock=True)
+                current = {key: obj.pk for key, obj in version_targets.items() if not obj.is_deleted}
+                if not valid or current != approved_versions:
+                    return {
+                        "result": False,
+                        "message": _("子流程版本已被占用或发生变化，请重新检查后导入"),
+                        "data": None,
+                        "code": err_code.INVALID_OPERATION.code,
+                    }
 
+        if version_keys:
+            source_by_original_id = {}
+            for td in template.values():
+                source_by_original_id.setdefault(td["pipeline_template_id"], td)
+            for version_key in version_keys:
+                pipeline_info = template_data["pipeline_template_data"]["template"][version_key]
+                source = source_by_original_id.get(pipeline_info["template_id"])
+                if source is None or str(version_key).isdigit() or version_key in tid_to_reuse.values():
+                    # 正常情况下孤儿导出键必然能通过 template_id 找到同源的兄弟业务记录；找不到说明导出数据
+                    # 不完整或已损坏。此处不做静默跳过（会得到不完整的导入结果，后续展示/执行时再报 500），
+                    # 直接返回明确错误给前端，便于定位问题。
+                    message = _(
+                        "流程导入失败: 导出数据中的子流程(export_key={export_key}, template_id={template_id})"
+                        "找不到对应的原始业务记录, 导出文件可能已损坏或不完整 | _perform_import"
+                    ).format(export_key=version_key, template_id=pipeline_info["template_id"])
+                    logger.error(message)
+                    return {
+                        "result": False,
+                        "message": message,
+                        "data": None,
+                        "code": err_code.UNKNOWN_ERROR.code,
+                    }
+                version_dict = copy.deepcopy(source)
+                version_dict["pipeline_template_str_id"] = version_key
+                template[version_key] = version_dict
+
+        create_only = set(version_keys) - set(version_targets) if override else set()
         # import pipeline template first
         try:
             with transaction.atomic():
                 id_map = PipelineTemplateWebWrapper.import_templates(
-                    template_data["pipeline_template_data"], override=override, tid_to_reuse=tid_to_reuse
+                    template_data["pipeline_template_data"],
+                    override=override,
+                    tid_to_reuse=tid_to_reuse,
+                    create_only=create_only,
                 )
         except SchemeImportError as exc:
             return {"result": False, "message": str(exc), "data": 0, "code": err_code.INVALID_OPERATION.code}
@@ -250,7 +337,9 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
         restored = []
         deleted_ids = set()
         if override:
-            deleted = self.model.objects.filter(id__in=list(template.keys()), is_deleted=True)
+            numeric_keys = [key for key in template if str(key).isdigit()]
+            numeric_keys.extend(obj.pk for obj in version_targets.values())
+            deleted = self.model.objects.filter(id__in=numeric_keys, is_deleted=True)
             deleted_ids = set(deleted.select_for_update().values_list("id", flat=True))
 
         new_pipeline_template_id__old_tid_map = {}
@@ -260,8 +349,12 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             template_dict["pipeline_template_id"] = new_pipeline_template_id
             defaults = defaults_getter(template_dict)
             # use update or create to avoid id conflict
-            if override:
-                obj, created = self.update_or_create(id=tid, defaults=defaults)
+            if override and tid in create_only:
+                self.create(**defaults)
+                new_objects_template_ids.add(new_pipeline_template_id)
+            elif override:
+                target_id = version_targets[tid].pk if tid in version_targets else tid
+                obj, created = self.update_or_create(id=target_id, defaults=defaults)
                 if created:
                     new_objects_template_ids.add(new_pipeline_template_id)
                 elif obj.pk in deleted_ids and not obj.is_deleted:
@@ -269,7 +362,7 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
                     new_objects_template_ids.add(new_pipeline_template_id)
             else:
                 new_objects.append(self.model(**defaults))
-                new_objects_template_ids.add(template_dict["pipeline_template_id"])
+                new_objects_template_ids.add(new_pipeline_template_id)
 
         # update creator when templates are created
         PipelineTemplate.objects.filter(template_id__in=new_objects_template_ids).update(creator=operator)
@@ -315,6 +408,13 @@ class BaseTemplateManager(models.Manager, managermixins.ClassificationCountMixin
             }
 
         id_map["template_recreated_info"] = template_recreated_info
+
+        if override:
+            # 审计只接受真实业务 ID。首次覆盖或恢复时，用写入结果替换预检中的临时版本键。
+            for old_tid, recreated_info in template_recreated_info.get(template_source_type, {}).items():
+                if not str(old_tid).isdigit():
+                    flows.pop(old_tid, None)
+                    flows[recreated_info["id"]] = recreated_info["import_data"]["name"]
 
         return {
             "result": True,

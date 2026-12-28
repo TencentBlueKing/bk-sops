@@ -167,7 +167,11 @@ class CommonTemplateManager(BaseTemplateManager):
         existing = self.filter(pk__in=list(templates))
         # 覆盖导入也可以恢复软删除的记录，因此必须计入已删除流程。
         writable = existing.filter(self._scope(tenant_id, tenant_id == SYSTEM_TENANT_ID))
-        data = super().import_operation_check(template_data, extra_filters={"id__in": writable.values("pk")})
+        data = super().import_operation_check(
+            template_data,
+            extra_filters={"id__in": writable.values("pk")},
+            version_scope={"tenant_id": tenant_id, "tenant_mode": TENANT_MODE_SINGLE},
+        )
         has_business_template = any(t.get("business_id") or t.get("project_id") for t in templates.values())
         has_other_tenant_template = existing.exclude(pk__in=writable.values("pk")).exists()
         # 旧格式的子流程 ID 指向导出文件里的 pipeline 模板。新建项默认私有，
@@ -211,14 +215,15 @@ class CommonTemplateManager(BaseTemplateManager):
             raise FlowExportError(f"禁止导出设置了可见范围的公共流程: {', '.join(restricted_templates)}")
         data = super().export_templates(template_id_list, **kwargs)
         # 旧版本可能保存了越界引用，导出文件不能包含当前租户不可见的子流程。
-        exported = set(data["pipeline_template_data"]["template"])
+        # 多版本子流程的导出键可能是临时 ID，可见性按原始流程定义校验。
+        exported = {row.get("template_id", key) for key, row in data["pipeline_template_data"]["template"].items()}
         allowed = visible.filter(pipeline_template_id__in=exported).values_list("pipeline_template_id", flat=True)
         if exported.difference(allowed):
             raise FlowExportError(_("公共流程包含不可见的子流程"))
         return data
 
-    def import_templates(self, template_data, override, operator=None, tenant_id=None):
-        check_info = self.import_operation_check(template_data, tenant_id=tenant_id)
+    def import_templates(self, template_data, override, operator=None, tenant_id=None, check_info=None):
+        check_info = check_info or self.import_operation_check(template_data, tenant_id=tenant_id)
 
         for template in template_data["pipeline_template_data"]["template"].values():
             fill_default_version_to_service_activities(template["tree"])
@@ -246,6 +251,7 @@ class CommonTemplateManager(BaseTemplateManager):
 
         return super(CommonTemplateManager, self)._perform_import(
             template_data=template_data,
+            version_scope={"tenant_id": resolved_tenant_id, "tenant_mode": TENANT_MODE_SINGLE},
             check_info=check_info,
             override=override,
             defaults_getter=defaults_getter,

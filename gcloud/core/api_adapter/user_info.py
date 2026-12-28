@@ -13,6 +13,8 @@ specific language governing permissions and limitations under the License.
 
 import logging
 
+from django.core.cache import cache
+
 from gcloud.conf import settings
 from gcloud.core.models import EnvironmentVariables
 from packages.bkapi.bk_user.shortcuts import get_client_by_username
@@ -57,26 +59,17 @@ def get_all_users(request):
 
 
 def get_bk_username_by_tenant(tenant_id):
-    """
-    获取对应租户的 bk_username
-
-    @summary:
-        - 多租户模式：通过 login_name 反查该租户下的 bk_username
-        - 单租户模式：
-          * 如果配置了随机化管理员名（非默认的 admin/bk_admin），需要反查
-          * 如果使用默认值，直接返回 settings.SYSTEM_USE_API_ACCOUNT
-    @param tenant_id: 租户ID
-    @return: bk_username
-    """
-
-    # 1. 先查询缓存（环境变量表）
-    bk_username = EnvironmentVariables.objects.get_var(tenant_id)
+    """按租户和登录名缓存反查结果，避免配置变更后继续使用原管理员。"""
+    if not tenant_id:
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            raise ValueError("A tenant is required to resolve the CMDB administrator")
+        tenant_id = "default"
+    cache_key = f"cmdb:virtual_admin:{len(tenant_id)}:{tenant_id}:{settings.SYSTEM_USE_API_ACCOUNT}"
+    bk_username = cache.get(cache_key)
     if bk_username:
         return bk_username
 
-    # 2. 判断是否需要反查
     try:
-        # 3. 调用 API 反查：通过 login_name 查询 bk_username
         client = get_client_by_username(username=settings.SYSTEM_USE_API_ACCOUNT, stage=settings.BK_APIGW_STAGE_NAME)
         result = client.api.batch_lookup_virtual_user(
             {"lookups": settings.SYSTEM_USE_API_ACCOUNT, "lookup_field": "login_name"},
@@ -84,14 +77,15 @@ def get_bk_username_by_tenant(tenant_id):
         )
         if result["data"]:
             bk_username = result["data"][0]["bk_username"]
-            # 4. 写入缓存（环境变量表）
-            EnvironmentVariables.objects.create(key=tenant_id, value=bk_username)
-            return bk_username
+            if bk_username:
+                cache.set(cache_key, bk_username, timeout=300)
+                return bk_username
     except Exception as e:
         logger.warning(
             "Failed to lookup virtual user for tenant %s with login_name %s: %s, fallback to SYSTEM_USE_API_ACCOUNT",
-            tenant_id, settings.SYSTEM_USE_API_ACCOUNT, str(e)
+            tenant_id,
+            settings.SYSTEM_USE_API_ACCOUNT,
+            str(e),
         )
 
-    # 5. 降级或默认值：直接返回 SYSTEM_USE_API_ACCOUNT
     return settings.SYSTEM_USE_API_ACCOUNT

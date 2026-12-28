@@ -211,7 +211,7 @@ class PluginGatewayAPITest(APITest):
     def test_get_plugin_detail_passes_enabled_source_scope_and_authenticated_operator(self, mock_get_plugin_detail):
         mock_get_plugin_detail.return_value = {"id": "builtin__job_fast_execute_script"}
         source_config = self.source_model.objects.get(source_key="bkflow")
-        cookie_user = get_user_model().objects.create_user(username="cookie-user")
+        cookie_user = get_user_model().objects.create_user(username="cookie-user", tenant_id="tenant-a")
         self.client.force_login(cookie_user)
 
         response = self.client.get(

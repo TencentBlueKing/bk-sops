@@ -13,12 +13,12 @@ specific language governing permissions and limitations under the License.
 
 from django.test import TestCase
 
+from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics
+from gcloud.analysis_statistics.tasks import pipeline_archive_statistics_task
+from gcloud.taskflow3.models import TaskCommandDispatcher, TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
-from gcloud.tests.test_data import TEST_STATUS_TREE, TEST_EXECUTION_DATA
-from gcloud.analysis_statistics.tasks import pipeline_archive_statistics_task
-from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics
-from gcloud.taskflow3.models import TaskCommandDispatcher, TaskFlowInstance
+from gcloud.tests.test_data import TEST_EXECUTION_DATA, TEST_STATUS_TREE
 
 mock.mock._magics.add("__round__")
 
@@ -32,7 +32,10 @@ class TestPipelineArchiveStatisticsTask(TestCase):
     @mock.patch(TASKINSTANCE_GET, MagicMock(return_value=taskflow))
     @mock.patch(TASKFLOW_MODEL_TASK_COMMAND_DISPATCHER_GET_STATUS, MagicMock(return_value=TEST_STATUS_TREE))
     @mock.patch(TASKFLOWEXECUTEDNODE_STATISTICS_FILTER, MagicMock(return_value=MockQuerySet()))
-    @mock.patch(TASKTEMPLATE_GET, MagicMock(return_value=MockTaskTemplate()))
+    @mock.patch(
+        "gcloud.tasktmpl3.models.TaskTemplate.objects.filter",
+        MagicMock(**{"return_value.first.return_value": MockTaskTemplate()}),
+    )
     def test_task_success(self):
         result = pipeline_archive_statistics_task(TEST_TASK_INSTANCE_ID)
 

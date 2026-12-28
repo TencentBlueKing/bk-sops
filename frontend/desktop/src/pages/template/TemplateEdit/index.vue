@@ -198,6 +198,7 @@
     import moment from 'moment-timezone'
     import { uuid } from '@/utils/uuid.js'
     import tools from '@/utils/tools.js'
+    import { isAgentComponent } from '@/utils/checkDataType.js'
     import { subflowPreviewScope } from './subflowPreviewScope.js'
     import atomFilter from '@/utils/atomFilter.js'
     import validatePipeline from '@/utils/validatePipeline.js'
@@ -364,9 +365,11 @@
                     lines: this.lines,
                     locations: this.locations.map(location => {
                         let icon, group, code
+                        let isAgent = false
                         if (location.type === 'tasknode') {
                             const nodeConfig = this.activities[location.id]
                             if (nodeConfig && nodeConfig.component.code === 'remote_plugin') {
+                                isAgent = isAgentComponent(nodeConfig.component)
                                 icon = location.group_icon
                                 group = location.group_name
                                 code = nodeConfig.name
@@ -384,7 +387,7 @@
                         this.validateConnectFailList = [...new Set(this.validateConnectFailList)]
                         const status = this.validateConnectFailList.includes(location.id) ? 'FAILED' : ''
 
-                        const data = { ...location, mode: 'edit', icon, group, code, status }
+                        const data = { ...location, mode: 'edit', icon, group, code, status, isAgent }
                         if (
                             this.subprocess_info
                             && this.subprocess_info.details

@@ -26,14 +26,14 @@ from gcloud.taskflow3.domains import execution_preview
 
 class ExecutionPreviewTestCase(TestCase):
     def setUp(self):
-        execution_preview.clear_preview_detail_cache()
-        self.addCleanup(execution_preview.clear_preview_detail_cache)
+        execution_preview._preview_detail_cache.clear()
+        self.addCleanup(execution_preview._preview_detail_cache.clear)
         activities = {"n1": {"type": "ServiceActivity", "component": {"code": "remote_plugin"}}}
         self.task = SimpleNamespace(
             engine_ver=2,
-            has_node=lambda node_id: node_id in activities,
             pipeline_instance=SimpleNamespace(execution_data={"activities": activities}),
         )
+        self.query = {"instance_id": "7", "node_id": "n1", "loop": "1", "version": "next"}
         self.state = {"n1": {"state": states.RUNNING, "loop": 1, "version": "next"}}
         self.data = {"inputs": {"plugin_code": "ai", "plugin_version": "2.0"}, "outputs": {"trace_id": "trace"}}
         for patch in (
@@ -54,22 +54,22 @@ class ExecutionPreviewTestCase(TestCase):
 
     @staticmethod
     def _request(query, tenant_id="tenant-a"):
-        return SimpleNamespace(GET=query, user=SimpleNamespace(tenant_id=tenant_id))
+        return SimpleNamespace(GET=query, META={}, user=SimpleNamespace(tenant_id=tenant_id))
 
     def test_locates_current_attempt(self):
-        target = execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=True)
+        target = execution_preview.locate_execution("n1", "1", "next", stream=True)
         self.assertEqual(target, ("ai", "2.0", "trace", "n1:next:1"))
 
     def test_stale_or_missing_version_does_not_resolve(self):
         for version in ("old", None):
             with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "execution_changed"):
-                execution_preview.locate_execution(self.task, "n1", [], "1", version, stream=True)
+                execution_preview.locate_execution("n1", "1", version, stream=True)
 
     def test_reasoning_requires_terminal_attempt(self):
         with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "not_ready"):
-            execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=False)
+            execution_preview.locate_execution("n1", "1", "next", stream=False)
         self.state["n1"]["state"] = states.FINISHED
-        target = execution_preview.locate_execution(self.task, "n1", [], "1", "next", stream=False)
+        target = execution_preview.locate_execution("n1", "1", "next", stream=False)
         self.assertEqual(target[-1], "n1:next:1")
 
     def test_reasoning_unavailable_reason_uses_aidev_error_envelope(self):
@@ -77,6 +77,7 @@ class ExecutionPreviewTestCase(TestCase):
         response.json.return_value = {"error": {"data": {"reason": "not_ready"}}}
         self.assertEqual(execution_preview._reason(response), "not_ready")
 
+    @mock.patch.object(execution_preview.time, "sleep", new=mock.Mock())
     def test_retries_a_trace_from_a_previous_attempt_and_closes_responses(self):
         stale = mock.MagicMock(status_code=409)
         stale.__enter__.return_value = stale
@@ -85,9 +86,7 @@ class ExecutionPreviewTestCase(TestCase):
         ready.__enter__.return_value = ready
         ready.iter_content.return_value = iter([b"event: ready\ndata: {}\n\n"])
         with mock.patch.object(execution_preview, "_request_execution_preview", side_effect=[stale, ready]) as upstream:
-            events = execution_preview.iter_output_stream(
-                self.task, "n1", [], "1", "next", tenant_id="tenant-a", sleep=mock.Mock()
-            )
+            events = execution_preview.iter_output_stream("n1", "1", "next", tenant_id="tenant-a")
             self.assertEqual(list(events), [b": waiting\n\n", b"event: ready\ndata: {}\n\n"])
         self.assertEqual(upstream.call_count, 2)
         for call in upstream.call_args_list:
@@ -105,13 +104,14 @@ class ExecutionPreviewTestCase(TestCase):
                     execution_preview._request_execution_preview(
                         ("ai", "2.0", "trace", "n1:next:1"), stream=stream, tenant_id="tenant-a"
                     )
+        client.assert_called_once()
         client.return_value.get_execution_output_stream.assert_not_called()
         client.return_value.get_execution_reasoning.assert_not_called()
 
     def test_reasoning_reads_messages_through_the_execution_reasoning_api(self):
         self.state["n1"]["state"] = states.FINISHED
-        target = (self.task, "n1", [], "1", "next")
-        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+        target = ("n1", "1", "next")
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True), mock.patch.object(
             execution_preview, "_resolve_request", return_value=target
         ), mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
             detail = client.return_value.get_detail_response.return_value.__enter__.return_value
@@ -131,12 +131,12 @@ class ExecutionPreviewTestCase(TestCase):
         client.return_value.get_execution_output_stream.assert_not_called()
 
     def test_disabled_reasoning_keeps_the_error_response(self):
-        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=False):
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", False):
             response = unwrap(api.reasoning)(self._request({}), 3)
         self.assertEqual(json.loads(response.content), {"result": False, "reason": "disabled"})
 
     def test_preview_connection_limit_releases_slot_on_disconnect(self):
-        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True), mock.patch.object(
             execution_preview, "_stream_slots", BoundedSemaphore(1)
         ), mock.patch.object(execution_preview, "_resolve_request", return_value=()), mock.patch.object(
             execution_preview, "iter_output_stream", side_effect=lambda *args, **kwargs: iter([b"event: ready\n\n"])
@@ -166,7 +166,7 @@ class ExecutionPreviewTestCase(TestCase):
         options = {"timeout": (2, 3), "retry": False, "allow_redirects": False}
         client.assert_called_once_with("ai", tenant_id="tenant-a", request_options=options)
         client.return_value.get_detail_response.assert_called_once_with("2.0", **options)
-        client.return_value.get_execution_output_stream.assert_called_once_with("trace", "n1:next:1")
+        client.return_value.get_execution_output_stream.assert_called_once_with("trace", "n1:next:1", after_sequence=0)
 
     def test_transient_plugin_detail_http_errors_are_retryable(self):
         for status, reason in ((429, "busy"), (503, "upstream_error")):
@@ -175,7 +175,7 @@ class ExecutionPreviewTestCase(TestCase):
                 response.status_code = status
                 expected = execution_preview.sse("end", {"reason": reason})
                 self.assertEqual(
-                    list(execution_preview.iter_output_stream(self.task, "n1", [], "1", "next", tenant_id="tenant-a")),
+                    list(execution_preview.iter_output_stream("n1", "1", "next", tenant_id="tenant-a")),
                     [expected],
                 )
                 client.return_value.get_execution_output_stream.assert_not_called()
@@ -192,7 +192,7 @@ class ExecutionPreviewTestCase(TestCase):
 
     def test_stream_resolves_task_in_the_authenticated_tenant(self):
         query = {"instance_id": "7", "node_id": "n1"}
-        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True), mock.patch.object(
             execution_preview.TaskFlowInstance.objects,
             "get",
             side_effect=execution_preview.TaskFlowInstance.DoesNotExist,
@@ -264,7 +264,6 @@ class ExecutionPreviewTestCase(TestCase):
                 "Content-Type": "application/json",
                 "X-Bk-Tenant-Id": "tenant-a",
                 "Accept": "text/event-stream",
-                "Last-Event-ID": "42",
             },
             params={"node_execution_id": "n1:next:1", "after_sequence": "42"},
             stream=True,
@@ -281,8 +280,8 @@ class ExecutionPreviewTestCase(TestCase):
             META={"HTTP_LAST_EVENT_ID": "17"},
             user=SimpleNamespace(tenant_id="tenant-a"),
         )
-        with mock.patch.object(execution_preview, "is_execution_preview_enabled", return_value=True), mock.patch.object(
-            execution_preview, "_resolve_request", return_value=(self.task, "n1", [], "1", "next")
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True), mock.patch.object(
+            execution_preview, "_resolve_request", return_value=("n1", "1", "next")
         ), mock.patch.object(
             execution_preview, "_request_execution_preview", return_value=ready
         ) as upstream, mock.patch.object(
@@ -295,30 +294,70 @@ class ExecutionPreviewTestCase(TestCase):
         )
         self.assertGreaterEqual(close_idle.call_count, 2)
 
-    def test_preview_detail_capability_is_short_cached_per_tenant(self):
-        now = 100.0
-        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client_cls:
-            instance = client_cls.return_value
-            instance.plugin_apigw_name = "ai-gw"
-            detail = instance.get_detail_response.return_value.__enter__.return_value
+    def test_preview_detail_cache_is_scoped_and_expires(self):
+        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
+            detail = client.return_value.get_detail_response.return_value.__enter__.return_value
             detail.status_code = 200
             detail.json.return_value = {"result": True, "data": {"output_stream": {"protocol": "agui-sse-v1"}}}
-
-            first = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now)
-            self.assertIs(first, instance)
-            second = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now + 30)
-            self.assertIs(second, client_cls.from_apigw.return_value)
-            client_cls.assert_called_once_with(
+            for _ in range(2):
+                self.assertIs(
+                    execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a"), client.return_value
+                )
+            client.assert_called_once_with(
                 "ai", tenant_id="tenant-a", request_options=execution_preview.PREVIEW_REQUEST_OPTIONS
             )
-            client_cls.from_apigw.assert_called_once_with("ai", "ai-gw", tenant_id="tenant-a")
+            execution_preview._get_preview_client("ai", "2.1", tenant_id="tenant-a")
+            execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-b")
+            cache = execution_preview._preview_detail_cache
+            cache.expire(cache.timer() + 61)
+            execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a")
+            self.assertEqual(client.call_count, 4)
 
-            # Different tenant does not share cache entry.
-            third = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-b", clock=lambda: now + 30)
-            self.assertIs(third, instance)
-            self.assertEqual(client_cls.call_count, 2)
+    def test_failed_detail_is_not_cached_as_unsupported(self):
+        with mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
+            detail = client.return_value.get_detail_response.return_value.__enter__.return_value
+            detail.status_code = 200
+            detail.json.side_effect = [
+                {"result": False, "message": "temporarily unavailable"},
+                {"result": True, "data": {"output_stream": {"protocol": "agui-sse-v1"}}},
+            ]
+            with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "upstream_error"):
+                execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a")
+            self.assertIs(execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a"), client.return_value)
 
-            # After TTL expires, fetches again.
-            fourth = execution_preview._get_preview_client("ai", "2.0", tenant_id="tenant-a", clock=lambda: now + 61)
-            self.assertIs(fourth, instance)
-            self.assertEqual(client_cls.call_count, 3)
+    @mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True)
+    def test_wait_checks_task_once_and_revalidates_attempt(self):
+        self.data["outputs"] = {}
+        activities = mock.MagicMock()
+        activities.__getitem__.return_value = self.task.pipeline_instance.execution_data["activities"]["n1"]
+        self.task.pipeline_instance.execution_data["activities"] = activities
+        with mock.patch.object(
+            execution_preview.TaskFlowInstance.objects, "get", return_value=self.task
+        ) as get_task, mock.patch.object(execution_preview.time, "sleep"), mock.patch.object(
+            execution_preview, "_request_execution_preview"
+        ) as upstream:
+            events = execution_preview.iter_node_output_stream(3, self.query, tenant_id="tenant-a")
+            self.assertEqual(next(events), b": waiting\n\n")
+            self.state["n1"]["version"] = "retry"
+            self.assertIn(b"execution_changed", b"".join(events))
+        get_task.assert_called_once()
+        activities.__getitem__.assert_called_once_with("n1")
+        self.assertEqual(execution_preview.bamboo_engine_api.get_children_states.call_count, 2)
+        execution_preview.bamboo_engine_api.get_execution_data.assert_called_once()
+        upstream.assert_not_called()
+
+    def test_validates_node_in_requested_subprocess(self):
+        snapshot = self.task.pipeline_instance.execution_data
+        self.task.pipeline_instance.execution_data = {
+            "activities": {"sub": {"type": "SubProcess", "pipeline": snapshot}}
+        }
+        with mock.patch.object(execution_preview.TaskFlowInstance.objects, "get", return_value=self.task):
+            with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "node_not_found"):
+                execution_preview._resolve_request(3, self.query, tenant_id="tenant-a")
+            self.query["subprocess_stack"] = '["sub"]'
+            self.assertEqual(
+                execution_preview._resolve_request(3, self.query, tenant_id="tenant-a"), ("n1", "1", "next")
+            )
+            snapshot["activities"]["n1"]["component"]["code"] = "other"
+            with self.assertRaisesRegex(execution_preview.ExecutionPreviewUnavailable, "node_not_found"):
+                execution_preview._resolve_request(3, self.query, tenant_id="tenant-a")

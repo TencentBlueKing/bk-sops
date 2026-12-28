@@ -11,22 +11,18 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 from gcloud.core.models import Business
-from gcloud.core.utils.sites.open.tenant_tools import set_current_tenant_id
+from gcloud.core.utils.sites.open.tenant_tools import set_session_tenant
 
 
 @receiver(user_logged_in)
 def sync_login_tenant(sender, user, **kwargs):
     # 首次登录时 TenantMiddleware 已处理过匿名用户，登录后需同步真实用户的租户。
-    tenant_id = getattr(user, "tenant_id", "")
-    if not tenant_id and not settings.ENABLE_MULTI_TENANT_MODE:
-        tenant_id = user.tenant_id = "default"
-    set_current_tenant_id(tenant_id or "")
+    set_session_tenant(user)
 
 
 @receiver(post_save, sender=Business)

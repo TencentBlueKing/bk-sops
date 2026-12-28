@@ -10,7 +10,7 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_GET, require_POST
 
-from gcloud.contrib.admin.diagnostics.actions import run_task_action
+from gcloud.contrib.admin.diagnostics.actions import REPLAY_CASE_ACTION, run_case_replay, run_task_action
 from gcloud.contrib.admin.diagnostics.context import get_task_context
 from gcloud.contrib.admin.diagnostics.task_mapping import (
     resolve_node_name,
@@ -21,7 +21,13 @@ from gcloud.core.decorators import check_is_superuser
 from gcloud.iam_auth.intercept import iam_intercept
 from gcloud.iam_auth.view_interceptors.admin import AdminEditViewInterceptor, AdminViewViewInterceptor
 
-_CASE_FILTER_FIELDS = ("status", "stuck_type", "severity", "root_pipeline_id", "node_id")
+_CASE_FILTER_FIELDS = ("stuck_type", "severity", "root_pipeline_id", "node_id")
+
+# 状态默认只看 open：终态案例（resolved/ignored）是治理历史，收敛时会刷新 last_seen_at，
+# 而列表按 last_seen_at 倒序，一批案例被自动收敛后会整批顶到首页，看着像新产出的卡住流程。
+# 要看历史显式选状态，或选“全部状态”（status=all）。
+_CASE_STATUS_ALL = "all"
+_DEFAULT_CASE_STATUS = "open"
 
 # 节点执行失败后，引擎会把进程正常 sleep（asleep=True/dead=False），停在 FAILED 节点等待人工重试/跳过。
 # 这是设计内的失败态，并非引擎卡死（见 bamboo_engine handler._execute_fail -> should_sleep）。
@@ -79,6 +85,35 @@ def _serialize_audit(audit):
         "risk_level": audit.risk_level,
         "result": audit.result,
         "created_at": audit.created_at.strftime("%Y-%m-%d %H:%M:%S") if audit.created_at else None,
+    }
+
+
+def _recovery_support():
+    """(DiagnosticRecovery, 可重放类型)；bamboo-pipeline<3.24.21 没有恢复台账时返回 (None, ())。"""
+    try:
+        from pipeline.contrib.diagnostics.case_types import REPLAYABLE_CASE_TYPES
+        from pipeline.contrib.diagnostics.models import DiagnosticRecovery
+
+        return DiagnosticRecovery, REPLAYABLE_CASE_TYPES
+    except ImportError:
+        return None, ()
+
+
+def _format_time(value):
+    return value.strftime("%Y-%m-%d %H:%M:%S") if value else None
+
+
+def _serialize_recovery(recovery):
+    return {
+        "id": recovery.id,
+        "trigger": recovery.trigger,
+        "mode": recovery.mode,
+        "status": recovery.status,
+        "operator": recovery.operator,
+        "message": recovery.message,
+        "detail": recovery.detail,
+        "created_at": _format_time(recovery.created_at),
+        "settled_at": _format_time(recovery.settled_at),
     }
 
 
@@ -165,6 +200,12 @@ def diagnostic_case_list(request):
         if value:
             qs = qs.filter(**{field: value})
 
+    status = request.GET.get("status") or _DEFAULT_CASE_STATUS
+    hidden_by_status = 0
+    if status != _CASE_STATUS_ALL:
+        hidden_by_status = qs.exclude(status=status).count()
+        qs = qs.filter(status=status)
+
     # 默认排除“失败等人工(FAILED 停靠)”这类预期内失败态；显式按该 stuck_type 过滤或勾选开关时保留。
     include_failed_parked = request.GET.get("include_failed_parked") in ("1", "true", "True")
     hidden_failed_parked = 0
@@ -193,6 +234,8 @@ def diagnostic_case_list(request):
         "page_size": page_size,
         "items": items,
         "hidden_failed_parked": hidden_failed_parked,
+        "status": status,
+        "hidden_by_status": hidden_by_status,
     }
     return JsonResponse({"result": True, "data": data})
 
@@ -226,6 +269,13 @@ def diagnostic_case_detail(request):
         detail["audit_history"] = [_serialize_audit(a) for a in audits]
     else:
         detail["audit_history"] = []
+    recovery_model, replayable_types = _recovery_support()
+    detail["replayable"] = case.stuck_type in replayable_types
+    if recovery_model is not None:
+        recoveries = recovery_model.objects.filter(case_id=case.id).order_by("-id")[:20]
+        detail["recovery_history"] = [_serialize_recovery(r) for r in recoveries]
+    else:
+        detail["recovery_history"] = []
     return JsonResponse({"result": True, "data": detail})
 
 
@@ -270,6 +320,10 @@ def diagnostic_case_action(request):
     case = model.objects.filter(id=case_id).first()
     if case is None:
         return JsonResponse({"result": False, "message": "case not found"})
+
+    if action == REPLAY_CASE_ACTION:
+        confirm_risk = body.get("confirm_risk") is True
+        return JsonResponse(run_case_replay(case.id, request.user.username, mode=mode, confirm_risk=confirm_risk))
 
     evidence = case.evidence or {}
     related = case.related_objects or {}

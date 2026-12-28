@@ -237,7 +237,11 @@ def base_import_templates(request: Request, template_model_cls: object, import_k
 
     try:
         import_result = template_model_cls.objects.import_templates(
-            template_data=templates_data, override=override, operator=request.user.username, **import_kwargs
+            template_data=templates_data,
+            override=override,
+            operator=request.user.username,
+            check_info=getattr(request, "dat_import_check", None),
+            **import_kwargs,
         )
     except Exception:
         logger.error(traceback.format_exc())

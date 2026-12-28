@@ -258,9 +258,9 @@ class GetNodeJobExecutedLogAPITest(APITest):
                 self.assertEqual(lookup.call_args[0][0]["bk_biz_set_filter"]["rules"][0]["value"], 456)
                 job_client.assert_not_called()
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(
-                    json.loads(response.content), {"result": False, "message": "get biz set info failed", "logs": ""}
-                )
+                data = json.loads(response.content)
+                self.assertTrue(data.pop("trace_id"))
+                self.assertEqual(data, {"result": False, "message": "get biz set info failed", "logs": ""})
 
     @patch("gcloud.apigw.views.get_node_job_executed_log.BambooDjangoRuntime")
     @patch("gcloud.apigw.views.get_node_job_executed_log.has_biz_set")
@@ -437,7 +437,9 @@ class GetNodeJobExecutedLogAPITest(APITest):
                 api.get_job_instance_status.side_effect = [status, status]
                 api.get_job_instance_ip_log.side_effect = [log, {"result": True, "data": empty}]
                 response = self.client.get(url, {"node_id": TEST_NODE_ID}, HTTP_BK_USERNAME="tester")
-                self.assertEqual(json.loads(response.content), {"result": True, "message": "success", "logs": "first"})
+                data = json.loads(response.content)
+                self.assertTrue(data.pop("trace_id"))
+                self.assertEqual(data, {"result": True, "message": "success", "logs": "first"})
 
     @patch("pipeline_plugins.components.collections.sites.open.job.base.settings.ENABLE_IPV6", True)
     def test_job_log_preserves_host_id_and_plugin_behavior(self):

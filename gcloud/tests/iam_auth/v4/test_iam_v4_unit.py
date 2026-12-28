@@ -1,4 +1,3 @@
-import base64
 import copy
 import json
 import os
@@ -25,7 +24,8 @@ if not settings.configured:
         BKIAM_APIGW_NAME="bkiam",
         BK_API_URL_TMPL="https://{api_name}.example.test",
         IAM_V4_BATCH_AUTH_CHUNK_SIZE=2,
-        IAM_V4_CALLBACK_TOKEN_CACHE_SECONDS=300,
+        BK_APIGW_NAME="bk-sops",
+        BK_APIGW_STAGE_NAME="prod",
         IAM_V4_REQUEST_TIMEOUT=10,
         IAM_V4_TENANT_HEADER="X-Bk-Tenant-Id",
         DEFAULT_CHARSET="utf-8",
@@ -61,7 +61,6 @@ from gcloud.iam_auth.model_validation import load_models, validate_models
 from gcloud.iam_auth.models import Resource
 from gcloud.iam_auth.payloads import resource_to_v4_apply, resource_to_v4_auth
 from gcloud.iam_auth.request_resources import load_resource_for_request
-from gcloud.iam_auth.resource_api_v4 import auth as callback_auth
 from gcloud.iam_auth.resource_api_v4.dispatcher import resource_callback
 from gcloud.iam_auth.resource_api_v4.providers import PROVIDERS
 from gcloud.iam_auth.resource_api_v4.providers.base import list_instance_cache_key
@@ -97,12 +96,12 @@ class MetadataAndModelTest(unittest.TestCase):
         self.assertEqual(len(ACTION_RESOURCE_TYPES), 42)
 
     def test_json_model_and_nine_roles_match_code(self):
-        with override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test"):
+        with override_settings(BK_API_URL_TMPL="https://{api_name}.example.test"):
             counts = validate_models(*load_models())
         self.assertEqual(counts, {"systems": 1, "resources": 7, "actions": 42, "roles": 9})
 
     def test_role_names_and_descriptions_match_acceptance_document(self):
-        with override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test"):
+        with override_settings(BK_API_URL_TMPL="https://{api_name}.example.test"):
             _, roles = load_models()
         metadata = {role["id"]: (role["name"], role["description"]) for role in roles}
         self.assertEqual(metadata["mini_app_user"], ("轻应用使用者", "只能通过轻应用发起任务"))
@@ -114,7 +113,7 @@ class MetadataAndModelTest(unittest.TestCase):
         )
 
     def test_platform_auditor_has_no_admin_view_or_write_action(self):
-        with override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test"):
+        with override_settings(BK_API_URL_TMPL="https://{api_name}.example.test"):
             _, roles = load_models()
         auditor = next(role for role in roles if role["id"] == "platform_auditor")
         action_ids = {item["id"] for item in auditor["actions"]}
@@ -122,7 +121,7 @@ class MetadataAndModelTest(unittest.TestCase):
         self.assertFalse(action_ids & {"admin_edit", "project_edit", "flow_edit", "task_operate"})
 
     def test_role_validation_rejects_any_v11_binding_drift(self):
-        with override_settings(BK_IAM_RESOURCE_API_HOST="https://sops.example.test"):
+        with override_settings(BK_API_URL_TMPL="https://{api_name}.example.test"):
             model, roles = load_models()
         mutated = copy.deepcopy(roles)
         next(role for role in mutated if role["id"] == "biz_viewer")["actions"].append(
@@ -986,13 +985,6 @@ class ExternalPermissionApplyTest(SimpleTestCase):
 
 
 class CallbackSecurityTest(unittest.TestCase):
-    def request(self, token="token", tenant="t1"):
-        encoded = base64.b64encode("bk_iam:{}".format(token).encode()).decode()
-        meta = {"HTTP_AUTHORIZATION": "Basic {}".format(encoded)}
-        if tenant is not None:
-            meta["HTTP_X_BK_TENANT_ID"] = tenant
-        return SimpleNamespace(META=meta)
-
     def test_callback_has_exactly_seven_providers(self):
         self.assertEqual(set(PROVIDERS), {item["id"] for item in RESOURCES})
 
@@ -1007,44 +999,6 @@ class CallbackSecurityTest(unittest.TestCase):
             list_instance_cache_key("t1", "flow", {"type": "project", "id": "2"}, "x", 1, 50),
         )
         self.assertNotIn(base, variants)
-
-    @mock.patch("gcloud.iam_auth.resource_api_v4.auth.IAMV4Client")
-    @mock.patch.object(callback_auth.cache, "set")
-    @mock.patch.object(callback_auth.cache, "get", return_value=None)
-    def test_callback_token_cache_key_contains_system_and_tenant(self, cache_get, cache_set, client_cls):
-        client_cls.return_value.retrieve_callback_token.return_value = "token"
-        self.assertEqual(callback_auth.get_cached_callback_token("t1"), "token")
-        key = cache_get.call_args.args[0]
-        self.assertIn("bk_sops", key)
-        self.assertIn("t1", key)
-        self.assertEqual(cache_set.call_args.args[0], key)
-
-    @mock.patch("gcloud.iam_auth.resource_api_v4.auth.get_cached_callback_token")
-    def test_callback_rotates_token_once_and_rejects_wrong_token(self, get_token):
-        get_token.side_effect = ["old", "new"]
-        with self.assertRaises(callback_auth.CallbackUnauthorized):
-            callback_auth.authenticate_callback(self.request("wrong"))
-        self.assertEqual(get_token.call_count, 2)
-        self.assertTrue(get_token.call_args.kwargs["force_refresh"])
-
-    @override_settings(IAM_V4_MODEL_REGISTRATION_TENANT_ID="system")
-    def test_callback_rejects_request_without_tenant_header(self):
-        with self.assertRaises(callback_auth.CallbackTenantMissing):
-            callback_auth.authenticate_callback(self.request(tenant=None))
-
-    @mock.patch("gcloud.iam_auth.resource_api_v4.auth.get_cached_callback_token")
-    def test_callback_endpoint_returns_400_before_token_lookup_when_tenant_is_missing(self, get_token):
-        request = self.request(tenant=None)
-        request.method = "POST"
-        request.body = b"{}"
-        request.META["HTTP_X_REQUEST_ID"] = "req-tenant"
-
-        response = resource_callback(request)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response["X-Request-Id"], "req-tenant")
-        self.assertEqual(json.loads(response.content)["error"]["code"], "TENANT_REQUIRED")
-        get_token.assert_not_called()
 
     def test_callback_rejects_non_post_and_preserves_request_id(self):
         request = SimpleNamespace(method="GET", META={"HTTP_X_REQUEST_ID": "req-method"})

@@ -13,6 +13,8 @@ specific language governing permissions and limitations under the License.
 import logging
 import os
 
+from apigw_manager.apigw.authentication import ApiGatewayJWTGenericMiddleware
+from apigw_manager.apigw.providers import JWTTokenInvalid
 from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth import get_user_model
@@ -21,6 +23,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.http import JsonResponse
 
 from gcloud.core.utils.sites.open.tenant_tools import set_current_tenant_id
+from gcloud.iam_auth.resource_api_v4.auth import is_gateway_callback, is_v4_callback_request
 
 logger = logging.getLogger("root")
 
@@ -67,6 +70,19 @@ class CustomUserModelBackend(ModelBackend):
         user = self.user_maker(bk_username)
         user.tenant_id = tenant_id  # type: ignore
         return user
+
+
+class ApiGatewayJWTMiddleware(ApiGatewayJWTGenericMiddleware):
+    def __call__(self, request):
+        try:
+            return super().__call__(request)
+        except JWTTokenInvalid:
+            # SDK 在进入视图之前验签，只有 V4 资源回调需要转换为 IAM 的错误响应。
+            if not is_v4_callback_request(request):
+                raise
+            from gcloud.iam_auth.resource_api_v4.dispatcher import unauthorized_response
+
+            return unauthorized_response(request.META.get("HTTP_X_REQUEST_ID", ""))
 
 
 class ApiGatewayJWTUserMiddleware:
@@ -131,7 +147,11 @@ class ApiGatewayJWTUserMiddleware:
                 if not header_tenant_id:
                     return JsonResponse({"result": False, "message": "X-Bk-Tenant-Id header is required"}, status=403)
                 allowed_global_apps = _get_cross_tenant_app_codes()
-                if app_code not in allowed_global_apps and not _allow_unlisted_global_apps():
+                if (
+                    app_code not in allowed_global_apps
+                    and not _allow_unlisted_global_apps()
+                    and not is_gateway_callback(request)
+                ):
                     return JsonResponse(
                         {"result": False, "message": "app is not allowed to specify tenant"}, status=403
                     )

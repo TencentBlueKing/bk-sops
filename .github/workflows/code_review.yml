@@ -2,7 +2,7 @@ name: AI Code Review
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   pull_request:
     paths: ['.github/scripts/ai_review*.py', '.github/scripts/test_ai_review*.py', '.github/workflows/code_review.yml', '.ai/review/**']
 
@@ -14,7 +14,8 @@ env:
   AI_REVIEW_MODEL: deepseek-v4-pro-ioa
 
 concurrency:
-  group: ai-review-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  # Label events arrive before permission checks. Never let them cancel another review.
+  group: ai-review-${{ github.event_name }}-${{ github.event.action == 'labeled' && format('label-{0}', github.run_id) || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -30,18 +31,22 @@ jobs:
         run: python3 -I .github/scripts/ai_review_report.py
 
   review:
-    if: github.event_name == 'pull_request_target' && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ai-review-rerun')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
       actions: read
     outputs:
+      tooling_sha: ${{ steps.tooling.outputs.commit }}
       ready: ${{ steps.prepare.outputs.ready }}
       history: ${{ steps.prepare.outputs.history }}
       artifact: ${{ steps.review_artifact.outputs.artifact-id }}
       installed: ${{ steps.installation.outputs.installed }}
       skip_reason: ${{ steps.prepare.outputs.skip_reason }}
+      partial: ${{ steps.model_review.outputs.partial }}
       failure_reason: ${{ steps.model_review.outputs.failure_reason }}
       installation_result: ${{ steps.installation.outcome }}
       prepare_result: ${{ steps.prepare.outcome }}
@@ -50,8 +55,9 @@ jobs:
     steps:
       # Only trusted target-branch tooling and knowledge can execute.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: tooling
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: refs/heads/${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check target-branch review installation
@@ -79,12 +85,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.prepare.outputs.ready == 'true'
         with:
-          node-version: '22'
+          node-version: '22.23.4'
       - name: Install pinned CodeBuddy CLI outside the PR snapshot
         id: install_cli
         if: steps.prepare.outputs.ready == 'true'
         working-directory: ${{ runner.temp }}
-        run: npm install --global @tencent-ai/codebuddy-code@2.147.0
+        run: npm install --global @tencent-ai/codebuddy-code@2.192.0
       - name: Review pull request
         id: model_review
         if: steps.prepare.outputs.ready == 'true'
@@ -104,7 +110,10 @@ jobs:
 
   publish:
     needs: review
-    if: needs.review.outputs.ready == 'true'
+    concurrency:
+      group: ai-review-publish-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    if: needs.review.outputs.ready == 'true' && needs.review.outputs.tooling_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -113,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ needs.review.outputs.tooling_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -140,7 +149,7 @@ jobs:
   report:
     name: AI Review Status
     needs: [validate, review, publish]
-    if: always()
+    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'ai-review-rerun')
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
@@ -157,6 +166,7 @@ jobs:
           INSTALLED: ${{ needs.review.outputs.installed }}
           READY: ${{ needs.review.outputs.ready }}
           SKIP_REASON: ${{ needs.review.outputs.skip_reason }}
+          PARTIAL: ${{ needs.review.outputs.partial }}
           FAILURE_REASON: ${{ needs.review.outputs.failure_reason }}
           INSTALLATION_RESULT: ${{ needs.review.outputs.installation_result }}
           PREPARE_RESULT: ${{ needs.review.outputs.prepare_result }}
@@ -172,8 +182,10 @@ jobs:
               lines += ["> [!NOTE]\n> **🧪 本次运行审查工具自测**\n>\n> review / publish 由独立的 pull_request_target 事件执行。"]
           elif e["REVIEW_RESULT"] == "failure":
               reasons = {
+                  "oversized": "所有片段均超出单批预算，无法审查。",
                   "timeout": "模型达到 900 秒执行上限。",
                   "client_exit": "模型客户端以非零状态退出。",
+                  "rate_limit": "推理接口返回 HTTP 429，已停止重试。请检查 CodeBuddy 团队额度和请求限流，恢复后重跑。",
                   "empty_output": "客户端没有返回最终结果；具体原因需查看失败步骤。",
                   "invalid_output": "模型结果未通过结构或源码证据校验。",
               }
@@ -186,6 +198,8 @@ jobs:
                         "🛠️ 查看失败步骤，处理后重跑；不能把未完成当作零问题。"]
           elif e["REVIEW_RESULT"] == "cancelled":
               lines += ["> [!WARNING]\n> **⛔ 本轮审查已取消**\n>\n> 以更新提交对应的完整运行结果为准。"]
+          elif e["PUBLISH_RESULT"] == "success" and e.get("PARTIAL") == "true":
+              lines += ["> [!WARNING]\n> **仅完成部分审查**\n>\n> 未覆盖范围见 PR 评论，不能据此判定通过。"]
           elif e["PUBLISH_RESULT"] == "success":
               lines += ["> [!NOTE]\n> **✅ 本轮审查结果已发布**\n>\n> 具体问题和历史复核结果见 PR 评论，不代表业务测试通过。"]
           elif e["READY"] == "true":
