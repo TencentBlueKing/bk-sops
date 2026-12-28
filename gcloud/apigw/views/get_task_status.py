@@ -10,10 +10,14 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+from datetime import datetime
+
 from apigw_manager.apigw.decorators import apigw_require
+from bamboo_engine import states
 from blueapps.account.decorators import login_exempt
 from cachetools import TTLCache
 from django.views.decorators.http import require_GET
+from pipeline.engine.utils import calculate_elapsed_time
 
 from gcloud import err_code
 from gcloud.apigw.decorators import (
@@ -29,6 +33,7 @@ from gcloud.iam_auth.view_interceptors.apigw import TaskViewInterceptor
 from gcloud.taskflow3.domains.dispatchers import TaskCommandDispatcher
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.taskflow3.utils import add_node_name_to_status_tree, extract_failed_nodes, get_failed_nodes_info
+from gcloud.utils.dates import format_datetime
 
 
 def cache_decisioner(key, value):
@@ -118,6 +123,14 @@ def get_task_status(request, task_id, project_id):
                 "code": err_code.UNKNOWN_ERROR.code,
             }
 
-    result["data"]["name"] = task.name
+    status = result["data"]
+    status["name"] = task.name
+
+    # 终止时引擎可能缺少归档时间。根任务的结束时间不能用于子流程。
+    if not subprocess_id and status["state"] == states.REVOKED and not status.get("finish_time") and task.finish_time:
+        status["finish_time"] = format_datetime(task.finish_time)
+        if status.get("start_time"):
+            start_time = datetime.strptime(status["start_time"], "%Y-%m-%d %H:%M:%S %z")
+            status["elapsed_time"] = calculate_elapsed_time(start_time, task.finish_time.replace(microsecond=0))
 
     return result

@@ -2176,7 +2176,10 @@ paths:
                         description: 任务或节点执行开始时间
                       finish_time:
                         type: string
-                        description: 任务或节点执行结束时间
+                        description: 任务或节点执行结束时间，已终止的根任务缺少引擎结束时间时使用任务记录的结束时间
+                      elapsed_time:
+                        type: integer
+                        description: 执行耗时，单位秒
                     description: result=true 时返回数据，详细信息见下面说明
                   result:
                     type: boolean

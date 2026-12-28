@@ -10,9 +10,10 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-
+from datetime import timezone
 
 import ujson as json
+from django.utils.timezone import override
 
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
@@ -260,6 +261,42 @@ class GetTaskStatusAPITest(APITest):
         self.assertTrue(data["result"], msg=data)
         self.assertEqual(data["data"]["name"], task.name)
         self.assertEqual(data["data"]["children"]["node_1"], {"state": "FINISHED", "name": "step_1"})
+
+    @override("Asia/Shanghai")
+    def test_get_task_status__finish_time_fallback(self):
+        task = MagicMock()
+        task.name = "task_name"
+        task.finish_time = datetime(2024, 1, 1, 2, 10, 0, 900000, tzinfo=timezone.utc)
+        project = MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID, from_cmdb=True)
+        dispatcher = MagicMock()
+        cases = [
+            # state, subprocess_id, engine_finish, expected_finish, expected_elapsed
+            ("REVOKED", None, None, "2024-01-01 10:10:00 +0800", 600),
+            ("REVOKED", None, "2024-01-01 10:30:00 +0800", "2024-01-01 10:30:00 +0800", 1800),
+            ("RUNNING", None, None, None, 1800),
+            ("REVOKED", TEST_SUBPROCESS_ID, None, None, 1800),
+            ("CREATED", TEST_SUBPROCESS_ID, None, None, 0),
+        ]
+        for task_id, (state, subprocess_id, engine_finish, expected_finish, expected_elapsed) in enumerate(cases, 101):
+            with self.subTest(state=state, subprocess_id=subprocess_id, engine_finish=engine_finish):
+                status = {
+                    "state": state,
+                    "start_time": None if state == "CREATED" else "2024-01-01 10:00:00 +0800",
+                    "finish_time": engine_finish,
+                    "elapsed_time": 0 if state == "CREATED" else 1800,
+                }
+                dispatcher.get_task_status.return_value = {"result": True, "code": 0, "data": status, "message": ""}
+                with mock.patch(PROJECT_GET, return_value=project), mock.patch(
+                    TASKINSTANCE_GET, return_value=task
+                ), mock.patch(GET_TASK_STATUS_TASK_COMMAND_DISPATCHER, return_value=dispatcher):
+                    response = self.client.get(
+                        path=self.url().format(task_id=task_id, project_id=TEST_PROJECT_ID),
+                        data={"subprocess_id": subprocess_id} if subprocess_id else {},
+                    )
+                data = json.loads(response.content)
+                self.assertTrue(data["result"], msg=data)
+                self.assertEqual(data["data"]["finish_time"], expected_finish)
+                self.assertEqual(data["data"]["elapsed_time"], expected_elapsed)
 
     def test_get_task_status__raise(self):
         task = MockTaskFlowInstance(get_status_raise=Exception())

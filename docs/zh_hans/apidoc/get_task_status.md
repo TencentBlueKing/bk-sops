@@ -112,7 +112,8 @@
 |  skip      |    bool    |      是否跳过执行    |
 |  retry      |    int    |      重试和跳过总次数   |
 |  start_time      |    string    |      任务或节点执行开始时间   |
-|  finish_time      |    string    |      任务或节点执行结束时间    |
+|  finish_time | string | 任务或节点执行结束时间。已终止的根任务缺少引擎结束时间时，使用任务记录的结束时间。子流程仅返回自身的结束时间。 |
+|  elapsed_time | int | 执行耗时，单位秒。已终止的根任务按实际结束时间计算。 |
 |  children      |    dict   |      任务节点执行详情，详细信息见下面说明   |
 |  name      |    string    |      节点名称    |
 |  ex_data  |  dict  | key为失败节点ID，value为失败节点错误数据 |
