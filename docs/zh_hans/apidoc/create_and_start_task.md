@@ -20,7 +20,7 @@
 |   exclude_task_nodes_id | list |   否   |  跳过执行的节点ID列表 |
 |   template_schemes_id | list/string/integer | 否 | 执行方案 ID 列表或单个执行方案 ID，支持 get_template_schemes 返回的字符串 ID 和执行方案整型 ID；与 exclude_task_nodes_id 同时存在非空值时会返回参数错误 |
 | description           | string | 否   | pipeline_instance的描述信息                               |
-| callback_url | string | 否 | 任务执行完成后的回调地址 |
+| callback_url | string | 否 | 任务完成回调地址，可省略。仅支持不含用户凭据的 HTTP(S) 地址。开启出站校验时，域名和解析 IP 必须符合配置，校验失败会拒绝建单，发送时会再次校验。 |
 
 #### constants KEY
 

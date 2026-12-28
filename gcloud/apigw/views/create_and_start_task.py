@@ -11,8 +11,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import re
-
 import jsonschema
 import ujson as json
 from apigw_manager.apigw.decorators import apigw_require
@@ -55,6 +53,7 @@ from gcloud.taskflow3.models import TaskCallBackRecord, TaskFlowInstance
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle
+from gcloud.utils.validate import OutboundCallbackValidator
 
 
 @login_exempt
@@ -87,12 +86,11 @@ def create_and_start_task(request, template_id, project_id):
     )
 
     callback_url = params.pop("callback_url", None)
-    CALLBACK_URL_PATTERN = r"^https?://\w.+$"
-    if callback_url and not (isinstance(callback_url, str) and re.match(CALLBACK_URL_PATTERN, callback_url)):
+    if not OutboundCallbackValidator.is_valid_task_callback(callback_url):
         return {
             "result": False,
             "code": err_code.REQUEST_PARAM_INVALID.code,
-            "message": f"callback_url format error, must match {CALLBACK_URL_PATTERN}",
+            "message": "callback_url host is not allowed",
         }
 
     # 根据template_id获取template

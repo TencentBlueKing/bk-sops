@@ -107,6 +107,57 @@ class CreateTaskAPITest(APITest):
         TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.reset_mock()
         TaskFlowInstance.objects.create.reset_mock()
 
+    def test_completion_callback_policy_on_both_creation_endpoints(self):
+        project = MockProject(
+            project_id=TEST_PROJECT_ID, name=TEST_PROJECT_NAME, bk_biz_id=TEST_BIZ_CC_ID, from_cmdb=True
+        )
+        self.enterContext(
+            self.settings(
+                ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK=True,
+                ALLOWED_OUTBOUND_CALLBACK_DOMAINS="callback.example.com",
+                ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP=False,
+            )
+        )
+        self.enterContext(mock.patch(PROJECT_GET, return_value=project))
+        resolve = self.enterContext(mock.patch("gcloud.utils.validate.host_resolves_to_safe_ips"))
+        template = MockTaskTemplate(id=1, pipeline_template=MockPipelineTemplate(id=1, name="pt"))
+        self.enterContext(mock.patch(TASKTEMPLATE_SELECT_RELATE, return_value=MockQuerySet(get_result=template)))
+        self.enterContext(mock.patch(APIGW_CREATE_TASK_VALIDATE_WEB_PIPELINE_TREE))
+        pipeline = self.enterContext(mock.patch(TASKINSTANCE_CREATE_PIPELINE, return_value=TEST_DATA))
+        create = self.enterContext(
+            mock.patch(TASKINSTANCE_CREATE, return_value=MockTaskFlowInstance(id=TEST_TASKFLOW_ID))
+        )
+        record = self.enterContext(mock.patch("gcloud.taskflow3.models.TaskCallBackRecord.objects.create"))
+        start = self.enterContext(mock.patch(APIGW_CREATE_AND_START_TASK_PREPARE_AND_START_TASK))
+        for endpoint in ("create_task", "create_and_start_task"):
+            for url, safe, accepted in (
+                ("https://unlisted.invalid/done", True, False),
+                ("https://callback.example.com/done", False, False),
+                ("https://callback.example.com/done", True, True),
+            ):
+                with self.subTest(endpoint=endpoint, url=url, safe=safe):
+                    resolve.return_value = safe
+                    for action in (pipeline, create, record, start):
+                        action.reset_mock()
+                    response = self.client.post(
+                        path=f"/apigw/{endpoint}/{TEST_TEMPLATE_ID}/{TEST_PROJECT_ID}/",
+                        data=json.dumps({"name": "test", "constants": {}, "callback_url": url}),
+                        content_type="application/json",
+                        HTTP_BK_APP_CODE=TEST_APP_CODE,
+                    )
+                    data = json.loads(response.content)
+                    self.assertEqual(data["result"], accepted, data)
+                    if accepted:
+                        record.assert_called_once_with(task_id=TEST_TASKFLOW_ID, url=url)
+                        self.assertEqual(start.apply_async.call_count, int(endpoint == "create_and_start_task"))
+                    else:
+                        self.assertEqual(data["code"], err_code.REQUEST_PARAM_INVALID.code, data)
+                        self.assertIn("callback_url", data["message"])
+                        pipeline.assert_not_called()
+                        create.assert_not_called()
+                        record.assert_not_called()
+                        start.apply_async.assert_not_called()
+
     def test_create_task_schema_accepts_template_schemes_id(self):
         jsonschema.validate(
             {"name": "name", "template_schemes_id": ["scheme_1"]},
