@@ -29,6 +29,7 @@ from cryptography.fernet import Fernet
 from django.core.management.base import CommandError
 from django.test import override_settings
 
+from gcloud.apigw import apps as apigw_apps
 from gcloud.apigw.management.commands import sync_saas_apigw
 
 
@@ -120,6 +121,14 @@ class SyncSaasApigwTest(unittest.TestCase):
         self.assertEqual(
             commands[-3:], ["create_version_and_release_apigw", "grant_apigw_permissions", "fetch_apigw_public_key"]
         )
+
+    @patch("gcloud.conf.settings.ESB_GET_CLIENT_BY_USER")
+    def test_application_startup_does_not_fetch_esb_public_key(self, esb_client):
+        config = apigw_apps.ApiConfig("gcloud.apigw", apigw_apps)
+        for is_paas_v3 in (False, True):
+            with self.subTest(is_paas_v3=is_paas_v3), patch.object(sync_saas_apigw.env, "IS_PAAS_V3", is_paas_v3):
+                config.ready()
+        esb_client.assert_not_called()
 
     def test_backend_path_parameters_are_captured_by_the_gateway(self):
         path = Path(sync_saas_apigw.__file__).parent / "data/api-resources.yml"

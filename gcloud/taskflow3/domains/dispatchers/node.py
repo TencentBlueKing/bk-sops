@@ -419,15 +419,14 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         component_code: str,
         pipeline_instance: PipelineInstance,
         subprocess_stack: Optional[list] = None,
+        node_info: Optional[dict] = None,
     ) -> (bool, str, list):
         outputs_table = []
         if component_code:
             try:
-                version = (
-                    self._get_node_info(self.node_id, pipeline_instance.execution_data, subprocess_stack)
-                    .get("component", {})
-                    .get("version", None)
-                )
+                if node_info is None:
+                    node_info = self._get_node_info(self.node_id, pipeline_instance.execution_data, subprocess_stack)
+                version = node_info.get("component", {}).get("version")
                 component = ComponentLibrary.get_component_class(component_code=component_code, version=version)
                 outputs_format = component.outputs_format()
             except Exception:
@@ -747,6 +746,7 @@ class NodeCommandDispatcher(EngineCommandDispatcher):
         # 根据传入的 component_code 对输出进行格式化
         success, err, outputs_table = self._format_outputs(
             outputs=outputs,
+            node_info=node_info,
             component_code=component_code,
             pipeline_instance=pipeline_instance,
             subprocess_stack=subprocess_stack,
