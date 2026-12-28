@@ -26,7 +26,8 @@ def validate_settings():
     if settings.IAM_VERSION == "v3":
         if settings.ENABLE_MULTI_TENANT_MODE and not settings.IAM_V3_GATEWAY:
             raise ImproperlyConfigured("Multi-tenant IAM V3 requires an IAM gateway")
-        if not all((settings.BK_APP_CODE, settings.BK_APP_SECRET, settings.BK_IAM_SYSTEM_ID)):
+        identity = (settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, settings.BK_IAM_SYSTEM_ID)
+        if not all(value and value.strip() for value in identity):
             raise ImproperlyConfigured("missing IAM V3 credentials or system ID")
         endpoints = (
             [settings.IAM_V3_GATEWAY]

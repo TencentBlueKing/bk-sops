@@ -1016,7 +1016,7 @@ class IAMSwitchTest(TestCase):
         validate_settings()
         with patch("gcloud.iam_auth.v3.IAM") as sdk:
             client_for("default")
-            self.assertEqual(sdk.call_args.args, (settings.BK_APP_CODE, settings.BK_APP_SECRET))
+            self.assertEqual(sdk.call_args.args, (settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET))
             self.assertEqual(sdk.call_args.kwargs["bk_iam_host"], settings.IAM_V3_INNER_HOST)
             self.assertEqual(sdk.call_args.kwargs["bk_paas_host"], settings.BK_PAAS_ESB_HOST)
             with self.assertRaises(IAMV4ProtocolError):

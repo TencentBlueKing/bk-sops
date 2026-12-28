@@ -26,7 +26,9 @@ class TenantClient(Client):
     """Add the bk-iam 2.x tenant header while retaining 1.3.6 for 7.2 direct connections."""
 
     def __init__(self, tenant_id):
-        super().__init__(settings.BK_APP_CODE, settings.BK_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY)
+        super().__init__(
+            settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY
+        )
         self.tenant_id = tenant_id
 
     def _call_api(self, http_func, host, path, data, headers, timeout=None):
@@ -54,13 +56,13 @@ def _make_client(tenant_id, factory):
         if factory is Client:
             return client
         # Only replace the transport on this IAM instance. No shared SDK or thread-local state.
-        iam = IAM(settings.BK_APP_CODE, settings.BK_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY)
+        iam = IAM(settings.IAM_V3_APP_CODE, settings.IAM_V3_APP_SECRET, bk_apigateway_url=settings.IAM_V3_GATEWAY)
         iam._client = client
         return iam
     # BK_IAM_SKIP only controls registration. Never construct DummyIAM.
     return factory(
-        settings.BK_APP_CODE,
-        settings.BK_APP_SECRET,
+        settings.IAM_V3_APP_CODE,
+        settings.IAM_V3_APP_SECRET,
         bk_apigateway_url=settings.IAM_V3_GATEWAY,
         bk_iam_host=settings.IAM_V3_INNER_HOST,
         bk_paas_host=settings.BK_PAAS_ESB_HOST,
