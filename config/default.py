@@ -176,14 +176,16 @@ MIDDLEWARE += (
     "gcloud.utils.middleware.ApiGatewayJWTUserMiddleware",
 )
 
-# blueapps 4.16rc6 sends the legacy default tenant for a global application,
-# which makes bk-login reject valid multi-tenant tokens in this deployment.
-AUTHENTICATION_BACKENDS = tuple(
-    backend for backend in AUTHENTICATION_BACKENDS if backend != "blueapps.account.backends.UserBackend"
-) + (
-    "gcloud.utils.token_backend.TenantAwareTokenBackend",
-    "gcloud.utils.middleware.CustomUserModelBackend",
-)
+
+def resolve_authentication_backends(backends, run_ver):
+    # 只有 open 站点使用 bk_token，需要按应用租户校验。其他站点保留框架的登录方式和会话路径。
+    if run_ver == "open":
+        token_backend = "gcloud.utils.token_backend.TenantAwareTokenBackend"
+        backends = tuple(token_backend if b == "blueapps.account.backends.UserBackend" else b for b in backends)
+    return backends + ("gcloud.utils.middleware.CustomUserModelBackend",)
+
+
+AUTHENTICATION_BACKENDS = resolve_authentication_backends(AUTHENTICATION_BACKENDS, env.RUN_VER)
 
 ENABLE_IPV6 = env.ENABLE_IPV6
 # paasv3 和 开启了ipv6 才会尝试加载 BK_API_URL_TMPL 这个变量
