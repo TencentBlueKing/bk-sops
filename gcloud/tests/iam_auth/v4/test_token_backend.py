@@ -1,13 +1,17 @@
 import json
 from unittest import mock
 
+from blueapps.account.components.bk_ticket.backends import TicketBackend
+from blueapps.account.components.bk_ticket.middlewares import LoginRequiredMiddleware as TicketLoginMiddleware
 from blueapps.account.components.bk_token.middlewares import LoginRequiredMiddleware
+from blueapps.conf.default_settings import AUTHENTICATION_BACKENDS as BLUEAPPS_BACKENDS
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
+from config.default import resolve_authentication_backends
 from gcloud.core.middlewares import TenantMiddleware
 from gcloud.core.utils.sites.open.tenant_tools import get_current_tenant_id
 from gcloud.iam_auth import IAMMeta, PermissionCheck, PermissionService
@@ -94,6 +98,51 @@ class TokenUserinfoTest(SimpleTestCase):
 
         self.assertTrue(user.is_superuser)
         self.assertTrue(user.is_staff)
+
+
+class SiteBackendTest(SimpleTestCase):
+    def test_non_token_sites_keep_framework_backends_in_order(self):
+        for site in ("ieod", "tencent"):
+            with self.subTest(site=site):
+                self.assertEqual(
+                    resolve_authentication_backends(BLUEAPPS_BACKENDS, site),
+                    BLUEAPPS_BACKENDS + ("gcloud.utils.middleware.CustomUserModelBackend",),
+                )
+
+
+@override_settings(AUTHENTICATION_BACKENDS=resolve_authentication_backends(BLUEAPPS_BACKENDS, "ieod"))
+class TicketLoginTest(TestCase):
+    def setUp(self):
+        # 本地测试默认使用 open 站点，模拟 BlueApps 在 ieod 站点解析出的认证类。
+        self.enterContext(mock.patch("blueapps.account.backends.UserBackend", TicketBackend))
+        self.verify = self.enterContext(mock.patch.object(TicketBackend, "verify_bk_ticket"))
+
+    def test_ticket_login_and_session_reuse(self):
+        self.verify.return_value = True, {"username": "ticket-user", "avatar_url": ""}
+        login = TicketLoginMiddleware(lambda req: None)
+        session_key = None
+        for _ in range(2):
+            request = RequestFactory().get("/")
+            request.COOKIES["bk_ticket"] = "test-ticket"
+            if session_key:
+                request.COOKIES[settings.SESSION_COOKIE_NAME] = session_key
+            SessionMiddleware(lambda req: None).process_request(request)
+            AuthenticationMiddleware(lambda req: None).process_request(request)
+            self.assertIsNotNone(login.authenticate(request))
+            self.assertEqual(request.user.username, "ticket-user")
+            if session_key:
+                self.verify.assert_not_called()
+                self.assertEqual(request.session.session_key, session_key)
+            else:
+                self.verify.assert_called()
+                self.verify.reset_mock()
+            request.session.save()
+            session_key = request.session.session_key
+
+    def test_rejected_ticket_does_not_login(self):
+        self.verify.return_value = False, {}
+        self.assertIsNone(authenticate(request=RequestFactory().get("/"), bk_ticket="invalid"))
+        self.verify.assert_called_once()
 
 
 @override_settings(
