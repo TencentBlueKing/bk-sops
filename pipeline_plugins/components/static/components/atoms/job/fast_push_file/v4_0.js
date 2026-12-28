@@ -427,6 +427,19 @@
             }
         },
         {
+            tag_code: "retry_failed_ips",
+            type: "radio",
+            attrs: {
+                name: gettext("失败 IP 自动重试"),
+                hookable: false,
+                items: [
+                    {value: "off", name: gettext("关闭")},
+                    {value: "on", name: gettext("开启（最多重试 3 次）")},
+                ],
+                default: "off",
+            }
+        },
+        {
             tag_code: "job_rolling_config",
             type: "combine",
             attrs: {
@@ -546,7 +559,6 @@
                                 {text: gettext('默认（执行失败则暂停）'), value: 1},
                                 {text: gettext('忽略失败，自动滚动下一批'), value: 2},
                                 {text: gettext('不自动，每批次都人工确认'), value: 3},
-                                {text: gettext('按失败ip重试三次'), value: 4},
                             ]
                         },
                         events: [
@@ -581,4 +593,3 @@
         }
     ]
 })();
-
