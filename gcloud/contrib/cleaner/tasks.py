@@ -20,10 +20,10 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from pipeline.contrib.periodic_task.models import PeriodicTaskHistory
-from pipeline.contrib.statistics.models import ComponentExecuteData
 from pipeline.models import PipelineInstance
 
 from gcloud.analysis_statistics.models import TaskflowExecutedNodeStatistics, TaskflowStatistics
+from gcloud.analysis_statistics.trace_context import without_trace_context
 from gcloud.contrib.cleaner.models import ArchivedTaskInstance
 from gcloud.contrib.cleaner.pipeline.bamboo_engine_tasks import get_clean_pipeline_instance_data
 from gcloud.contrib.cleaner.signals import pre_delete_pipeline_instance_data
@@ -323,7 +323,7 @@ def archive_expired_v2_task_data():
                 snapshot_id=task.pipeline_instance.snapshot_id,
                 current_flow=task.current_flow,
                 is_deleted=task.is_deleted,
-                extra_info=task.extra_info,
+                extra_info=without_trace_context(task.extra_info),
             )
             for task in tasks
         ]
@@ -381,7 +381,6 @@ def clear_statistics_info():
                 "time_field": "instance_create_time",
                 "order_field": "instance_create_time",
             },
-            {"model": ComponentExecuteData, "time_field": "archived_time", "order_field": "id"},
         ]
         for data in data_to_clean:
             model = data["model"]

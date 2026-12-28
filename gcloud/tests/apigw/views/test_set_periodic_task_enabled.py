@@ -15,6 +15,7 @@ specific language governing permissions and limitations under the License.
 import ujson as json
 from django.test import override_settings
 
+from gcloud import err_code
 from gcloud.contrib.audit.instances import AuditSnapshot
 from gcloud.periodictask.models import PeriodicTask
 from gcloud.tests.mock import *  # noqa
@@ -62,6 +63,27 @@ class SetPeriodicTaskEnabledAPITest(APITest):
 
             self.assertTrue(data["result"], msg=data)
             self.assertEqual(data["data"], {"enabled": task.enabled})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID))
+    def test_enabled_requires_explicit_boolean(self, get_project):
+        url = self.url().format(task_id=TEST_PERIODIC_TASK_ID, project_id=TEST_PROJECT_ID)
+        with mock.patch(PERIODIC_TASK_GET) as get_task, mock.patch(
+            "gcloud.apigw.views.set_periodic_task_enabled.bk_audit_add_event_on_commit"
+        ) as audit:
+            for payload in [{}, [], None, {"enabled": None}, {"enabled": "false"}, {"enabled": 0}, {"enabled": 1}]:
+                with self.subTest(payload=payload):
+                    response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
+                    data = json.loads(response.content)
+                    self.assertFalse(data["result"])
+                    self.assertEqual(data["code"], err_code.REQUEST_PARAM_INVALID.code)
+            get_task.assert_not_called()
+            audit.assert_not_called()
+
+            task = get_task.return_value = MockPeriodicTask(enabled=False)
+            response = self.client.post(url, data=json.dumps({"enabled": False}), content_type="application/json")
+            self.assertTrue(json.loads(response.content)["result"])
+            task.set_enabled.assert_called_once_with(False)
+            audit.assert_called_once()
 
     @mock.patch(PERIODIC_TASK_GET, MagicMock(side_effect=PeriodicTask.DoesNotExist))
     def test_set_periodic_task_enabled__task_does_not_exist(self):

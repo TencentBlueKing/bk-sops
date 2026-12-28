@@ -18,12 +18,8 @@ from django.db import models, transaction
 from django_celery_beat.models import ClockedSchedule as DjangoCeleryBeatClockedSchedule
 from django_celery_beat.models import PeriodicTask as DjangoCeleryBeatPeriodicTask
 
-from gcloud.constants import (
-    CLOCKED_TASK_NOT_STARTED,
-    CLOCKED_TASK_STATE,
-    PROJECT,
-    TEMPLATE_SOURCE,
-)
+from gcloud.analysis_statistics.trace_context import CONTEXT_KEY
+from gcloud.constants import CLOCKED_TASK_NOT_STARTED, CLOCKED_TASK_STATE, PROJECT, TEMPLATE_SOURCE
 from gcloud.core.models import Project, StaffGroupSet
 from gcloud.shortcuts.cmdb import get_business_group_members
 from gcloud.utils.unique import uniqid
@@ -62,6 +58,9 @@ class ClockedTaskManager(models.Manager):
                 **extra_data,
             )
             clocked_task_kwargs = {"clocked_task_id": task.id}
+            # 预约参数会展示给用户并随模板导出。仅在内部调度消息中携带调用来源。
+            if CONTEXT_KEY in kwargs:
+                clocked_task_kwargs[CONTEXT_KEY] = kwargs[CONTEXT_KEY]
             clocked_task = DjangoCeleryBeatPeriodicTask.objects.create(
                 clocked=clocked,
                 name=task_name + uniqid(),

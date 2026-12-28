@@ -115,7 +115,7 @@ class StartTaskAPITest(APITest):
 
             self.assertEqual(data, assert_return)
 
-    @override_settings(ENABLE_BK_AUDIT=True)
+    @override_settings(ENABLE_BK_AUDIT=True, TASK_EXECUTION_TRACE_ENABLED=True)
     @mock.patch(
         PROJECT_GET,
         MagicMock(
@@ -145,12 +145,15 @@ class StartTaskAPITest(APITest):
                         path=self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID),
                         data=json.dumps({}),
                         content_type="application/json",
+                        HTTP_TRACEPARENT="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
                         HTTP_BK_APP_CODE=TEST_APP_CODE,
                     )
 
         data = json.loads(response.content)
         self.assertTrue(data["result"], msg=data)
         prepare_and_start_task.apply_async.assert_called_once()
+        headers = prepare_and_start_task.apply_async.call_args[1]["headers"]
+        self.assertEqual(headers["sops_start_context"]["trace_id"], "a" * 32)
         add_event.assert_called_once_with(
             username="",
             action_id="task_operate",

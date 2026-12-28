@@ -108,7 +108,8 @@ Query a task or task node execution status
 |  skip       |    bool      |      skipped or not when the task node is failed    |
 |  retry      |    int       |      retry or skip times of a task node   |
 |  start_time |    string    |      start time   |
-|  finish_time|    string    |      finish time    |
+|  finish_time | string | Finish time. For a revoked root task, the recorded task finish time is used when the engine has no end time. A subprocess only reports its own finish time. |
+|  elapsed_time | int | Elapsed time in seconds. For a revoked root task, the duration ends at the task finish time. |
 |  children   |    dict      |      task detail of children nodes, details are described below   |
 |  name   |    string      |      node name   |
 |  ex_data  |  dict  | key is the failed node ID，value is the corresponding exception data |

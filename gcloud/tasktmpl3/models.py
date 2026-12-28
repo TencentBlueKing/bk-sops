@@ -438,7 +438,9 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
         return export_data
 
     def import_operation_check(self, template_data, project_id):
-        data = super(TaskTemplateManager, self).import_operation_check(template_data)
+        data = super(TaskTemplateManager, self).import_operation_check(
+            template_data, version_scope={"project_id": project_id}
+        )
 
         template = template_data["template"]
 
@@ -449,7 +451,7 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
         is_across_override = relate_project_ids and relate_project_ids[0] != int(project_id)
         has_common_template = not all([tmpl.get("project_id") for _, tmpl in list(template_data["template"].items())])
 
-        can_override = not (is_multiple_relate or is_across_override or has_common_template)
+        can_override = data["can_override"] and not (is_multiple_relate or is_across_override or has_common_template)
 
         # 以文件中设定的禁止覆盖设定为最高优先级
         if template_data.get("override_forbidden", False):
@@ -476,9 +478,9 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
         for clocked_task in templates_data.get("clocked_tasks") or []:
             clocked_task["project_id"] = project_id
 
-    def import_templates(self, template_data, override, project_id, operator=None):
+    def import_templates(self, template_data, override, project_id, operator=None, check_info=None):
         project = Project.objects.get(id=project_id)
-        check_info = self.import_operation_check(template_data, project_id)
+        check_info = check_info or self.import_operation_check(template_data, project_id)
         # reset biz_cc_id select in templates
         self._reset_biz_selector_value(template_data, project.bk_biz_id)
         # 替换导出数据中的 project_id
@@ -505,6 +507,7 @@ class TaskTemplateManager(BaseTemplateManager, ClassificationCountMixin):
 
         return super(TaskTemplateManager, self)._perform_import(
             template_data=template_data,
+            version_scope={"project_id": project_id},
             check_info=check_info,
             override=override,
             defaults_getter=defaults_getter,

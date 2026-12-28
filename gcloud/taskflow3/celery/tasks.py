@@ -60,8 +60,8 @@ def send_taskflow_message(task_id, msg_type, node_name=""):
         logger.info("send_taskflow_message[taskflow_id=%s] task finished" % task_id)
 
 
-@task
-def prepare_and_start_task(task_id, project_id, username):
+@task(bind=True)
+def prepare_and_start_task(self, task_id, project_id, username):
     try:
         task = TaskFlowInstance.objects.get(id=task_id, project_id=project_id)
     except TaskFlowInstance.DoesNotExist:
@@ -76,7 +76,13 @@ def prepare_and_start_task(task_id, project_id, username):
         project_id=task.project.id,
         call_from=CallFrom.BACKEND.value,
     ):
+        # Celery 4.4 协议 2 在 Worker 中将自定义消息头展开到 request，直接 apply 则保留 headers。
+        starter = self.request.get("sops_start_context") or (self.request.headers or {}).get("sops_start_context")
         result = task.task_action("start", username)
+        if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
+            from gcloud.analysis_statistics.trace_context import record_start
+
+            record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(
                 task_id, project_id, result
@@ -410,7 +416,13 @@ def async_node_callback_retry(
 
 @task
 def ai_analysis_notify(
-    bk_biz_id: str, task_id: str, executor: str, receivers: str, msg_type: str, ai_analysis_notify_types: dict
+    bk_biz_id: str,
+    task_id: str,
+    executor: str,
+    receivers: str,
+    msg_type: str,
+    ai_analysis_notify_types: dict,
+    username: str,
 ):
     """
     AI分析通知任务 个人通知
@@ -423,7 +435,7 @@ def ai_analysis_notify(
             f"[ai_analysis_notify] start processing, bk_biz_id: {bk_biz_id}, task_id: {task_id}, msg_type: {msg_type}"
         )
 
-        task_summary, task_error_analysis = get_ai_analysis_report(bk_biz_id, task_id, msg_type)
+        task_summary, task_error_analysis = get_ai_analysis_report(bk_biz_id, task_id, msg_type, username)
 
         if msg_type == ATOM_FAILED and task_error_analysis and task_summary:
 
@@ -472,7 +484,7 @@ def ai_analysis_notify(
 
 
 @task
-def ai_analysis_notify_group_chat(bk_biz_id: str, task_id: str, ai_notify_group: dict, msg_type: str):
+def ai_analysis_notify_group_chat(bk_biz_id: str, task_id: str, ai_notify_group: dict, msg_type: str, username: str):
     """
     AI分析通知任务 群聊通知
     """
@@ -491,7 +503,7 @@ def ai_analysis_notify_group_chat(bk_biz_id: str, task_id: str, ai_notify_group:
             )
             return
 
-        task_summary, task_error_analysis = get_ai_analysis_report(bk_biz_id, task_id, msg_type)
+        task_summary, task_error_analysis = get_ai_analysis_report(bk_biz_id, task_id, msg_type, username)
 
         # 消息发送
         if msg_type == ATOM_FAILED:
@@ -532,14 +544,14 @@ def ai_analysis_notify_group_chat(bk_biz_id: str, task_id: str, ai_notify_group:
         )
 
 
-def get_ai_analysis_report(bk_biz_id: str, task_id: str, msg_type: str) -> tuple:
+def get_ai_analysis_report(bk_biz_id: str, task_id: str, msg_type: str, username: str) -> tuple:
     """
     AI分析报告
     """
 
     task_summary = None
     task_error_analysis = None
-    bk_sops_agent_client = BKSopsAgentClient(env.BK_SOPS_AGENT_HOST, AgentRequestType.PLUGIN)
+    bk_sops_agent_client = BKSopsAgentClient(env.AI_SOPS_AGENT_URL, AgentRequestType.USER, username)
 
     if msg_type == ATOM_FAILED:
         task_summary = bk_sops_agent_client.summarize_task_execution(bk_biz_id, task_id)

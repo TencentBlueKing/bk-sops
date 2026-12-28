@@ -42,8 +42,19 @@ class YamlSchemaConverter(BaseSchemaConverter):
         "description": "",
     }
     NODE_NECESSARY_FIELDS = {
-        "ServiceActivity": ["id", "type", "name", "component", "auto_retry"],
-        "SubProcess": ["id", "type", "name", "template_id"],
+        "ServiceActivity": [
+            "id",
+            "type",
+            "name",
+            "component",
+            "auto_retry",
+            "stage_name",
+            "ignore_error",
+            "can_retry",
+            "can_skip",
+            "timeout_config",
+        ],
+        "SubProcess": ["id", "type", "name", "template_id", "always_use_latest"],
         "EmptyEndEvent": ["id", "type"],
         "EmptyStartEvent": ["id", "type"],
         "ExclusiveGateway": ["id", "type", "conditions"],
@@ -60,11 +71,8 @@ class YamlSchemaConverter(BaseSchemaConverter):
             "retryable": True,
             "skippable": True,
             "stage_name": "",
-            "auto_retry": {
-                "enable": False,
-                "times": 0,
-                "interval": 0,
-            },
+            "auto_retry": {"enable": False, "times": 0, "interval": 0},
+            "timeout_config": {"enable": False, "seconds": 10, "action": "forced_fail"},
         },
         "SubProcess": {
             "error_ignorable": False,
@@ -75,6 +83,7 @@ class YamlSchemaConverter(BaseSchemaConverter):
             "isSkipped": True,
             "stage_name": "",
             "hooked_constants": [],
+            "always_use_latest": False,
         },
         "Gateway": {"labels": [], "name": ""},
     }
@@ -107,8 +116,11 @@ class YamlSchemaConverter(BaseSchemaConverter):
         "show_type": "show",
         "value": "",
         "source_tag": "",
+        "is_condition_hide": "false",
+        "pre_render_mako": False,
+        "hide_condition": [],
     }
-    CONSTANT_EXPORT_OPTION_FIELD = ["plugin_code"]
+    CONSTANT_EXPORT_OPTION_FIELD = ["plugin_code", "is_condition_hide", "pre_render_mako"]
     YAML_DOC_SCHEMA = {
         "type": "object",
         "required": ["meta", "spec", "schema_version"],
@@ -128,9 +140,7 @@ class YamlSchemaConverter(BaseSchemaConverter):
                 template_id = yaml_doc["meta"].get("id")
                 yaml_data[template_id] = yaml_doc
         except jsonschema.ValidationError as e:
-            message = _(
-                f"Yaml数据格式校验失败: Yaml文件解析异常, 可能内容不合法. 请重试或联系管理员处理. {e} | validate_data"
-            )
+            message = _(f"Yaml数据格式校验失败: Yaml文件解析异常, 可能内容不合法. 请重试或联系管理员处理. {e} | validate_data")
             logger.error(message)
             return {"result": False, "data": yaml_data, "message": message}
         # 检查流程间是否有环引用的情况
@@ -157,21 +167,26 @@ class YamlSchemaConverter(BaseSchemaConverter):
                 missing_fields = set(self.NODE_NECESSARY_FIELDS[node["type"]]) - set(node.keys())
                 if missing_fields:
                     node_defaults = self.NODE_DEFAULT_FIELD_VALUE.get(node["type"], {})
+                    yaml_to_raw = {yaml_field: raw_field for raw_field, yaml_field in self.NODE_FIELD_MAPPING.items()}
                     filled_fields = set()
 
                     for field in missing_fields:
-                        if field in node_defaults:
+                        source_field = yaml_to_raw.get(field, field)
+                        if source_field in node:
+                            # 已有原始字段名时优先沿用其值，避免默认值覆盖用户配置
+                            node[field] = node[source_field]
+                            filled_fields.add(field)
+                        elif source_field in node_defaults:
+                            node[field] = node_defaults[source_field]
+                            filled_fields.add(field)
+                        elif field in node_defaults:
                             node[field] = node_defaults[field]
                             filled_fields.add(field)
 
                     missing_fields -= filled_fields
 
                     if missing_fields:
-                        error.append(
-                            "节点{}所属的节点类型{}需缺少必须字段：{}".format(
-                                node["id"], node["type"], sorted(missing_fields)
-                            )
-                        )
+                        error.append("节点{}所属的节点类型{}需缺少必须字段：{}".format(node["id"], node["type"], sorted(missing_fields)))
                         continue
                 if node["type"] in ["ExclusiveGateway", "ConditionalParallelGateway"]:
                     for condition in node["conditions"].keys():
@@ -339,9 +354,7 @@ class YamlSchemaConverter(BaseSchemaConverter):
                     if template_id not in external_constants_cache:
                         raise ValueError(
                             "SubProcess references template_id '{}' which was not found or does not belong "
-                            "to the current project. Please verify the template_id is correct.".format(
-                                template_id
-                            )
+                            "to the current project. Please verify the template_id is correct.".format(template_id)
                         )
                     constants = external_constants_cache[template_id]
                 constants = copy.deepcopy(constants)
@@ -715,11 +728,21 @@ class YamlSchemaConverter(BaseSchemaConverter):
     def _convert_node(self, node: dict, param_constants: dict):
         """将节点数据从原始字段转换为YAML字段"""
         converted_node = {}
+        yaml_to_raw = {yaml_field: raw_field for raw_field, yaml_field in self.NODE_FIELD_MAPPING.items()}
         for field in self.NODE_NECESSARY_FIELDS.get(node["type"], []):
             converted_field = field if field not in self.NODE_FIELD_MAPPING else self.NODE_FIELD_MAPPING[field]
-            converted_node[converted_field] = (
-                node[field] if field in node else self.NODE_DEFAULT_FIELD_VALUE[node["type"]].get(field, "")
-            )
+            # field 既可能是原始字段名，也可能是映射后字段名，统一回源到原始字段名去 node 中取值
+            source_field = yaml_to_raw.get(field, field)
+            default_value = self.NODE_DEFAULT_FIELD_VALUE.get(node["type"], {})
+            if source_field in node:
+                converted_node[converted_field] = node[source_field]
+            elif converted_field in node:
+                # 兼容 node 中已经是映射后名的情况
+                converted_node[converted_field] = node[converted_field]
+            elif field in node:
+                converted_node[converted_field] = node[field]
+            else:
+                converted_node[converted_field] = default_value.get(source_field, default_value.get(field, ""))
         if node["type"] == "ServiceActivity":
             # 处理component和outputs
             component_data = converted_node["component"]["data"]
@@ -792,11 +815,28 @@ class YamlSchemaConverter(BaseSchemaConverter):
                     elif field == "source_tag":
                         if not constant["custom_type"]:
                             cur_constant["source_tag"] = value
+                    elif field == "is_condition_hide" and "hide_condition" in constant:
+                        cur_constant["hide_condition"] = constant["hide_condition"]
                     else:
                         cur_constant[field] = value
                 if field in self.CONSTANT_EXPORT_OPTION_FIELD and value:
                     cur_constant[field] = value
         return converted_constants, param_constants
+
+    @staticmethod
+    def _has_cycle(nodes: dict) -> bool:
+        """用拓扑排序判环，只更新入度副本，保留原有节点和分支顺序。"""
+        in_degree = {node_id: len(node["last"]) for node_id, node in nodes.items()}
+        ready = [node_id for node_id, degree in in_degree.items() if degree == 0]
+        processed = 0
+        while ready:
+            node_id = ready.pop()
+            processed += 1
+            for next_id in nodes[node_id]["next"]:
+                in_degree[next_id] -= 1
+                if in_degree[next_id] == 0:
+                    ready.append(next_id)
+        return processed != len(nodes)
 
     @staticmethod
     def _remove_loop_by_bfs(nodes: dict, start_node_id: str):
@@ -824,8 +864,9 @@ class YamlSchemaConverter(BaseSchemaConverter):
 
     def _calculate_nodes_orders(self, nodes: dict, start_node_id: str):
         """根据节点关系计算出可读性较强的节点顺序列表，考虑分支情况和带环情况"""
-        # 先去除可能成环的边
-        nodes = self._remove_loop_by_bfs(nodes, start_node_id)
+        # 无环流程跳过逐路径去环，避免分支反复汇聚时复制大量路径。
+        if self._has_cycle(nodes):
+            nodes = self._remove_loop_by_bfs(nodes, start_node_id)
         multi_next_node_stack = []
         cur_node_id = start_node_id
         ordered_node_ids = []

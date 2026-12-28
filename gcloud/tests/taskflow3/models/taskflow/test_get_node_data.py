@@ -12,18 +12,17 @@ specific language governing permissions and limitations under the License.
 """
 
 from django.test import TestCase
+from pipeline.models import PipelineInstance
 
 from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
-from pipeline.models import PipelineInstance
-
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 
 
 class GetNodeDataTestCase(TestCase):
     def test_node_does_not_exist(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.has_node = MagicMock(return_value=False)
 
@@ -32,12 +31,11 @@ class GetNodeDataTestCase(TestCase):
         self.assertEqual(data["code"], err_code.REQUEST_PARAM_INVALID.code)
 
     def test_success(self):
-        taskflow = TaskFlowInstance()
+        taskflow = TaskFlowInstance(pipeline_instance=PipelineInstance(execution_snapshot_id=1))
         taskflow.id = 1
         taskflow.engine_ver = 2
         taskflow.has_node = MagicMock(return_value=True)
         taskflow.project_id = 3
-        taskflow.pipeline_instance = PipelineInstance()
         dispatcher = MagicMock()
         get_node_data_return = {"code": 0, "data": {"data": "data"}, "message": "", "result": True}
         dispatcher.get_node_data = MagicMock(return_value=get_node_data_return)

@@ -10,13 +10,22 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+from datetime import datetime
+
 from apigw_manager.apigw.decorators import apigw_require
+from bamboo_engine import states
 from blueapps.account.decorators import login_exempt
 from cachetools import TTLCache
 from django.views.decorators.http import require_GET
+from pipeline.engine.utils import calculate_elapsed_time
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.utils import BucketTTLCache, api_bucket_and_key, bucket_cached
 from gcloud.apigw.views.utils import logger
 from gcloud.iam_auth.intercept import iam_intercept
@@ -40,7 +49,7 @@ def cache_decisioner(key, value):
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw()
+@compact_apigw_response()
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -77,23 +86,28 @@ def get_task_status(request, task_id, project_id):
         return result
 
     # add node name
-    if "name" not in result["data"]:
-        try:
-            add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"].get("children", {}))
-        except Exception as e:
-            message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
-            logger.exception(message)
-            return {
-                "result": False,
-                "message": message,
-                "code": err_code.UNKNOWN_ERROR.code,
-            }
+    if "name" not in result["data"] and result["data"].get("children"):
+        if task.pipeline_instance.execution_snapshot_id is not None:
+            try:
+                add_node_name_to_status_tree(task.pipeline_instance.execution_data, result["data"]["children"])
+            except Exception as e:
+                message = "task[id={task_id}] add node name error: {error}".format(task_id=task_id, error=e)
+                logger.exception(message)
+                return {
+                    "result": False,
+                    "message": message,
+                    "code": err_code.UNKNOWN_ERROR.code,
+                }
 
     if with_failed_node_info:
         try:
-            status_tree, root_pipeline_id = result["data"], result["data"]["id"]
-            failed_node_ids = extract_failed_nodes(status_tree)
-            failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            status_tree = result["data"]
+            root_pipeline_id = status_tree.get("id")
+            if root_pipeline_id:
+                failed_node_ids = extract_failed_nodes(status_tree)
+                failed_node_info = get_failed_nodes_info(root_pipeline_id, failed_node_ids)
+            else:
+                failed_node_info = {}
             result["data"]["failed_node_info"] = failed_node_info
         except Exception as e:
             logger.error(
@@ -109,10 +123,14 @@ def get_task_status(request, task_id, project_id):
                 "code": err_code.UNKNOWN_ERROR.code,
             }
 
-    result["data"]["name"] = task.name
+    status = result["data"]
+    status["name"] = task.name
 
-    # result 从引擎取的 archived_time，如果任务终止则没有finish_time，使用task.finish_time兜底
-    if result["data"].get("finish_time") is None and task.finish_time:
-        result["data"]["finish_time"] = format_datetime(task.finish_time)
+    # 终止时引擎可能缺少归档时间。根任务的结束时间不能用于子流程。
+    if not subprocess_id and status["state"] == states.REVOKED and not status.get("finish_time") and task.finish_time:
+        status["finish_time"] = format_datetime(task.finish_time)
+        if status.get("start_time"):
+            start_time = datetime.strptime(status["start_time"], "%Y-%m-%d %H:%M:%S %z")
+            status["elapsed_time"] = calculate_elapsed_time(start_time, task.finish_time.replace(microsecond=0))
 
     return result

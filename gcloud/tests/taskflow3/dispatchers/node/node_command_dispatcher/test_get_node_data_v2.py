@@ -152,6 +152,7 @@ class GetNodeDataV2TestCase(TestCase):
         preview_pipeline = preview_node_inputs_result.call_args[1]["pipeline"]
         self.assertEqual(set(preview_pipeline["activities"]), {dispatcher.node_id})
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs={},
             component_code=component_code,
             pipeline_instance=pipeline_instance,
@@ -329,6 +330,7 @@ class GetNodeDataV2TestCase(TestCase):
         bamboo_api.get_execution_data.assert_called_once_with(runtime=runtime, node_id=dispatcher.node_id)
         bamboo_api.preview_node_inputs.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs={"outputs": {}},
             component_code=component_code,
             pipeline_instance=pipeline_instance,
@@ -387,6 +389,7 @@ class GetNodeDataV2TestCase(TestCase):
         bamboo_api.get_execution_data.assert_called_once_with(runtime=runtime, node_id=dispatcher.node_id)
         bamboo_api.preview_node_inputs.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs={"outputs": {}},
             component_code=component_code,
             pipeline_instance=pipeline_instance,
@@ -497,6 +500,7 @@ class GetNodeDataV2TestCase(TestCase):
         bamboo_api.get_node_histories.assert_called_once_with(runtime=runtime, node_id=dispatcher.node_id, loop=loop)
         bamboo_api.preview_node_inputs.assert_not_called()
         dispatcher._format_outputs.assert_called_once_with(
+            node_info=dispatcher._get_node_info.return_value,
             outputs={"outputs": {}},
             component_code=component_code,
             pipeline_instance=pipeline_instance,

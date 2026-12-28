@@ -49,7 +49,11 @@ class BuiltinCatalogService:
         service = component_cls.bound_service()
         input_format = service.inputs_format()
         meta["inputs"] = convert_component_io(input_format)
-        meta["outputs"] = convert_component_io(service.outputs_format())
+        meta["outputs"] = convert_component_io(service.outputs_format(), include_schema=True)
+        meta["output_schema"] = {
+            "type": "object",
+            "properties": {field["key"]: field["schema"] for field in meta["outputs"]},
+        }
         meta["forms"] = build_component_forms(component_cls)
         form_schema = build_builtin_form_schema(code, input_format)
         if form_schema is not None:

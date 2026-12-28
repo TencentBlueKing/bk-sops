@@ -12,9 +12,9 @@ specific language governing permissions and limitations under the License.
 """
 import logging
 
-from iam import Request, MultiActionRequest, Subject, Action
+from iam import Action, MultiActionRequest, Request, Resource, Subject
 from iam.contrib.http import HTTP_AUTH_FORBIDDEN_CODE
-from iam.exceptions import MultiAuthFailedException, AuthFailedException, RawAuthFailedException
+from iam.exceptions import AuthFailedException, MultiAuthFailedException, RawAuthFailedException
 from iam.shortcuts import allow_or_raise_auth_failed
 
 from gcloud.core.models import Project
@@ -22,7 +22,6 @@ from gcloud.core.models import Project
 from . import res_factory
 from .conf import IAMMeta
 from .shortcuts import get_iam_client
-
 
 logger = logging.getLogger("root")
 iam = get_iam_client()
@@ -59,6 +58,14 @@ def get_flow_allowed_actions_for_user(username, actions, flow_id_list):
     )
 
 
+class _CommonFlowResources(list):
+    # bk-iam 1.2.0 正常分支遍历 [Resource]，空策略分支却直接读取这组资源的 id。
+    # 每组只有一个公共流程，兼容两种访问方式并保留 SDK 的批量鉴权和异常处理。
+    @property
+    def id(self):
+        return self[0].id
+
+
 def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_list):
     resources_list = res_factory.resources_list_for_common_flows(common_flow_id_list)
 
@@ -69,8 +76,61 @@ def get_common_flow_allowed_actions_for_user(username, actions, common_flow_id_l
         username,
         IAMMeta.SYSTEM_ID,
         actions,
-        resources_list,
+        [_CommonFlowResources(group) for group in resources_list],
     )
+
+
+def get_allowed_common_template_ids(
+    username, project_id, common_template_ids, common_flow_action, *, for_gateway=False
+):
+    if not project_id:
+        return []
+    iam = get_iam_client()
+    system = IAMMeta.SYSTEM_ID
+
+    # V3 的批量接口只支持同类资源。网关列表复用同一动作的策略，逐对计算公共流程和项目权限。
+    check = getattr(iam, "is_allowed_with_policy_cache", iam.is_allowed) if for_gateway else iam.is_allowed
+    allowed_template_ids = []
+    for template_id in common_template_ids:
+        resource = [
+            Resource(system, IAMMeta.COMMON_FLOW_RESOURCE, str(template_id), {}),
+            Resource(system, IAMMeta.PROJECT_RESOURCE, str(project_id), {}),
+        ]
+        try:
+            is_allow = check(
+                Request(
+                    system=system,
+                    subject=Subject("user", username),
+                    action=common_flow_action,
+                    resources=resource,
+                    environment=None,
+                )
+            )
+        except Exception as e:
+            # 网关要区分 IAM 故障和正常拒绝，Web 列表沿用原有的降级行为。
+            if for_gateway:
+                raise
+            logger.exception(f"[iam_is_allowed]: {e}")
+            is_allow = False
+        if is_allow:
+            allowed_template_ids.append(template_id)
+
+    return allowed_template_ids
+
+
+def get_common_flow_allowed_actions_for_user_and_project(username, actions, common_flow_id_list, project_id):
+    paired_actions = (IAMMeta.COMMON_FLOW_CREATE_TASK_ACTION, IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION)
+    result = get_common_flow_allowed_actions_for_user(
+        username, [action for action in actions if action not in paired_actions], common_flow_id_list
+    )
+    for action in paired_actions:
+        if action in actions:
+            allowed_ids = get_allowed_common_template_ids(
+                username, project_id, common_flow_id_list, Action(action), for_gateway=True
+            )
+            for template_id in allowed_ids:
+                result.setdefault(str(template_id), {})[action] = True
+    return result
 
 
 def get_mini_app_allowed_actions_for_user(username, actions, mini_app_id_list):

@@ -697,7 +697,15 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
                 constant["meta"] = deepcopy(constant)
                 # 下拉框类型默认值字段为default，表格类型为default_text, 父流程勾选时类型为str
                 if isinstance(constant["value"], dict):
-                    constant["value"] = constant["value"].get("default") or constant["value"].get("default_text", "")
+                    default_val = constant["value"].get("default") or constant["value"].get("default_text", "")
+                    if (
+                        constant.get("custom_type") == "text_value_select"
+                        and constant["value"].get("type") == "1"
+                        and isinstance(default_val, str)
+                    ):
+                        default_val = [item.strip() for item in default_val.split(",") if item.strip()]
+
+                    constant["value"] = default_val
             if key in constants:
                 constant["value"] = constants[key]
 
@@ -970,12 +978,25 @@ class TaskFlowInstance(models.Model):
     def task_url(cls, project_id, task_id):
         return "%staskflow/execute/%s/?instance_id=%s" % (settings.APP_HOST, project_id, task_id)
 
-    def get_node_data(self, node_id, username, component_code=None, subprocess_stack=None, loop=None):
+    def _validate_node_query(self, node_id, operation):
+        # has_node 在缺少节点索引时也会读取执行快照来重建索引。
+        if self.pipeline_instance is None or self.pipeline_instance.execution_snapshot_id is None:
+            return {
+                "result": False,
+                "data": {},
+                "message": _("任务执行快照不可用"),
+                "code": err_code.UNKNOWN_ERROR.code,
+            }
         if not self.has_node(node_id):
-            message = _(f"节点状态请求失败: 任务[ID: {self.id}]中未找到节点[ID: {node_id}]. 请重试. 如持续失败可联系管理员处理 | get_node_data")
+            message = _(f"节点状态请求失败: 任务[ID: {self.id}]中未找到节点[ID: {node_id}]. 请重试. 如持续失败可联系管理员处理 | {operation}")
             logger.error(message)
-
             return {"result": False, "message": message, "data": {}, "code": err_code.REQUEST_PARAM_INVALID.code}
+        return None
+
+    def get_node_data(self, node_id, username, component_code=None, subprocess_stack=None, loop=None):
+        error = self._validate_node_query(node_id, "get_node_data")
+        if error:
+            return error
 
         dispatcher = NodeCommandDispatcher(engine_ver=self.engine_ver, node_id=node_id, taskflow_id=self.id)
         return dispatcher.get_node_data(
@@ -990,10 +1011,9 @@ class TaskFlowInstance(models.Model):
     def get_node_detail(
         self, node_id, username, component_code=None, subprocess_stack=None, loop=None, include_data=True, **kwargs
     ):
-        if not self.has_node(node_id):
-            message = _(f"节点状态请求失败: 任务[ID: {self.id}]中未找到节点[ID: {node_id}]. 请重试. 如持续失败可联系管理员处理 | get_node_detail")
-            logger.error(message)
-            return {"result": False, "message": message, "data": {}, "code": err_code.REQUEST_PARAM_INVALID.code}
+        error = self._validate_node_query(node_id, "get_node_detail")
+        if error:
+            return error
 
         dispatcher = NodeCommandDispatcher(engine_ver=self.engine_ver, node_id=node_id, taskflow_id=self.id)
 
@@ -1143,7 +1163,10 @@ class TaskFlowInstance(models.Model):
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     def clone(self, username, **kwargs):
+        from gcloud.analysis_statistics.trace_context import without_trace_context
+
         clone_pipeline = self.pipeline_instance.clone(username, **kwargs)
+        self.extra_info = without_trace_context(self.extra_info)
         self.pk = None
         self.pipeline_instance = clone_pipeline
         if "create_method" in kwargs:

@@ -13,14 +13,14 @@ specific language governing permissions and limitations under the License.
 
 
 import ujson as json
+from pipeline.models import PipelineInstance, Snapshot, TreeInfo
 
-
+from gcloud import err_code
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
 
 from .utils import APITest
-
 
 TEST_PROJECT_ID = "123"
 TEST_PROJECT_NAME = "biz name"
@@ -41,7 +41,10 @@ class GetTaskNodeDetailAPITest(APITest):
         PROJECT_GET,
         MagicMock(
             return_value=MockProject(
-                project_id=TEST_PROJECT_ID, name=TEST_PROJECT_NAME, bk_biz_id=TEST_BIZ_CC_ID, from_cmdb=True,
+                project_id=456,
+                name=TEST_PROJECT_NAME,
+                bk_biz_id=TEST_BIZ_CC_ID,
+                from_cmdb=True,
             )
         ),
     )
@@ -66,7 +69,7 @@ class GetTaskNodeDetailAPITest(APITest):
                 component_code="component_code",
                 loop=None,
                 node_id="node_id",
-                project_id="123",
+                project_id=456,
                 subprocess_stack=[1, 2, 3],
                 username="",
             )
@@ -95,3 +98,53 @@ class GetTaskNodeDetailAPITest(APITest):
         data = json.loads(response.content)
         self.assertFalse(data["result"])
         self.assertTrue("message" in data)
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=456, bk_biz_id=TEST_BIZ_CC_ID))
+    def test_history_limit(self, get_project):
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for mcp, header, limit, expected in [
+            (False, "false", "0", [1, 2, 3, 4]),
+            (False, "true", None, [2, 3, 4]),
+            (False, "true", "1", [4]),
+            (False, "true", "0", []),
+            (True, "false", "0", []),
+            (True, "true", "invalid", [2, 3, 4]),
+        ]:
+            with self.subTest(mcp=mcp, header=header, limit=limit):
+                params = {"node_id": TEST_NODE_ID, "component_code": TEST_COMPONENT_CODE}
+                if limit is not None:
+                    params["max_histories"] = limit
+                result = {"result": True, "data": {"histories": [1, 2, 3, 4], "state": "FINISHED"}}
+                task = MockTaskFlowInstance(get_node_detail_return=result)
+                with mock.patch(TASKINSTANCE_GET, return_value=task), mock.patch(
+                    "gcloud.apigw.decorators.is_mcp_request", return_value=mcp
+                ):
+                    response = self.client.get(url, params, HTTP_X_BK_SOPS_COMPACT=header)
+                self.assertEqual(response.json()["data"], {"histories": expected, "state": "FINISHED"})
+
+    @mock.patch(PROJECT_GET, return_value=MockProject(project_id=TEST_PROJECT_ID, bk_biz_id=TEST_BIZ_CC_ID))
+    @mock.patch(TASKINSTANCE_GET)
+    @mock.patch("gcloud.taskflow3.domains.dispatchers.node.bamboo_engine_api.get_children_states")
+    def test_nested_node_requires_matching_path(self, states, get_task, get_project):
+        task = get_task.return_value = TaskFlowInstance(
+            id=TEST_TASKFLOW_ID,
+            engine_ver=2,
+            pipeline_instance=PipelineInstance(
+                execution_snapshot=Snapshot(id=1), tree_info=TreeInfo(data={"node_id_set": [TEST_NODE_ID]})
+            ),
+        )
+        task.pipeline_instance.execution_snapshot.data = {
+            "start_event": {"id": "start"},
+            "end_event": {"id": "end"},
+            "activities": {"sub": {"pipeline": {"activities": {TEST_NODE_ID: {}}}}},
+            "gateways": {},
+        }
+        states.return_value = MagicMock(result=True, data={})
+        url = self.url().format(task_id=TEST_TASKFLOW_ID, project_id=TEST_PROJECT_ID)
+        for params in ({}, {"subprocess_stack": '["missing"]'}, {"subprocess_stack": "[{}]"}):
+            with self.subTest(params=params):
+                response = self.client.get(url, {"node_id": TEST_NODE_ID, **params})
+                self.assertEqual(response.status_code, 200)
+                result = json.loads(response.content)
+                self.assertFalse(result["result"])
+                self.assertEqual(result["code"], err_code.REQUEST_PARAM_INVALID.code)

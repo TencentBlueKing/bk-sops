@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 """
 import datetime
 import importlib
+import os
 import sys
 from urllib.parse import urlparse
 
@@ -88,7 +89,7 @@ INSTALLED_APPS += (
     "pipeline.variable_framework",
     "pipeline.engine",
     "pipeline.log",
-    "pipeline.contrib.statistics",
+    "gcloud.analysis_statistics.apps.HistoricalStatisticsConfig",
     "pipeline.contrib.periodic_task",
     "pipeline.contrib.external_plugins",
     "pipeline.contrib.engine_admin",
@@ -475,29 +476,173 @@ MAKO_SANDBOX_SHIELD_WORDS = [
     "__import__",
 ]
 
-# format: module_path: alias
-MAKO_SANDBOX_IMPORT_MODULES = {
-    "datetime": "datetime",
-    "re": "re",
-    "hashlib": "hashlib",
-    "random": "random",
-    "time": "time",
-    "os.path": "os.path",
-    "config.mock.mock_json": "json",
-}
+# 不再预置导入表。环境管理员通过 BKAPP_SOPS_MAKO_IMPORT_MODULES 主动配置，
+# 逗号分隔；``path:alias`` 可把模块挂到不同于路径的根名。
+# 例：datetime,datetime.datetime,re,hashlib,random,time,os.path,json
+# 或：config.mock.mock_json:json
+# 类路径（datetime.datetime）需要引擎提供 resolve_import_object，否则跳过该项。
+# 在解析对象前拒绝危险路径，避免模块导入本身的副作用；新旧引擎均执行此检查。
+_MAKO_IMPORT_DENY_ROOTS = frozenset(
+    {
+        "os",
+        "sys",
+        "subprocess",
+        "importlib",
+        "imp",
+        "runpy",
+        "operator",
+        "inspect",
+        "pickle",
+        "_pickle",
+        "cpickle",
+        "marshal",
+        "shelve",
+        "dill",
+        "ctypes",
+        "cffi",
+        "pty",
+        "platform",
+        "pydoc",
+        "code",
+        "codeop",
+        "builtins",
+        "__builtin__",
+        "gc",
+        "socket",
+        "shutil",
+        "signal",
+        "multiprocessing",
+        "threading",
+        "_thread",
+        "mmap",
+        "fcntl",
+        "resource",
+        "tempfile",
+        "pdb",
+        "bdb",
+        "trace",
+        "timeit",
+        "ast",
+        "compileall",
+        "py_compile",
+        "io",
+        "_io",
+        "http",
+        "urllib",
+        "ftplib",
+        "smtplib",
+        "xmlrpc",
+        "webbrowser",
+        "antigravity",
+    }
+)
+_MAKO_IMPORT_SAFE_SUBMODULES = frozenset({"os.path"})
 
-if env.SOPS_MAKO_IMPORT_MODULES:
-    for module_name in env.SOPS_MAKO_IMPORT_MODULES.split(","):
+try:
+    from bamboo_engine.template.sandbox import resolve_import_object as _resolve_mako_import
+
+    _HAS_RESOLVE_IMPORT_OBJECT = True
+except ImportError:
+    _HAS_RESOLVE_IMPORT_OBJECT = False
+
+    def _resolve_mako_import(mod_path):
+        return importlib.import_module(mod_path)
+
+    def _is_mako_class_path(mod_path):
+        module_path, _, class_name = mod_path.rpartition(".")
+        if not module_path:
+            return False
         try:
-            __import__(module_name)
-        except ImportError as e:
-            err = "{} module in SOPS_MAKO_IMPORT_MODULES import error: {}".format(module_name, e)
-            print(err)
-            raise ImportError(err)
-        MAKO_SANDBOX_IMPORT_MODULES[module_name] = module_name
+            return isinstance(getattr(importlib.import_module(module_path), class_name), type)
+        except (ImportError, AttributeError):
+            return False
+
+
+MAKO_SANDBOX_IMPORT_MODULES = {}
+for _raw in (getattr(env, "SOPS_MAKO_IMPORT_MODULES", "") or "").split(","):
+    _item = _raw.strip()
+    if not _item:
+        continue
+    if ":" in _item:
+        _mod_path, _alias = [part.strip() for part in _item.split(":", 1)]
+    else:
+        _mod_path = _alias = _item
+    if _mod_path not in _MAKO_IMPORT_SAFE_SUBMODULES and _mod_path.split(".", 1)[0] in _MAKO_IMPORT_DENY_ROOTS:
+        print("refuse dangerous mako import module: {} (alias={})".format(_mod_path, _alias))
+        continue
+    try:
+        _resolve_mako_import(_mod_path)
+    except (ImportError, AttributeError) as e:
+        if not _HAS_RESOLVE_IMPORT_OBJECT and _is_mako_class_path(_mod_path):
+            print(
+                "skip {} in BKAPP_SOPS_MAKO_IMPORT_MODULES: class path needs resolve_import_object ({})".format(
+                    _mod_path, e
+                )
+            )
+            continue
+        err = "{} module in SOPS_MAKO_IMPORT_MODULES import error: {}".format(_mod_path, e)
+        print(err)
+        raise ImportError(err)
+    MAKO_SANDBOX_IMPORT_MODULES[_mod_path] = _alias
+
+# 叠加引擎自身的导入策略；旧引擎没有该函数时，保留上面已过滤的导入表。
+try:
+    from bamboo_engine.template.sandbox import filter_import_modules as _filter_mako_import_modules
+except ImportError:
+
+    def _filter_mako_import_modules(modules):
+        return modules
+
+
+MAKO_SANDBOX_IMPORT_MODULES = _filter_mako_import_modules(MAKO_SANDBOX_IMPORT_MODULES)
+
+# 渲染期注入的系统根名；不要把 ``_module`` / ``caller`` 写进 extra 名单。
+MAKO_TEMPLATE_NAME_EXTRA_WHITELIST = frozenset({"_system", "_loop"})
+MAKO_TEMPLATE_NAME_WHITELIST_MODE = getattr(env, "SOPS_MAKO_WHITELIST_MODE", "enforce").strip().lower()
+if MAKO_TEMPLATE_NAME_WHITELIST_MODE not in {"off", "warn", "enforce"}:
+    raise ValueError("BKAPP_SOPS_MAKO_WHITELIST_MODE must be off, warn or enforce")
 
 BambooSettings.MAKO_SANDBOX_IMPORT_MODULES = MAKO_SANDBOX_IMPORT_MODULES
 BambooSettings.MAKO_SANDBOX_SHIELD_WORDS = MAKO_SANDBOX_SHIELD_WORDS
+BambooSettings.MAKO_TEMPLATE_NAME_WHITELIST_MODE = MAKO_TEMPLATE_NAME_WHITELIST_MODE
+BambooSettings.MAKO_TEMPLATE_NAME_EXTRA_WHITELIST = MAKO_TEMPLATE_NAME_EXTRA_WHITELIST
+
+
+# bamboo-engine 不会自动读取环境变量或 Django settings，需在首次渲染前显式绑定。
+# PaaS V2/V3 共用此入口；默认使用 subprocess；显式配置 inprocess 可切回进程内，详见部署文档 mako_render.md。
+def _mako_render_bool(name, default):
+    value = os.getenv(name, default).strip().lower()
+    if value not in {"0", "1", "false", "true"}:
+        raise ValueError("{} must be 0/1 or false/true".format(name))
+    return value in {"1", "true"}
+
+
+MAKO_RENDER_BACKEND = os.getenv("BKAPP_MAKO_RENDER_BACKEND", "subprocess").strip().lower()
+if MAKO_RENDER_BACKEND not in {"inprocess", "subprocess"}:
+    raise ValueError("BKAPP_MAKO_RENDER_BACKEND must be inprocess or subprocess")
+MAKO_RENDER_POOL_SIZE = int(os.getenv("BKAPP_MAKO_RENDER_POOL_SIZE", "4"))
+MAKO_RENDER_MAX_USES = int(os.getenv("BKAPP_MAKO_RENDER_MAX_USES", "500"))
+MAKO_RENDER_TIMEOUT = float(os.getenv("BKAPP_MAKO_RENDER_TIMEOUT", "30"))
+MAKO_RENDER_FALLBACK_INPROCESS = _mako_render_bool("BKAPP_MAKO_RENDER_FALLBACK_INPROCESS", "0")
+MAKO_RENDER_OS_HARDEN = _mako_render_bool("BKAPP_MAKO_RENDER_OS_HARDEN", "1")
+# Network namespace isolation is opt-in for PaaS containers without namespace privileges.
+MAKO_RENDER_NO_NETWORK = _mako_render_bool("BKAPP_MAKO_RENDER_NO_NETWORK", "0")
+MAKO_RENDER_RLIMIT_CPU = int(os.getenv("BKAPP_MAKO_RENDER_RLIMIT_CPU", "30"))
+MAKO_RENDER_RLIMIT_AS_MB = int(os.getenv("BKAPP_MAKO_RENDER_RLIMIT_AS_MB", "1024"))
+MAKO_RENDER_ENV_SCRUB_EXTRA = [
+    name.strip() for name in os.getenv("BKAPP_MAKO_RENDER_ENV_SCRUB_EXTRA", "").split(",") if name.strip()
+]
+
+BambooSettings.MAKO_RENDER_BACKEND = MAKO_RENDER_BACKEND
+BambooSettings.MAKO_RENDER_POOL_SIZE = MAKO_RENDER_POOL_SIZE
+BambooSettings.MAKO_RENDER_MAX_USES = MAKO_RENDER_MAX_USES
+BambooSettings.MAKO_RENDER_TIMEOUT = MAKO_RENDER_TIMEOUT
+BambooSettings.MAKO_RENDER_FALLBACK_INPROCESS = MAKO_RENDER_FALLBACK_INPROCESS
+BambooSettings.MAKO_RENDER_OS_HARDEN = MAKO_RENDER_OS_HARDEN
+BambooSettings.MAKO_RENDER_NO_NETWORK = MAKO_RENDER_NO_NETWORK
+BambooSettings.MAKO_RENDER_RLIMIT_CPU = MAKO_RENDER_RLIMIT_CPU
+BambooSettings.MAKO_RENDER_RLIMIT_AS_MB = MAKO_RENDER_RLIMIT_AS_MB
+BambooSettings.MAKO_RENDER_ENV_SCRUB_EXTRA = MAKO_RENDER_ENV_SCRUB_EXTRA
 
 ENABLE_EXAMPLE_COMPONENTS = False
 
@@ -528,6 +673,31 @@ from gcloud.contrib.cleaner import settings as cleaner_settings  # noqa
 from gcloud.taskflow3.celery import settings as taskflow3_celery_settings  # noqa
 from gcloud.taskflow3.domains.queues import PrepareAndStartTaskQueueResolver  # noqa
 
+# 新统计与导出分别排队，由同一组 stats-worker 消费。保留引擎原路由供旧版本排空在途消息。
+ANALYSIS_STATISTICS_QUEUE = "analysis_statistics"
+CELERY_QUEUES.append(Queue(ANALYSIS_STATISTICS_QUEUE, default_exchange, routing_key=ANALYSIS_STATISTICS_QUEUE))
+CELERY_ROUTES.update(
+    {
+        f"gcloud.analysis_statistics.{name}": {
+            "queue": ANALYSIS_STATISTICS_QUEUE,
+            "routing_key": ANALYSIS_STATISTICS_QUEUE,
+        }
+        for name in (
+            "tasks.taskflowinstance_post_save_statistics_task",
+            "tasks.tasktemplate_post_save_statistics_task",
+            "tasks.pipeline_archive_statistics_task",
+            "tasks.backfill_template_variable_statistics_task",
+            "data_migrate.tasks.migrate_schedule",
+        )
+    }
+)
+TASK_TRACE_QUEUE = "task_execution_trace"
+CELERY_QUEUES.append(Queue(TASK_TRACE_QUEUE, default_exchange, routing_key=TASK_TRACE_QUEUE))
+CELERY_ROUTES["gcloud.analysis_statistics.tasks.report_execution_trace"] = {
+    "queue": TASK_TRACE_QUEUE,
+    "routing_key": TASK_TRACE_QUEUE,
+}
+
 API_TASK_QUEUE_NAME_V2 = "api"
 PERIODIC_TASK_QUEUE_NAME_V2 = "periodic_task"
 CELERY_QUEUES.extend(eri_queues.CELERY_QUEUES)
@@ -551,6 +721,8 @@ CELERYBEAT_SCHEDULE.update(
             "task": "gcloud.plugin_gateway.tasks.sweep_expired_plugin_gateway_runs",
             "schedule": 60.0,
             "options": {"queue": OPEN_PLUGIN_POLLING_QUEUE_NAME},
+            # 保留条目，让 DatabaseScheduler 同步停用数据库中已有的周期任务。
+            "enabled": env.ENABLE_PLUGIN_GATEWAY_SWEEP,
         }
     }
 )
@@ -778,6 +950,25 @@ CELERY_SEND_EVENTS = env.CELERY_SEND_EVENTS
 
 ENABLE_OTEL_TRACE = env.ENABLE_OTEL_TRACE
 
+# 独立于技术诊断 Trace，可指定工时统计专用的 OTLP gRPC 应用。
+TASK_EXECUTION_TRACE_ENABLED = os.getenv("BKAPP_TASK_EXECUTION_TRACE_ENABLED", "0") == "1"
+TASK_TRACE_ENDPOINT = os.getenv("BKAPP_TASK_TRACE_ENDPOINT", "")
+TASK_TRACE_AGENT_APPS = dict(
+    (app.strip(), agent.strip())
+    for pair in os.getenv("BKAPP_TASK_TRACE_AGENT_APPS", "").split(",")
+    for app, _, agent in [pair.partition("=")]
+    if app.strip() and agent.strip()
+)
+TASK_TRACE_AGENT_PLUGINS = {
+    code.strip() for code in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGINS", "").split(",") if code.strip()
+}
+TASK_TRACE_AGENT_PLUGIN_PREFIXES = tuple(
+    prefix.strip()
+    for prefix in os.getenv("BKAPP_TASK_TRACE_AGENT_PLUGIN_PREFIXES", "aidev-").split(",")
+    if prefix.strip()
+)
+
+
 BK_APP_OTEL_INSTRUMENT_DB_API = env.BK_APP_OTEL_INSTRUMENT_DB_API
 
 # 系统访问地址
@@ -841,9 +1032,14 @@ ARCHIVE_EXPIRED_V2_TASK_BATCH_NUM = env.ARCHIVE_EXPIRED_V2_TASK_BATCH_NUM
 # 流程卡住治理（诊断检测打底 M1）
 # PIPELINE_DIAGNOSTICS_* 由 bamboo-pipeline diagnostics 的 conf.py 读取（getattr(settings, "PIPELINE_DIAGNOSTICS_<NAME>")）。
 PIPELINE_DIAGNOSTICS_SCAN_ENABLED = env.DIAGNOSTICS_SCAN_ENABLED
+DIAGNOSTICS_DETECTION_ENABLED = env.DIAGNOSTICS_DETECTION_ENABLED
+DIAGNOSTICS_SCANNERS = env.DIAGNOSTICS_SCANNERS
+DIAGNOSTICS_SUPPLEMENT_SCAN_ENABLED = env.DIAGNOSTICS_SUPPLEMENT_SCAN_ENABLED
+DIAGNOSTICS_OBSERVABILITY_MODE = env.DIAGNOSTICS_OBSERVABILITY_MODE
 PIPELINE_DIAGNOSTICS_EVENT_ENABLED = env.DIAGNOSTICS_EVENT_ENABLED
 PIPELINE_DIAGNOSTICS_ALERT_ENABLED = env.DIAGNOSTICS_ALERT_ENABLED
 PIPELINE_DIAGNOSTICS_APPLY_ENABLED = env.DIAGNOSTICS_APPLY_ENABLED
+DIAGNOSTICS_MANUAL_APPLY_ENABLED = env.DIAGNOSTICS_MANUAL_APPLY_ENABLED
 PIPELINE_DIAGNOSTICS_STALL_THRESHOLD_SECONDS = env.DIAGNOSTICS_STALL_THRESHOLD_SECONDS
 PIPELINE_DIAGNOSTICS_SCAN_BATCH = env.DIAGNOSTICS_SCAN_BATCH
 PIPELINE_DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS = env.DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS
@@ -855,6 +1051,36 @@ DIAGNOSTICS_SUPPLEMENT_BATCH = env.DIAGNOSTICS_SUPPLEMENT_BATCH
 DIAGNOSTICS_SUPPLEMENT_MIN_RUNNING_SECONDS = env.DIAGNOSTICS_SUPPLEMENT_MIN_RUNNING_SECONDS
 DIAGNOSTICS_SUPPLEMENT_MAX_RUNNING_SECONDS = env.DIAGNOSTICS_SUPPLEMENT_MAX_RUNNING_SECONDS
 DIAGNOSTICS_SUPPLEMENT_CLOSE_BATCH = env.DIAGNOSTICS_SUPPLEMENT_CLOSE_BATCH
+# 流程卡住治理三期 P3-1（检测全覆盖）
+PIPELINE_DIAGNOSTICS_WINDOW_SCAN_ENABLED = env.DIAGNOSTICS_WINDOW_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_WINDOW_TIERS = env.DIAGNOSTICS_WINDOW_TIERS
+PIPELINE_DIAGNOSTICS_WINDOW_MAX_ROOTS = env.DIAGNOSTICS_WINDOW_MAX_ROOTS
+PIPELINE_DIAGNOSTICS_SIGNATURE_SCAN_ENABLED = env.DIAGNOSTICS_SIGNATURE_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_SYNC_ADVANCE_ENABLED = env.DIAGNOSTICS_SYNC_ADVANCE_ENABLED
+PIPELINE_DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS
+PIPELINE_DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS
+PIPELINE_DIAGNOSTICS_POLL_EXCLUDE_CODES = env.DIAGNOSTICS_POLL_EXCLUDE_CODES
+PIPELINE_DIAGNOSTICS_CALLBACK_SCAN_ENABLED = env.DIAGNOSTICS_CALLBACK_SCAN_ENABLED
+PIPELINE_DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS = env.DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS
+DIAGNOSTICS_SIGNATURE_SCAN_CRON = env.DIAGNOSTICS_SIGNATURE_SCAN_CRON
+DIAGNOSTICS_CALLBACK_SCAN_INTERVAL = env.DIAGNOSTICS_CALLBACK_SCAN_INTERVAL
+# 流程卡住治理三期 P3-2（引擎门禁）：bamboo-engine 只读 BambooSettings，不读 Django settings
+PIPELINE_FENCE_EMIT_ENABLED = env.PIPELINE_FENCE_EMIT_ENABLED
+PIPELINE_FENCE_ENFORCE = env.PIPELINE_FENCE_ENFORCE
+PIPELINE_FENCE_MODE = env.PIPELINE_FENCE_MODE
+BambooSettings.FENCE_EMIT_ENABLED = PIPELINE_FENCE_EMIT_ENABLED
+BambooSettings.FENCE_ENFORCE = PIPELINE_FENCE_ENFORCE
+BambooSettings.SYNC_ADVANCE_CHECKPOINT_ENABLED = env.PIPELINE_SYNC_ADVANCE_CHECKPOINT_ENABLED
+# 流程卡住治理三期 P3-3（恢复台账与人工重放）
+PIPELINE_DIAGNOSTICS_RECOVERY_ENABLED = env.DIAGNOSTICS_RECOVERY_ENABLED
+DIAGNOSTICS_RECOVERY_POLICY = env.DIAGNOSTICS_RECOVERY_POLICY
+PIPELINE_DIAGNOSTICS_RECOVERY_SETTLE_SECONDS = env.DIAGNOSTICS_RECOVERY_SETTLE_SECONDS
+DIAGNOSTICS_RECOVERY_CRON = env.DIAGNOSTICS_RECOVERY_CRON
+# 流程卡住治理三期 P3-4（自动重放灰度）：引擎按点分路径调用范围判定函数，项目白名单由它读取
+PIPELINE_DIAGNOSTICS_RECOVERY_MODE = env.DIAGNOSTICS_RECOVERY_MODE
+PIPELINE_DIAGNOSTICS_AUTO_REPLAY_TYPES = env.DIAGNOSTICS_AUTO_REPLAY_TYPES
+PIPELINE_DIAGNOSTICS_RECOVERY_SCOPE_RESOLVER = "gcloud.contrib.admin.diagnostics.recovery_scope.in_recovery_scope"
+DIAGNOSTICS_RECOVERY_PROJECT_IDS = env.DIAGNOSTICS_RECOVERY_PROJECT_IDS
 
 # 是否启动swagger ui
 ENABLE_SWAGGER_UI = env.ENABLE_SWAGGER_UI

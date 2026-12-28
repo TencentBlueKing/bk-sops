@@ -22,6 +22,7 @@ from gcloud.tests.mock_settings import *  # noqa
 
 TEST_APP_CODE = "app_code"
 TEST_USERNAME = "tester"
+COMPACT_REQUESTS = ((False, {"HTTP_X_BK_SOPS_COMPACT": "true"}), (True, {}))
 
 
 def dummy_params_wrapper(perm):

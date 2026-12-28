@@ -19,7 +19,7 @@ from blueapps.account.decorators import login_exempt
 from cryptography.fernet import Fernet
 from django.db import transaction
 from django.db.models import Max, Value
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.utils.translation import ugettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -30,6 +30,7 @@ from rest_framework.decorators import api_view
 
 import env
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import GATEWAY_CREATE_METHODS, record_start
 from gcloud.conf import settings
 from gcloud.constants import PROJECT, TASK_CREATE_METHOD, JobBizScopeType
 from gcloud.contrib.analysis.analyse_items import task_flow_instance
@@ -72,10 +73,16 @@ from gcloud.taskflow3.apis.django.validators import (
 from gcloud.taskflow3.domains.auto_retry import AutoRetryNodeStrategyCreator
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
+from gcloud.taskflow3.domains.execution_preview import (
+    ExecutionPreviewUnavailable,
+    get_execution_reasoning,
+    iter_node_output_stream,
+)
 from gcloud.taskflow3.models import TaskFlowInstance, TimeoutNodeConfig
 from gcloud.utils.decorators import request_validate
 from gcloud.utils.throttle import check_task_operation_throttle, get_task_operation_frequence
 from pipeline_web.preview import preview_template_tree
+from plugin_service import env as plugin_service_env
 
 logger = logging.getLogger("root")
 get_client_by_user = settings.ESB_GET_CLIENT_BY_USER
@@ -223,7 +230,42 @@ def detail(request, project_id):
         subprocess_simple_inputs=subprocess_simple_inputs,
     )
 
+    if (
+        plugin_service_env.ENABLE_NODE_EXECUTION_PREVIEW
+        and task.engine_ver == 2
+        and component_code == "remote_plugin"
+        and ctx["result"]
+    ):
+        ctx["data"]["output_stream_enabled"] = True
+
     return JsonResponse(ctx)
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def output_stream(request, project_id):
+    last_event_id = request.META.get("HTTP_LAST_EVENT_ID")
+    response = StreamingHttpResponse(
+        iter_node_output_stream(project_id, request.GET, last_event_id=last_event_id),
+        content_type="text/event-stream; charset=utf-8",
+    )
+    response["Cache-Control"] = "no-store"
+    response["X-Accel-Buffering"] = "no"
+    return response
+
+
+@require_GET
+@request_validate(DetailValidator)
+@iam_intercept(DetailViewInterceptor())
+def reasoning(request, project_id):
+    try:
+        messages = get_execution_reasoning(project_id, request.GET)
+    except ExecutionPreviewUnavailable as exc:
+        return JsonResponse({"result": False, "reason": str(exc)})
+    response = JsonResponse({"result": True, "data": {"messages": messages}})
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_GET
@@ -274,6 +316,8 @@ def task_action(request, action, project_id):
 
     ctx = task.task_action(action, username)
     if ctx.get("result") is True:
+        if action == "start" and task.create_method in GATEWAY_CREATE_METHODS:
+            record_start(task, {"source": "web"})
         bk_audit_add_event_on_commit(
             username=request.user.username,
             action_id=IAMMeta.TASK_OPERATE_ACTION,

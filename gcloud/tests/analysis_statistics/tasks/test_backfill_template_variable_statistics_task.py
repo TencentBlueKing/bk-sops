@@ -15,8 +15,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
+from gcloud.analysis_statistics.models import TemplateCustomVariableSummary, TemplateVariableStatistics
 from gcloud.analysis_statistics.tasks import backfill_template_variable_statistics_task
-from gcloud.analysis_statistics.models import TemplateVariableStatistics, TemplateCustomVariableSummary
 
 
 class BackFillTemplateVariableStatisticsTaskTestCase(TestCase):
@@ -177,6 +177,9 @@ class BackFillTemplateVariableStatisticsTaskTestCase(TestCase):
 
             def count(self):
                 return len(self.data)
+
+            def __getitem__(self, item):
+                return self.data[item]
 
             def __iter__(self):
                 return iter(self.data)

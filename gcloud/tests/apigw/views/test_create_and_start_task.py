@@ -64,10 +64,23 @@ class CreateAndStartTaskAPITest(APITest):
             APIGW_CREATE_AND_START_TASK_PARAMS,
         )
 
+    def test_create_and_start_task__success_with_template_schemes_id(self):
+        self._create_with_schemes()
+
+    def test_create_and_start_task_forwards_authenticated_starter(self):
+        TEST_PRE_PARE_AND_START_TASK.reset_mock()
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=True):
+            extra = self._create_with_schemes()
+        self.assertEqual(extra["keys_in_constants_parameter"], [])
+        self.assertEqual(extra["_apm_context"]["caller"], TEST_APP_CODE)
+        TEST_PRE_PARE_AND_START_TASK.apply_async.assert_called_once()
+        options = TEST_PRE_PARE_AND_START_TASK.apply_async.call_args[1]
+        self.assertEqual(options["headers"]["sops_start_context"]["caller"], TEST_APP_CODE)
+
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE, MagicMock(return_value=TEST_DATA))
     @mock.patch(TASKINSTANCE_CREATE, MagicMock(return_value=MockTaskFlowInstance(id=TEST_TASKFLOW_ID)))
     @mock.patch(APIGW_CREATE_ADN_STATRT_TASK_JSON_SCHEMA_VALIDATE, MagicMock())
-    def test_create_and_start_task__success_with_template_schemes_id(self):
+    def _create_with_schemes(self):
         pipeline_tree = {"activities": {"node_1": {}, "node_2": {}}, "constants": {}}
         resolved_exclude_task_nodes_id = ["node_2"]
         pt = MockPipelineTemplate(id=1, name="pt")
@@ -118,8 +131,13 @@ class CreateAndStartTaskAPITest(APITest):
         self.assertEqual(resolver_kwargs, {})
 
         TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
-            tmpl, {"name": "name", "creator": "", "description": ""}, {}, resolved_exclude_task_nodes_id
+            tmpl,
+            {"name": "name", "creator": "", "description": ""},
+            {},
+            resolved_exclude_task_nodes_id,
+            appointed_pipeline_tree=pipeline_tree,
         )
+        return json.loads(TaskFlowInstance.objects.create.call_args[1]["extra_info"])
 
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE, MagicMock(return_value=TEST_DATA))
     @mock.patch(TASKINSTANCE_CREATE, MagicMock(return_value=MockTaskFlowInstance(id=TEST_TASKFLOW_ID)))
@@ -208,7 +226,11 @@ class CreateAndStartTaskAPITest(APITest):
         data = json.loads(response.content)
         self.assertTrue(data["result"], msg=data)
         TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
-            tmpl, {"name": "name", "creator": "", "description": ""}, {}, ["node_1"]
+            tmpl,
+            {"name": "name", "creator": "", "description": ""},
+            {},
+            ["node_1"],
+            appointed_pipeline_tree=tmpl.pipeline_tree,
         )
 
     @mock.patch(TASKINSTANCE_CREATE_PIPELINE, MagicMock(return_value=TEST_DATA))
@@ -294,7 +316,11 @@ class CreateAndStartTaskAPITest(APITest):
                     )
 
                     TaskFlowInstance.objects.create_pipeline_instance_exclude_task_nodes.assert_called_once_with(
-                        tmpl, {"name": "name", "creator": "", "description": ""}, {}, "exclude_task_nodes_id"
+                        tmpl,
+                        {"name": "name", "creator": "", "description": ""},
+                        {},
+                        "exclude_task_nodes_id",
+                        appointed_pipeline_tree=tmpl.pipeline_tree,
                     )
 
                     TaskFlowInstance.objects.create.assert_called_once_with(
@@ -308,7 +334,7 @@ class CreateAndStartTaskAPITest(APITest):
                         create_info=TEST_APP_CODE,
                         current_flow="execute_task",
                         engine_ver=2,
-                        extra_info='{"keys_in_constants_parameter":[]}'
+                        extra_info='{"keys_in_constants_parameter":[]}',
                     )
 
                     data = json.loads(response.content)

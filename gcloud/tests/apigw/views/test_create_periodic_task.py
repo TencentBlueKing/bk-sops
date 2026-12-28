@@ -12,13 +12,17 @@ specific language governing permissions and limitations under the License.
 """
 
 import jsonschema
+from iam import IAM, Action
+from iam.exceptions import AuthFailedException
 
-from gcloud.utils.dates import format_datetime
-from gcloud.tasktmpl3.models import TaskTemplate
+from gcloud.iam_auth import IAMMeta
+from gcloud.iam_auth.utils import get_allowed_common_template_ids
+from gcloud.iam_auth.view_interceptors.apigw import CreatePeriodicTaskInterceptor
 from gcloud.periodictask.models import PeriodicTask
+from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.tests.mock import *  # noqa
 from gcloud.tests.mock_settings import *  # noqa
-
+from gcloud.utils.dates import format_datetime
 from pipeline_web.preview_base import PipelineTemplateWebPreviewer
 
 from .utils import APITest
@@ -32,6 +36,42 @@ TEST_TEMPLATE_ID = "1"
 class CreatePeriodicTaskAPITest(APITest):
     def url(self):
         return "/apigw/create_periodic_task/{template_id}/{project_id}/"
+
+    @patch("gcloud.iam_auth.res_factory.CommonTemplate.objects.fetch_values")
+    def test_common_periodic_creation_matches_list_for_template_and_project(self, fetch_values):
+        fetch_values.return_value = {"pipeline_template__creator": "owner", "pipeline_template__name": "common"}
+        sdk = IAM("test", "test", "http://localhost", "http://localhost")
+        policy = {
+            "op": "AND",
+            "content": [
+                {"op": "eq", "field": "common_flow.id", "value": "42"},
+                {"op": "eq", "field": "project.id", "value": "456"},
+            ],
+        }
+        request = MockJsonBodyRequest("POST", {"template_source": "common"}, username="periodic_creator")
+        request.is_trust = False
+        action = Action(IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION)
+        interceptor = CreatePeriodicTaskInterceptor()
+
+        def query_policy(payload):
+            self.assertEqual(payload["action"]["id"], IAMMeta.COMMON_FLOW_CREATE_PERIODIC_TASK_ACTION)
+            return True, "", policy
+
+        with patch("gcloud.iam_auth.utils.get_iam_client", return_value=sdk), patch(
+            "gcloud.iam_auth.view_interceptors.apigw.create_periodic_task.iam", sdk
+        ), patch.object(sdk._client, "policy_query", side_effect=query_policy):
+            for template_id, project_id, allowed in ((42, 456, True), (42, 457, False), (43, 456, False)):
+                with self.subTest(template_id=template_id, project_id=project_id):
+                    request.project = MockProject(project_id=project_id, bk_biz_id=TEST_BIZ_CC_ID)
+                    allowed_ids = get_allowed_common_template_ids(
+                        request.user.username, project_id, [template_id], action, for_gateway=True
+                    )
+                    self.assertEqual(allowed_ids, [template_id] if allowed else [])
+                    if allowed:
+                        interceptor.process(request, template_id=str(template_id), project_id=TEST_BIZ_CC_ID)
+                    else:
+                        with self.assertRaises(AuthFailedException):
+                            interceptor.process(request, template_id=str(template_id), project_id=TEST_BIZ_CC_ID)
 
     @mock.patch(TASKINSTANCE_PREVIEW_TREE, MagicMock())
     @mock.patch(APIGW_CREATE_PERIODIC_TASK_JSON_SCHEMA_VALIDATE, MagicMock())

@@ -22,7 +22,13 @@ from django.views.decorators.http import require_POST
 from pipeline.exceptions import PipelineException
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.analysis_statistics.trace_context import capture
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.schemas import APIGW_CREATE_TASK_PARAMS
 from gcloud.apigw.validators import CreateTaskValidator
 from gcloud.apigw.views.task_node_selector import (
@@ -55,7 +61,7 @@ from pipeline_web.parser.validator import validate_web_pipeline_tree
 @csrf_exempt
 @require_POST
 @apigw_require
-@mcp_apigw(exclude_responses=["data.pipeline_tree"])
+@compact_apigw_response(exclude_fields=["data.pipeline_tree"])
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject
@@ -149,13 +155,41 @@ def create_task(request, template_id, project_id):
     if create_with_tree:
         try:
             pipeline_tree = params["pipeline_tree"]
-            for key, value in params["constants"].items():
-                if key in pipeline_tree["constants"]:
-                    constant = pipeline_tree["constants"][key]
-                    if constant.get("is_meta", False) and "meta" not in constant:
-                        meta = copy.deepcopy(constant)
-                        constant["meta"] = meta
-                    constant["value"] = value
+            params_constants = params["constants"]
+            for key, constant in pipeline_tree["constants"].items():
+                if not constant.get("is_meta", False):
+                    if key in params_constants:
+                        constant["value"] = params_constants[key]
+                    continue
+                # 补全 meta
+                if "meta" not in constant:
+                    constant["meta"] = copy.deepcopy(constant)
+                # 调用方传了参：以传入值为准
+                if key in params_constants:
+                    constant["value"] = params_constants[key]
+                else:
+                    # 未传参：回退到默认值；constant["value"] 可能是下拉框元数据 dict，也可能是字符串/列表等已合法值
+                    if isinstance(constant.get("value"), dict):
+                        if set(constant["value"].keys()) == {
+                            "value",
+                            "text",
+                            "text_not_selected",
+                            "value_not_selected",
+                        }:
+                            constant["value"] = constant["value"]["value"]
+                            continue
+                        default_val = constant["value"].get("default")
+                        if default_val is None:
+                            default_val = constant["value"].get("default_text", "")
+
+                        if (
+                            constant.get("custom_type") == "text_value_select"
+                            and constant["value"].get("type") == "1"
+                            and isinstance(default_val, str)
+                        ):
+                            default_val = [item.strip() for item in default_val.split(",") if item.strip()]
+
+                        constant["value"] = default_val
             standardize_pipeline_node_name(pipeline_tree)
             validate_web_pipeline_tree(pipeline_tree)
         except Exception as e:
@@ -202,7 +236,7 @@ def create_task(request, template_id, project_id):
             return {"result": False, "message": message, "code": err_code.UNKNOWN_ERROR.code}
 
     # 判断是否是 MCP 请求，设置对应的 create_method
-    # request.is_mcp_request 由 @mcp_apigw 装饰器注入
+    # request.is_mcp_request 由 @compact_apigw_response 装饰器注入
     create_method = (
         TaskCreateMethod.MCP.value if getattr(request, "is_mcp_request", False) else TaskCreateMethod.API.value
     )
@@ -220,7 +254,7 @@ def create_task(request, template_id, project_id):
         engine_ver=EngineConfig.objects.get_engine_ver(
             project_id=project.id, template_id=template_id, template_source=template_source
         ),
-        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys())}),
+        extra_info=json.dumps({"keys_in_constants_parameter": list(params["constants"].keys()), **capture(request)}),
     )
 
     # create callback url record

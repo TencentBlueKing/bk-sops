@@ -20,7 +20,12 @@ from blueapps.account.decorators import login_exempt
 from django.views.decorators.http import require_GET
 
 from gcloud import err_code
-from gcloud.apigw.decorators import mark_request_whether_is_trust, mcp_apigw, project_inject, return_json_response
+from gcloud.apigw.decorators import (
+    compact_apigw_response,
+    mark_request_whether_is_trust,
+    project_inject,
+    return_json_response,
+)
 from gcloud.apigw.serializers import IncludeTemplateSerializer
 from gcloud.apigw.views.utils import format_template_data, process_pipeline_constants
 from gcloud.common_template.models import CommonTemplate
@@ -40,7 +45,7 @@ logger = logging.getLogger("root")
 @login_exempt
 @require_GET
 @apigw_require
-@mcp_apigw(trim_responses={"pipeline_tree": trim_pipeline_tree})
+@compact_apigw_response(trim_fields={"pipeline_tree": trim_pipeline_tree})
 @return_json_response
 @mark_request_whether_is_trust
 @project_inject

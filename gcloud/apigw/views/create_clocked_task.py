@@ -19,6 +19,7 @@ from django.views.decorators.http import require_POST
 from rest_framework.exceptions import ValidationError
 
 from gcloud import err_code
+from gcloud.analysis_statistics.trace_context import capture
 from gcloud.apigw.decorators import mark_request_whether_is_trust, project_inject, return_json_response
 from gcloud.apigw.validators import CreateTaskValidator
 from gcloud.apigw.views.utils import logger
@@ -90,7 +91,7 @@ def create_clocked_task(request, template_id, project_id):
         }
         return result
 
-    task = ClockedTask.objects.create_task(**validated_data, creator=request.user.username)
+    task = ClockedTask.objects.create_task(**validated_data, creator=request.user.username, **capture(request))
     bk_audit_add_event_on_commit(
         username=request.user.username,
         action_id=IAMMeta.FLOW_CREATE_CLOCKED_TASK_ACTION,

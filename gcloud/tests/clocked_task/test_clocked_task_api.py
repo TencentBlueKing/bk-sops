@@ -10,19 +10,20 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import json
 import datetime
+import json
 
 import pytz
 from django.conf import settings
+from django.test import override_settings
 from django.urls import reverse
-
 from django_test_toolkit.data_generation.faker_generator import DjangoModelFakerFactory
-from django_test_toolkit.testcases import ToolkitApiTestCase
 from django_test_toolkit.mixins.account import SuperUserMixin
 from django_test_toolkit.mixins.blueking import LoginExemptMixin, StandardResponseAssertionMixin
 from django_test_toolkit.mixins.drf import DrfPermissionExemptMixin
-from gcloud.clocked_task.models import ClockedTask
+from django_test_toolkit.testcases import ToolkitApiTestCase
+
+from gcloud.clocked_task.models import ClockedTask, DjangoCeleryBeatPeriodicTask
 from gcloud.clocked_task.serializer import ClockedTaskSerializer
 
 
@@ -36,7 +37,11 @@ class ClockedTaskFactory(DjangoModelFakerFactory):
 
 
 class ClockedTaskTestCase(
-    ToolkitApiTestCase, SuperUserMixin, LoginExemptMixin, DrfPermissionExemptMixin, StandardResponseAssertionMixin,
+    ToolkitApiTestCase,
+    SuperUserMixin,
+    LoginExemptMixin,
+    DrfPermissionExemptMixin,
+    StandardResponseAssertionMixin,
 ):
     # DrfPermissionExemptMixin需要指定，用于豁免对应权限认证
     VIEWSET_PATH = "gcloud.clocked_task.viewset.ClockedTaskViewSet"
@@ -65,7 +70,9 @@ class ClockedTaskTestCase(
         self.assertStandardSuccessResponse(response)
         self.assertEqual(test_clocked_task.task_name, response.data["data"]["task_name"])
 
+    @override_settings(TASK_EXECUTION_TRACE_ENABLED=True)
     def test_create_clocked_task(self):
+
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
         task_serialized_data.pop("id")
         plan_start_time = datetime.datetime.now(tz=pytz.timezone(settings.TIME_ZONE)) + datetime.timedelta(hours=1)
@@ -80,6 +87,14 @@ class ClockedTaskTestCase(
         self.assertStandardSuccessResponse(response)
         new_task = ClockedTask.objects.filter(id=self.INITIAL_CLOCKED_TASK_NUMBER + 1).first()
         self.assertNotEqual(new_task, None)
+        saved = ClockedTask.objects.get(pk=response.data["data"]["id"])
+        scheduled = DjangoCeleryBeatPeriodicTask.objects.get(pk=saved.clocked_task_id)
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
+        self.assertNotIn("_apm_context", json.loads(saved.task_params))
+        self.assertNotIn("_apm_context", response.data["data"]["task_parameters"])
+        saved.modify_clock(plan_start_time + datetime.timedelta(hours=1))
+        scheduled.refresh_from_db()
+        self.assertEqual(json.loads(scheduled.kwargs)["_apm_context"], {"source": "web"})
 
     def test_create_clocked_task_with_multiple_appoint_method(self):
         task_serialized_data = ClockedTaskSerializer(instance=self.clocked_tasks[0]).data
