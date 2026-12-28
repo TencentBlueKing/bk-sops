@@ -495,3 +495,120 @@ class AnalysisPipelineConstantsRefTestCase(TestCase):
         }
         result = analysis_pipeline_constants_ref(tree)
         self.assertEqual(expect, result)
+
+    def test_hide_condition_reference_not_double_counted(self):
+        tree = {
+            "activities": {},
+            "gateways": {},
+            "constants": {
+                "${target}": {"value": ""},
+                "${watcher}": {
+                    "value": "${target}",
+                    "hide_condition": [
+                        {"constant_key": "${target}", "operator": "=", "value": "yes"},
+                        {"constant_key": "${target}", "operator": "!=", "value": "no"},
+                    ],
+                },
+            },
+        }
+        expect = {
+            "${target}": {"activities": [], "conditions": [], "constants": ["${watcher}"]},
+            "${watcher}": {"activities": [], "conditions": [], "constants": []},
+        }
+        self.assertEqual(expect, analysis_pipeline_constants_ref(tree))
+
+    def test_malformed_hide_condition_ignored(self):
+        tree = {
+            "activities": {},
+            "gateways": {},
+            "constants": {
+                "${broken1}": {"value": "", "hide_condition": {"constant_key": "${broken1}"}},
+                "${broken2}": {"value": "", "hide_condition": [None, "x", {"constant_key": None}]},
+                "${broken3}": {"value": "", "hide_condition": [{"constant_key": 123}]},
+            },
+        }
+        expect = {key: {"activities": [], "conditions": [], "constants": []} for key in tree["constants"]}
+        self.assertEqual(expect, analysis_pipeline_constants_ref(tree))
+
+    def test_system_suffix_variable_reference(self):
+        tree = {
+            "activities": {
+                "node1": {
+                    "type": "ServiceActivity",
+                    "component": {"data": {"field": {"value": "${my_system.value}"}}},
+                }
+            },
+            "gateways": {},
+            "constants": {
+                "${my_system}": {"value": ""},
+                "${other}": {"value": "${my_system.name}"},
+            },
+        }
+        expect = {
+            "${my_system}": {
+                "activities": ["node1"],
+                "conditions": [],
+                "constants": ["${other}"],
+            },
+            "${other}": {"activities": [], "conditions": [], "constants": []},
+        }
+        self.assertEqual(expect, analysis_pipeline_constants_ref(tree))
+
+    def test_hide_condition_reference(self):
+        tree = {
+            "activities": {},
+            "gateways": {},
+            "constants": {
+                "${target}": {"value": ""},
+                "${watcher}": {
+                    "value": "",
+                    "hide_condition": [
+                        {"constant_key": "${target}", "operator": "=", "value": "yes"},
+                        {"constant_key": "${_system.task_id}", "operator": "!=", "value": "1"},
+                    ],
+                },
+            },
+        }
+        expect = {
+            "${target}": {
+                "activities": [],
+                "conditions": [],
+                "constants": ["${watcher}"],
+            },
+            "${watcher}": {"activities": [], "conditions": [], "constants": []},
+            "${_system.task_id}": {
+                "activities": [],
+                "conditions": [],
+                "constants": ["${watcher}"],
+            },
+        }
+        self.assertEqual(expect, analysis_pipeline_constants_ref(tree))
+
+    def test_only_count_system_attributes_at_the_root(self):
+        tree = {
+            "constants": {
+                "${_system.task_id}": {"value": ""},
+                "${other}": {"value": ["${payload._system.task_id}", "${payload.get('_system.task_id')}"]},
+                "${mixed}": {"value": "${_system.biz_cc_id + payload._system.task_id}"},
+            },
+            "gateways": {
+                "gate": {"type": "ExclusiveGateway", "conditions": {"line": {"evaluate": "${_system.biz_cc_id} == 1"}}}
+            },
+        }
+        result = analysis_pipeline_constants_ref(tree)
+        self.assertEqual(result["${_system.task_id}"]["constants"], [])
+        self.assertCountEqual(result["${payload}"]["constants"], ["${other}", "${mixed}"])
+        self.assertEqual(result["${_system.biz_cc_id}"]["constants"], ["${mixed}"])
+        self.assertEqual(result["${_system.biz_cc_id}"]["conditions"], ["line"])
+        self.assertNotIn("${_system}", result)
+
+    def test_implicit_system_variable_and_standalone_root(self):
+        tree = {
+            "activities": {
+                "node": {"type": "ServiceActivity", "component": {"data": {"field": {"value": "${_system.task_id}"}}}},
+                "sub": {"type": "SubProcess", "constants": {"arg": {"value": "${_system.task_id or _system}"}}},
+            }
+        }
+        result = analysis_pipeline_constants_ref(tree)
+        self.assertCountEqual(result["${_system.task_id}"]["activities"], ["node", "sub"])
+        self.assertEqual(result["${_system}"]["activities"], ["sub"])
