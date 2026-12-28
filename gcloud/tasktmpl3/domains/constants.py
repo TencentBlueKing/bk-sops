@@ -10,6 +10,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import ast
 import copy
 import logging
 import re
@@ -19,6 +20,7 @@ from bamboo_engine.context import Context
 from bamboo_engine.eri import ContextValue, NodeType
 from bamboo_engine.template import Template
 from bamboo_engine.utils.constants import VAR_CONTEXT_MAPPING
+from mako import lexer, parsetree
 from pipeline.component_framework.constant import ConstantPool
 from pipeline.core.data import var
 from pipeline.core.data.expression import ConstantTemplate
@@ -179,42 +181,43 @@ def preview_node_inputs(
     return inputs
 
 
-SYSTEM_CONSTANT_PREFIX = "${_system."
-SYSTEM_REF_IN_TEMPLATE_PATTERN = re.compile(r"(?<!\w)_system\.(\w+)")
+class _SystemReferenceVisitor(ast.NodeVisitor):
+    """只拆分以 _system 为根的属性，保留独立使用的 _system。"""
+
+    def __init__(self):
+        self.refs = set()
+
+    def visit_Attribute(self, node):
+        if isinstance(node.value, ast.Name) and node.value.id == "_system":
+            self.refs.add("_system." + node.attr)
+        else:
+            self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if node.id == "_system":
+            self.refs.add(node.id)
 
 
-def _get_system_constant_keys(constants):
-    return {
-        key for key, const in constants.items()
-        if key.startswith(SYSTEM_CONSTANT_PREFIX) or const.get("source_type") == "system"
-    }
-
-
-def _extract_references(value, system_constant_keys):
-    """提取 value 中引用的变量名（不含 ${}）"""
-    templates = ConstantTemplate(value).get_templates()
-    refs = set(ConstantTemplate(value).get_reference())
-
-    system_names = {key[2:-1] for key in system_constant_keys}
-    has_system_ref = False
-    for template in templates:
-        for attr in SYSTEM_REF_IN_TEMPLATE_PATTERN.findall(template):
-            has_system_ref = True
-            name = "_system.%s" % attr
-            if name in system_names:
-                refs.add(name)
-
-    # ${_system.xxx} 在 mako 里被解析为根名 _system，上面已按来源 key 统计，需去掉该根名
-    if has_system_ref and "${_system}" not in templates:
-        refs.discard("_system")
-
+def _extract_references(value):
+    refs = set()
+    for template in ConstantTemplate(value).get_templates():
+        names = set(ConstantTemplate.get_template_reference(template))
+        if "_system" in names:
+            # Mako 只返回根名。按表达式解析属性，不依赖流程是否显式声明了内置变量。
+            visitor = _SystemReferenceVisitor()
+            for node in lexer.Lexer(template).parse().nodes:
+                if isinstance(node, parsetree.Expression):
+                    visitor.visit(ast.parse(node.text.lstrip()))
+            if visitor.refs:
+                names.remove("_system")
+                names.update(visitor.refs)
+        refs.update(names)
     return refs
 
 
 def analysis_pipeline_constants_ref(pipeline_tree):
     constants = pipeline_tree.get("constants", {})
     result = {key: {"activities": [], "conditions": [], "constants": []} for key in constants}
-    system_constant_keys = _get_system_constant_keys(constants)
 
     def ref_counter(key):
         return result.setdefault("${%s}" % key, {"activities": [], "conditions": [], "constants": []})
@@ -223,13 +226,13 @@ def analysis_pipeline_constants_ref(pipeline_tree):
         if act["type"] == "SubProcess":
             subproc_consts = act.get("constants", {})
             for key, info in subproc_consts.items():
-                for r in _extract_references(info["value"], system_constant_keys):
+                for r in _extract_references(info["value"]):
                     ref_counter(r)["activities"].append(act_id)
 
         elif act["type"] == "ServiceActivity":
             act_data = act.get("component", {}).get("data", {})
             for data_item in act_data.values():
-                for r in _extract_references(data_item["value"], system_constant_keys):
+                for r in _extract_references(data_item["value"]):
                     ref_counter(r)["activities"].append(act_id)
 
     for gateway in pipeline_tree.get("gateways", {}).values():
@@ -237,11 +240,11 @@ def analysis_pipeline_constants_ref(pipeline_tree):
             continue
 
         for condition_id, condition in gateway.get("conditions", {}).items():
-            for r in _extract_references(condition["evaluate"], system_constant_keys):
+            for r in _extract_references(condition["evaluate"]):
                 ref_counter(r)["conditions"].append(condition_id)
 
     for key, const in constants.items():
-        refs = _extract_references(const.get("value"), system_constant_keys)
+        refs = _extract_references(const.get("value"))
 
         # hide_conditions 处理变量被其他变量引用来控制显示与否的情况
         hide_conditions = const.get("hide_condition") or []
