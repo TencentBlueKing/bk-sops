@@ -267,6 +267,7 @@ class PreReleaseTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(commands, [])
         self.assertIn("BKAPP_CALLBACK_KEY", stderr)
+        self.assertIn("核对原密钥", stderr)
         self.assertIn("Fernet.generate_key()", stderr)
 
     def test_invalid_callback_key_stops_before_migrate(self):
@@ -274,3 +275,5 @@ class PreReleaseTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(commands, [])
         self.assertIn("32", stderr)
+        self.assertIn("核对原密钥", stderr)
+        self.assertNotIn("not-a-fernet-key", stderr)

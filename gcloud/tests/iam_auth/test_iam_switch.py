@@ -547,6 +547,15 @@ class IAMSwitchTest(TestCase):
         post.assert_called_once()
         self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "system")
 
+    @override_settings(BK_IAM_SKIP=False)
+    @patch("gcloud.iam_auth.management.commands.ensure_iam_v4_model.ensure_switch_model")
+    def test_upgrade_preserves_v3_model_without_global_skip(self, ensure):
+        call_command("ensure_iam_v4_model")
+        ensure.assert_not_called()
+        with override_settings(IAM_VERSION="v4", IAM_V4_MODEL_REGISTRATION_TENANT_ID="system"):
+            call_command("ensure_iam_v4_model")
+            ensure.assert_called_once_with("system")
+
     def test_configuration_and_migrations(self):
         validate_settings()
         with override_settings(IAM_VERSION="unknown"), self.assertRaises(ImproperlyConfigured):
