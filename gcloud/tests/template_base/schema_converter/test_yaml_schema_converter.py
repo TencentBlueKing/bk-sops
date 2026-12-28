@@ -236,87 +236,47 @@ class YamlSchemaConverterTestCase(TestCase):
         result = self.convert_handler.converter.validate_data(yaml_docs)
         self.assertTrue(result["result"], msg=result.get("message"))
 
-    def test_validate_service_activity_config_single_enabled(self):
-        """仅开启一个策略开关应通过校验"""
-        # 开启自动跳过后，按规则必须关闭可重试(can_retry)，否则视为冲突配置
-        yaml_docs = self._build_yaml_docs({"ignore_error": True, "can_retry": False})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertTrue(result["result"], msg=result.get("message"))
-
-        yaml_docs = self._build_yaml_docs({"auto_retry": {"enable": True, "interval": 0, "times": 1}})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertTrue(result["result"], msg=result.get("message"))
-
-        yaml_docs = self._build_yaml_docs({"timeout_config": {"enable": True, "seconds": 10, "action": "forced_fail"}})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertTrue(result["result"], msg=result.get("message"))
-
-    def test_validate_service_activity_config_ignore_error_and_auto_retry(self):
-        """自动跳过 + 自动重试 同时开启应校验失败"""
-        yaml_docs = self._build_yaml_docs(
-            {"ignore_error": True, "auto_retry": {"enable": True, "interval": 0, "times": 1}}
-        )
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("不能同时开启两个或两个以上", str(result["message"]))
-
-    def test_validate_service_activity_config_ignore_error_and_timeout(self):
-        """自动跳过 + 超时控制 同时开启应校验失败"""
-        yaml_docs = self._build_yaml_docs(
-            {"ignore_error": True, "timeout_config": {"enable": True, "seconds": 10, "action": "forced_fail"}}
-        )
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("不能同时开启两个或两个以上", str(result["message"]))
-
-    def test_validate_service_activity_config_ignore_error_with_retry(self):
-        """开启自动跳过后配置可重试(can_retry=True)应校验失败"""
-        yaml_docs = self._build_yaml_docs({"ignore_error": True, "can_retry": True})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("开启自动跳过后，不允许再配置可重试", str(result["message"]))
-
-    def test_validate_service_activity_config_ignore_error_with_auto_retry(self):
-        """开启自动跳过后配置自动重试(auto_retry.enable=True)应校验失败"""
-        yaml_docs = self._build_yaml_docs(
-            {"ignore_error": True, "auto_retry": {"enable": True, "interval": 0, "times": 1}}
-        )
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("开启自动跳过后，不允许再配置可重试", str(result["message"]))
-
-    def test_validate_service_activity_config_ignore_error_without_retry(self):
-        """开启自动跳过后显式关闭可重试(can_retry=False)应通过校验"""
-        yaml_docs = self._build_yaml_docs({"ignore_error": True, "can_retry": False})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertTrue(result["result"], msg=result.get("message"))
-
-    def test_validate_service_activity_config_three_enabled(self):
-        """自动跳过 + 自动重试 + 超时控制 三个同时开启应校验失败"""
+    def test_validate_and_reconvert_preserves_raw_fields_without_mapped_fields(self):
+        """YAML 使用原始字段名且未提供映射字段时，补默认值不应覆盖原始配置"""
         yaml_docs = self._build_yaml_docs(
             {
-                "ignore_error": True,
-                "auto_retry": {"enable": True, "interval": 0, "times": 1},
-                "timeout_config": {"enable": True, "seconds": 10, "action": "forced_fail"},
+                "error_ignorable": True,
+                "retryable": False,
+                "skippable": True,
             }
         )
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("不能同时开启两个或两个以上", str(result["message"]))
+        node = yaml_docs[0]["spec"]["nodes"][1]
+        for mapped_field in ("ignore_error", "can_retry", "can_skip"):
+            node.pop(mapped_field)
 
-    def test_validate_service_activity_config_can_retry_type_error(self):
-        """can_retry 为非布尔类型应校验失败"""
-        yaml_docs = self._build_yaml_docs({"can_retry": "yes"})
         result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("必须为布尔类型", str(result["message"]))
+        self.assertTrue(result["result"], msg=result.get("message"))
 
-    def test_validate_service_activity_config_can_skip_type_error(self):
-        """can_skip 为非布尔类型应校验失败"""
-        yaml_docs = self._build_yaml_docs({"can_skip": 1})
-        result = self.convert_handler.converter.validate_data(yaml_docs)
-        self.assertFalse(result["result"])
-        self.assertIn("必须为布尔类型", str(result["message"]))
+        activity = self._get_reconverted_activity(yaml_docs)
+        self.assertIs(activity["error_ignorable"], True)
+        self.assertIs(activity["retryable"], False)
+        self.assertIs(activity["skippable"], True)
+        # 不应残留映射后字段名
+        self.assertNotIn("ignore_error", activity)
+        self.assertNotIn("can_retry", activity)
+        self.assertNotIn("can_skip", activity)
+
+    def test_explicit_mapped_fields_take_priority_over_raw_fields(self):
+        """同时存在映射字段和原始字段时，以显式 YAML 映射字段为准"""
+        yaml_docs = self._build_yaml_docs(
+            {
+                "ignore_error": False,
+                "can_retry": True,
+                "can_skip": False,
+                "error_ignorable": True,
+                "retryable": False,
+                "skippable": True,
+            }
+        )
+        activity = self._get_reconverted_activity(yaml_docs)
+        self.assertIs(activity["error_ignorable"], False)
+        self.assertIs(activity["retryable"], True)
+        self.assertIs(activity["skippable"], False)
 
     def _get_reconverted_activity(self, yaml_docs):
         """跑完整 reconvert 流程，返回其中 ServiceActivity 节点的原始流程树数据

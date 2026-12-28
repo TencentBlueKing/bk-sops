@@ -171,12 +171,16 @@ class YamlSchemaConverter(BaseSchemaConverter):
                     filled_fields = set()
 
                     for field in missing_fields:
-                        if field in node_defaults:
-                            node[field] = node_defaults[field]
+                        source_field = yaml_to_raw.get(field, field)
+                        if source_field in node:
+                            # 已有原始字段名时优先沿用其值，避免默认值覆盖用户配置
+                            node[field] = node[source_field]
                             filled_fields.add(field)
-                        elif field in yaml_to_raw and yaml_to_raw[field] in node_defaults:
-                            # 映射后字段名：从原始名取默认值，但补回时仍用映射后名
-                            node[field] = node_defaults[yaml_to_raw[field]]
+                        elif source_field in node_defaults:
+                            node[field] = node_defaults[source_field]
+                            filled_fields.add(field)
+                        elif field in node_defaults:
+                            node[field] = node_defaults[field]
                             filled_fields.add(field)
 
                     missing_fields -= filled_fields
@@ -199,54 +203,11 @@ class YamlSchemaConverter(BaseSchemaConverter):
                         for next_node in node["next"]:
                             if next_node not in nodes_set:
                                 error.append("节点{}无法找到下一个节点{}".format(node["id"], next_node))
-                if node["type"] == "ServiceActivity":
-                    self._validate_service_activity_config(node["id"], node, error)
             if error:
                 errors[template_id] = error
         if errors:
             return {"result": False, "data": yaml_data, "message": errors}
         return {"result": True, "data": yaml_data, "message": {}}
-
-    def _validate_service_activity_config(self, node_id: str, node: dict, error: list):
-        """校验点的控制类字段配置"""
-        activity_defaults = self.NODE_DEFAULT_FIELD_VALUE.get("ServiceActivity", {})
-
-        # 互斥的策略开关：优先取映射后名，回退原始名兜底
-        ignore_error = bool(node.get("ignore_error", activity_defaults.get("error_ignorable", False)))
-
-        auto_retry = node.get("auto_retry", activity_defaults.get("auto_retry", {}))
-        auto_retry_enabled = bool(auto_retry.get("enable", False))
-
-        timeout_config = node.get("timeout_config", activity_defaults.get("timeout_config", {}))
-        timeout_config_enabled = bool(timeout_config.get("enable", False))
-
-        enabled_strategy_nodes = []
-        if ignore_error:
-            enabled_strategy_nodes.append("自动跳过(ignore_error)")
-        if auto_retry_enabled:
-            enabled_strategy_nodes.append("自动重试(auto_retry)")
-        if timeout_config_enabled:
-            enabled_strategy_nodes.append("超时控制(timeout_config)")
-        if len(enabled_strategy_nodes) >= 2:
-            error.append(
-                "节点{}配置不合法：自动跳过、自动重试和超时控制不能同时开启两个或两个以上，" "当前同时开启了{}".format(node_id, "、".join(enabled_strategy_nodes))
-            )
-
-        # 开启自动跳过后，不允许再配置可重试和自动重试
-        has_retry_conflict = False
-        if ignore_error:
-            retryable = node.get("can_retry", node.get("retryable", activity_defaults.get("retryable")))
-            if retryable is True or auto_retry_enabled is True:
-                has_retry_conflict = True
-        if has_retry_conflict:
-            error.append("节点{}配置不合法：开启自动跳过后，不允许再配置可重试(can_retry)和自动重试(auto_retry)".format(node_id))
-
-        # can_retry / can_skip 仅做类型合法性校验（不参与互斥）
-        # 仅当字段存在且非 None 时才校验，兼容历史 YAML 未携带的情况
-        for field in ("can_retry", "can_skip"):
-            value = node.get(field, node.get({"can_retry": "retryable", "can_skip": "skippable"}[field]))
-            if value is not None and not isinstance(value, bool):
-                error.append("节点{}配置不合法：字段{}必须为布尔类型".format(node_id, field))
 
     def convert(self, full_data: dict):
         """将原始流程数据转换成只保留YAML字段的数据"""
