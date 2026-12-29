@@ -24,7 +24,6 @@ from gcloud.core.models import EnvironmentVariables
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 
 logger = logging.getLogger("celery")
 
@@ -83,6 +82,9 @@ class CCUpdateSetServiceStatusService(BasePluginService):
 
         bk_set_ids = []
         if set_select_method in ("name", "custom"):
+            if set_attr_id == "bk_supplier_account":
+                data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请修改集群筛选属性后重试"))
+                return False
             for set_name in cc_set_select:
                 cc_search_set_kwargs = {
                     "bk_biz_id": int(bk_biz_id),

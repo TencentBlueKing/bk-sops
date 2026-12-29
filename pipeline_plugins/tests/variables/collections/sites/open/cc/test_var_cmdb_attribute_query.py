@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 from django.test import TestCase
 from mock import MagicMock, patch
 
+from gcloud.core.models import EnvironmentVariables
 from pipeline_plugins.variables.collections.sites.open.cc import VarCmdbAttributeQuery
 
 
@@ -29,10 +30,10 @@ class VarCmdbAttributeQueryTestCase(TestCase):
             "project_id": 1,
             "tenant_id": self.tenant_id,
         }
-        self.bk_biz_id = "bk_biz_id_token"
+        self.bk_biz_id = 123
         self.get_business_host_return = [
             {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1},
-            {"bk_host_innerip": "1.1.1.2", "bk_cloud_id": 2, "bk_attr": 2},
+            {"bk_host_innerip": "1.1.1.2", "bk_cloud_id": 2, "bk_attr": 2, "bk_supplier_account": "legacy"},
             {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
         ]
 
@@ -64,6 +65,21 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.project_patcher.stop()
         self.cc_get_host_patcher.stop()
 
+    @patch("django.conf.settings.ENABLE_IPV6", False)
+    @patch("gcloud.utils.cmdb.get_client_by_username")
+    def test_ipv4_legacy_output_without_requesting_supplier(self, get_client):
+        EnvironmentVariables.objects.create(key="BKAPP_DEFAULT_SUPPLIER_ACCOUNT", value="42")
+        query = get_client.return_value.api.list_biz_hosts
+        query.return_value = {"result": True, "data": {"count": 1, "info": [{"bk_host_innerip": "1.1.1.1"}]}}
+        variable = VarCmdbAttributeQuery(self.name, "1.1.1.1", self.context, self.pipeline_data)
+        self.assertEqual(variable.get_value()["1.1.1.1"]["bk_supplier_account"], "42")
+        self.assertTrue(query.called)
+        for args, kwargs in query.call_args_list:
+            self.assertNotIn("bk_supplier_account", args[0]["fields"])
+            self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], self.tenant_id)
+        query.return_value = {"result": True, "data": {"count": 0, "info": []}}
+        self.assertEqual(variable.get_value(), {})
+
     @patch("django.conf.settings.ENABLE_IPV6", True)
     def test_get_value(self):
         mock_get_business_host = MagicMock(return_value=self.get_business_host_return)
@@ -79,9 +95,9 @@ class VarCmdbAttributeQueryTestCase(TestCase):
         self.assertEqual(
             value,
             {
-                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1},
-                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2},
-                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3},
+                "1.1.1.1": {"bk_host_innerip": "1.1.1.1", "bk_attr": 1, "bk_supplier_account": "0"},
+                "1.1.1.2": {"bk_host_innerip": "1.1.1.2", "bk_attr": 2, "bk_supplier_account": "legacy"},
+                "1.1.1.3": {"bk_host_innerip": "1.1.1.3", "bk_attr": 3, "bk_supplier_account": "0"},
             },
         )
         mock_get_business_host_by_hosts_ids.assert_called_once_with(
@@ -113,7 +129,6 @@ class VarCmdbAttributeQueryTestCase(TestCase):
                 "bk_os_type",
                 "bk_mac",
                 "bk_bak_operator",
-                "bk_supplier_account",
                 "bk_sn",
                 "bk_cpu_module",
                 "bk_host_innerip_v6",

@@ -22,7 +22,6 @@ from gcloud.core.models import EnvironmentVariables
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import CCPluginIPMixin
 
 logger = logging.getLogger("celery")
@@ -108,6 +107,15 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
             hostname_rule.extend(custom_rule)
         if not hostname_rule:
             data.set_outputs("ex_data", _("请选择至少一种规则"))
+            return False
+
+        # 删除拼接字段或代入默认值都可能将错误的属性值写回主机。
+        attribute_rules = (self.FileCode.host_rule, self.FileCode.set_rule, self.FileCode.module_rule)
+        if custom_property == "bk_supplier_account" or any(
+            rule["field_rule_code"] in attribute_rules and rule["field_content"] == "bk_supplier_account"
+            for rule in hostname_rule
+        ):
+            data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请修改主机属性或拼接规则后重试"))
             return False
 
         hostname_rule = sorted(hostname_rule, key=lambda e: str(e.__getitem__("field_order")))

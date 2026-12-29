@@ -17,12 +17,28 @@ from django.utils.translation import gettext_lazy as _
 
 from api.utils.request import batch_request
 from gcloud.conf import settings
-from gcloud.core.models import EnvironmentVariables, StaffGroupSet
+from gcloud.core.models import Business, EnvironmentVariables, StaffGroupSet
+from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 
 logger = logging.getLogger("root")
 logger_celery = logging.getLogger("celery")
+
+
+def get_default_supplier_account():
+    """CMDB 7.3 不再保证返回供应商账号，旧模板按字符串读取该属性。"""
+    return str(EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", "0") or "0")
+
+
+def get_template_supplier_account(tenant_id, bk_biz_id):
+    """仅用于历史变量输出，不改变网关路由或请求身份。"""
+    tenant_id = resolve_task_tenant(tenant_id)
+    if bk_biz_id and int(bk_biz_id) > 0:
+        owner = Business.objects.filter(tenant_id=tenant_id, cc_id=bk_biz_id).values_list("cc_owner", flat=True).first()
+        if owner:
+            return owner
+    return get_default_supplier_account()
 
 
 def get_business_host_topo(tenant_id, username, bk_biz_id, host_fields, ip_list=None, property_filters=None):

@@ -23,6 +23,7 @@ from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
+from gcloud.utils.cmdb import get_template_supplier_account
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
@@ -45,9 +46,11 @@ def get_set_property(tenant_id, operator):
         message = handle_api_error("cc", "search_object_attribute", kwargs, cc_result)
         logger.error(message)
         raise ApiRequestError(message)
-    obj_property = ["bk_set_id"]
+    # 保留历史模板的输出字段，即使新版模型已移除供应商账号。
+    obj_property = ["bk_set_id", "bk_supplier_account"]
     for item in cc_result["data"]:
-        obj_property.append(item["bk_property_id"])
+        if item["bk_property_id"] not in ("bk_set_id", "bk_supplier_account"):
+            obj_property.append(item["bk_property_id"])
     return obj_property
 
 
@@ -62,7 +65,8 @@ def cc_execute_dynamic_group(tenant_id, operator, bk_biz_id, bk_group_id, set_fi
     """
     client = get_client_by_username(operator, stage=settings.BK_APIGW_STAGE_NAME)
     set_data_dir = {}
-    kwargs = {"bk_biz_id": bk_biz_id, "id": bk_group_id, "fields": set_field}
+    fields = [field for field in set_field if field != "bk_supplier_account"]
+    kwargs = {"bk_biz_id": bk_biz_id, "id": bk_group_id, "fields": fields}
     group_info = batch_request(
         client.api.execute_dynamic_group,
         kwargs,
@@ -70,9 +74,11 @@ def cc_execute_dynamic_group(tenant_id, operator, bk_biz_id, bk_group_id, set_fi
         path_params={"bk_biz_id": bk_biz_id, "id": bk_group_id},
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
+    supplier_account = get_template_supplier_account(tenant_id, bk_biz_id) if group_info else None
     for _field in set_field:
         set_data_dir[_field] = []
     for set_data in group_info:
+        set_data = {"bk_supplier_account": supplier_account, **set_data}
         for _field in set_field:
             set_data_dir[_field].append(str(set_data.get(_field, "")))
     for _field in set_field:

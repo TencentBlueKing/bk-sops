@@ -24,7 +24,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import cc_format_prop_data, cc_format_tree_mode_id
 
 logger = logging.getLogger("celery")
@@ -102,6 +101,8 @@ class CCCreateSetService(BasePluginService):
         for set_params in cc_set_info:
             set_property = {}
             for key, value in list(set_params.items()):
+                if key == "bk_supplier_account":
+                    continue
                 if value:
                     if key == "bk_set_env" and value not in bk_set_env["data"].values():
                         data.set_outputs("ex_data", _("环境类型校验失败，请重试并修改为正确的环境类型"))

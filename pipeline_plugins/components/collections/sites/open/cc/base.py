@@ -50,6 +50,18 @@ __group_name__ = _("配置平台(CMDB)")
 cc_handle_api_error = partial(handle_api_error, __group_name__)
 
 
+def prepare_update_rows(rows, lookup_key):
+    """单行扩展前去除历史供应商列，定位字段本身不能算作一次更新。"""
+    result = []
+    for index, row in enumerate(rows, 1):
+        if "bk_supplier_account" in row and not any(
+            value not in (None, "") for key, value in row.items() if key not in (lookup_key, "bk_supplier_account")
+        ):
+            raise ValueError(_("配置平台已移除 bk_supplier_account，请为第 {} 行选择其他更新属性").format(index))
+        result.append({key: value for key, value in row.items() if key != "bk_supplier_account"})
+    return result
+
+
 class BkObjType(Enum):
     """
     模型层级类型对应的逆序深度，以host为起点，索引从0开始
