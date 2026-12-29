@@ -601,6 +601,13 @@
                     this.labelDrag = false
                     return
                 }
+                // 执行页拖动标签会平移画布，松手时仍可能触发标签点击。
+                if (this.canvasData.locations[0].mode === 'execute' && e.detail > 0) {
+                    const start = this.$refs.jsFlow.mouseDownPos
+                    if (start && (Math.abs(e.pageX - start.x) > 16 || Math.abs(e.pageY - start.y) > 16)) {
+                        return
+                    }
+                }
                 const $branchEl = e.target
                 const lineId = $branchEl.dataset.lineid
                 const nodeId = $branchEl.dataset.nodeid
