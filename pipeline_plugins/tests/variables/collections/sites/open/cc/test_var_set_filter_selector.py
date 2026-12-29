@@ -16,6 +16,7 @@ from unittest.util import safe_repr
 from django.test import TestCase
 from mock import MagicMock, patch
 
+from gcloud.core.models import Business
 from gcloud.exceptions import ApiRequestError
 from pipeline_plugins.variables.collections.sites.open.cmdb.var_set_filter_selector import SetInfo, VarSetFilterSelector
 
@@ -61,10 +62,13 @@ class VarSetFilterSelectorTestCase(TestCase):
 
     @patch(GET_CLIENT_BY_USERNAME)
     def test_supplier_path_and_legacy_output(self, get_client):
+        Business.objects.create(tenant_id=self.tenant_id, cc_id=2, cc_owner="biz-owner")
         search = get_client.return_value.api.search_set
         search.return_value = {"result": True, "data": {"info": [{"bk_set_id": 1, "bk_supplier_account": "old"}]}}
         selector = VarSetFilterSelector(pipeline_data=self.pipeline_data, value=self.value, name="test", context={})
         self.assertEqual(selector.get_value().flat__bk_supplier_account, "old")
+        search.return_value = {"result": True, "data": {"info": [{"bk_set_id": 2}]}}
+        self.assertEqual(selector.get_value().flat__bk_supplier_account, "biz-owner")
         args, kwargs = search.call_args
         self.assertEqual(kwargs["path_params"]["bk_supplier_account"], "0")
         self.assertNotIn("bk_supplier_account", args[0])

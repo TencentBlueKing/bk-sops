@@ -95,6 +95,33 @@ class ProjectModelTestCase(TestCase):
         ]
 
     @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST)
+    def test_sync_rejects_inconsistent_tenants_before_writing(self, get_businesses):
+        first, second, _ = CaseData.sync_projects_from_cmdb_business_data()["biz_list"]
+        with self.settings(ENABLE_MULTI_TENANT_MODE=True):
+            for key in ("tenant_id", "bk_tenant_id"):
+                get_businesses.return_value = [first, {**second, key: "other"}]
+                with self.assertRaisesRegex(ValueError, "different tenant"):
+                    project.sync_projects_from_cmdb("user", tenant_id="system")
+                self.assertFalse(Business.objects.exists())
+                self.assertFalse(Project.objects.exists())
+
+    @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST)
+    def test_sync_preserves_missing_owner_only_within_tenant(self, get_businesses):
+        biz = CaseData.sync_projects_from_cmdb_business_data()["biz_list"][0]
+        biz.pop("bk_supplier_account")
+        get_businesses.return_value = [biz]
+        Business.objects.create(cc_id=1, tenant_id="system", cc_owner="legacy")
+        EnvironmentVariables.objects.create(key="BKAPP_DEFAULT_SUPPLIER_ACCOUNT", value="42")
+        project.sync_projects_from_cmdb("user", tenant_id="system")
+        self.assertEqual(Business.objects.get(cc_id=1).cc_owner, "legacy")
+        get_businesses.return_value = [dict(biz, tenant_id="other")]
+        project.sync_projects_from_cmdb("user", tenant_id="other")
+        self.assertEqual(Business.objects.get(cc_id=1).cc_owner, "42")
+        get_businesses.return_value = [dict(biz, tenant_id="other", bk_supplier_account=0)]
+        project.sync_projects_from_cmdb("user", tenant_id="other")
+        self.assertEqual(Business.objects.get(cc_id=1).cc_owner, "0")
+
+    @patch(CORE_PROJECT_GET_USER_BUSINESS_LIST)
     def test_empty_then_recovered_and_explicitly_archived(self, get_businesses):
         biz = CaseData.sync_projects_from_cmdb_business_data()["biz_list"][0]
         get_businesses.side_effect = [[], [biz], [dict(biz, bk_data_status="disabled")]]

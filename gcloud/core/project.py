@@ -29,10 +29,23 @@ BUSINESS_LOCATION_V1 = "v1.0"
 
 def sync_projects_from_cmdb(username, tenant_id, use_cache=True):
     biz_list = get_user_business_list(username=username, tenant_id=tenant_id, use_cache=use_cache)
+    # 旧版 CMDB 不返回租户字段。显式租户不匹配时整批拒绝，避免部分同步。
+    if settings.ENABLE_MULTI_TENANT_MODE and any(
+        biz.get(key) and biz[key] != tenant_id for biz in biz_list for key in ("bk_tenant_id", "tenant_id")
+    ):
+        raise ValueError("CMDB returned a business for a different tenant")
     business_dict = {}
     all_biz_cc_ids = set()
     archived_biz_cc_ids = set()
     active_biz_cc_ids = set()
+    # 新版 CMDB 可能不再返回供应商账号。只保留本租户的历史值，不能沿用其他租户的账号。
+    missing_owners = [
+        biz["bk_biz_id"] for biz in biz_list if "bk_biz_id" in biz and biz.get("bk_supplier_account") in (None, "")
+    ]
+    owners = dict(
+        Business.objects.filter(tenant_id=tenant_id, cc_id__in=missing_owners).values_list("cc_id", "cc_owner")
+    )
+    default_owner = EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", "0") or "0"
 
     for biz in biz_list:
         if biz["bk_biz_name"] == "资源池":
@@ -54,9 +67,12 @@ def sync_projects_from_cmdb(username, tenant_id, use_cache=True):
         else:
             active_biz_cc_ids.add(biz_cc_id)
 
+        owner = biz.get("bk_supplier_account")
+        if owner in (None, ""):
+            owner = owners.get(biz_cc_id) or default_owner
         defaults = {
             "cc_name": biz["bk_biz_name"],
-            "cc_owner": EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0),
+            "cc_owner": owner,
             "cc_company": biz.get("bk_supplier_id") or 0,
             "time_zone": biz.get("time_zone", ""),
             "life_cycle": biz.get("life_cycle") or "",

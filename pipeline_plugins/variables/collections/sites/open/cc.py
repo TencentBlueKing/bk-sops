@@ -24,7 +24,7 @@ from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.models import Project
 from gcloud.core.task_tenant import resolve_task_tenant
-from gcloud.utils.cmdb import get_business_host, get_business_host_by_hosts_ids, get_default_supplier_account
+from gcloud.utils.cmdb import get_business_host, get_business_host_by_hosts_ids, get_template_supplier_account
 from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex, get_plat_ip_by_regex
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base.utils.adapter import cc_get_inner_ip_by_module_id
@@ -382,7 +382,7 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
         username = self.pipeline_data["executor"]
         tenant_id = resolve_task_tenant(self.pipeline_data.get("tenant_id"))
         project_id = self.pipeline_data["project_id"]
-        project = Project.objects.get(id=project_id)
+        project = Project.objects.get(id=project_id, tenant_id=tenant_id)
         bk_biz_id = project.bk_biz_id if project.from_cmdb else ""
 
         if settings.ENABLE_IPV6:
@@ -396,7 +396,7 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
         if not hosts_list:
             return {}
         hosts = {}
-        supplier_account = get_default_supplier_account()
+        supplier_account = get_template_supplier_account(tenant_id, bk_biz_id)
         for host in hosts_list:
             ip = host["bk_host_innerip_v6"] if host.get("bk_host_innerip_v6") in ipv6_list else host["bk_host_innerip"]
             host.setdefault("bk_supplier_account", supplier_account)

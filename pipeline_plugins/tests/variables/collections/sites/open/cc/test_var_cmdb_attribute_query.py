@@ -30,7 +30,7 @@ class VarCmdbAttributeQueryTestCase(TestCase):
             "project_id": 1,
             "tenant_id": self.tenant_id,
         }
-        self.bk_biz_id = "bk_biz_id_token"
+        self.bk_biz_id = 123
         self.get_business_host_return = [
             {"bk_host_innerip": "1.1.1.1", "bk_cloud_id": 1, "bk_attr": 1},
             {"bk_host_innerip": "1.1.1.2", "bk_cloud_id": 2, "bk_attr": 2, "bk_supplier_account": "legacy"},

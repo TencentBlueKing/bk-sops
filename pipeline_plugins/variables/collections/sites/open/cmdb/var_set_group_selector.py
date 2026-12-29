@@ -23,7 +23,7 @@ from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
-from gcloud.utils.cmdb import get_default_supplier_account
+from gcloud.utils.cmdb import get_template_supplier_account
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
@@ -74,7 +74,7 @@ def cc_execute_dynamic_group(tenant_id, operator, bk_biz_id, bk_group_id, set_fi
         path_params={"bk_biz_id": bk_biz_id, "id": bk_group_id},
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
-    supplier_account = get_default_supplier_account() if group_info else None
+    supplier_account = get_template_supplier_account(tenant_id, bk_biz_id) if group_info else None
     for _field in set_field:
         set_data_dir[_field] = []
     for set_data in group_info:

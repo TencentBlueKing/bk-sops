@@ -23,7 +23,7 @@ from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
-from gcloud.utils.cmdb import get_default_supplier_account
+from gcloud.utils.cmdb import get_default_supplier_account, get_template_supplier_account
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
 
@@ -67,9 +67,12 @@ def cc_filter_set_variables(tenant_id, operator, bk_biz_id, bk_obj_id, bk_obj_va
             ).format(kwargs=kwargs, result=result)
             logger.error(err_msg)
             raise ApiRequestError(err_msg)
-        results.extend({"bk_supplier_account": supplier_account, **item} for item in result["data"]["info"])
+        results.extend(result["data"]["info"])
     if not results:
         return [], set()
+    if any("bk_supplier_account" not in item for item in results):
+        owner = get_template_supplier_account(tenant_id, bk_biz_id)
+        results = [{"bk_supplier_account": owner, **item} for item in results]
     bk_attributes = reduce(set.intersection, [set(result.keys()) for result in results])
     return results, bk_attributes
 

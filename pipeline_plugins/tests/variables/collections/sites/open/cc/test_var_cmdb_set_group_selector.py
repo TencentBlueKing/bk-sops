@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 from django.test import TestCase
 from mock import MagicMock, patch
 
+from gcloud.core.models import Business
 from gcloud.exceptions import ApiRequestError
 from pipeline_plugins.variables.collections.sites.open.cmdb.var_set_group_selector import (
     SetGroupInfo,
@@ -204,6 +205,7 @@ class VarSetGroupSelectorTestCase(TestCase):
 
     @patch(GET_CLIENT_BY_USERNAME)
     def test_supplier_output_with_old_and_new_models(self, get_client):
+        Business.objects.create(tenant_id=self.tenant_id, cc_id=123, cc_owner="biz-owner")
         api = get_client.return_value.api
         for fields in ([], [{"bk_property_id": "bk_supplier_account"}]):
             api.search_object_attribute.return_value = {"result": True, "data": fields}
@@ -213,8 +215,8 @@ class VarSetGroupSelectorTestCase(TestCase):
             }
             value = VarSetGroupSelector(pipeline_data=self.pipeline_data, value=self.value, name="test", context={})
             result = value.get_value()
-            self.assertEqual(result.bk_supplier_account, ["0", "old"])
-            self.assertEqual(result.flat__bk_supplier_account, "0,old")
+            self.assertEqual(result.bk_supplier_account, ["biz-owner", "old"])
+            self.assertEqual(result.flat__bk_supplier_account, "biz-owner,old")
             for args, kwargs in api.execute_dynamic_group.call_args_list:
                 self.assertEqual(args[0]["fields"], ["bk_set_id"])
 
