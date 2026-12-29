@@ -14,8 +14,10 @@ import datetime
 from unittest import mock, skipUnless
 
 import factory
+from django.db import connection
 from django.db.models import signals
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 try:
@@ -31,7 +33,7 @@ _SUPP = "gcloud.contrib.admin.diagnostics.supplement"
 @skipUnless(DIAGNOSTICS_AVAILABLE, "pipeline.contrib.diagnostics unavailable (requires bamboo-pipeline>=3.24.12)")
 class SupplementScanTest(TestCase):
     def test_running_task_without_live_process_is_flagged(self):
-        with mock.patch(_SUPP + "._running_root_ids", return_value=["root-run"]), mock.patch(
+        with mock.patch(_SUPP + "._running_root_ids", return_value=(["root-run"], None)), mock.patch(
             _SUPP + "._roots_with_live_process", return_value=set()
         ), mock.patch(_SUPP + "._still_running", return_value=True), mock.patch(
             _SUPP + ".upsert_case", return_value=mock.MagicMock()
@@ -44,7 +46,7 @@ class SupplementScanTest(TestCase):
         self.assertEqual(len(cases), 1)
 
     def test_running_task_with_live_process_is_not_flagged(self):
-        with mock.patch(_SUPP + "._running_root_ids", return_value=["root-run"]), mock.patch(
+        with mock.patch(_SUPP + "._running_root_ids", return_value=(["root-run"], None)), mock.patch(
             _SUPP + "._roots_with_live_process", return_value={"root-run"}
         ), mock.patch(_SUPP + ".upsert_case") as m_upsert:
             from gcloud.contrib.admin.diagnostics.supplement import scan_running_tasks_without_live_process
@@ -55,7 +57,9 @@ class SupplementScanTest(TestCase):
         self.assertEqual(cases, [])
 
     def test_no_running_tasks_produces_no_cases(self):
-        with mock.patch(_SUPP + "._running_root_ids", return_value=[]), mock.patch(_SUPP + ".upsert_case") as m_upsert:
+        with mock.patch(_SUPP + "._running_root_ids", return_value=([], None)), mock.patch(
+            _SUPP + ".upsert_case"
+        ) as m_upsert:
             from gcloud.contrib.admin.diagnostics.supplement import scan_running_tasks_without_live_process
 
             cases = scan_running_tasks_without_live_process()
@@ -236,6 +240,45 @@ class SupplementScanRealDataTest(DiagnosticsDataMixin, TestCase):
         cases = self.scan(batch=2)
 
         self.assertEqual({case.root_pipeline_id for case in cases}, {"root-order-2", "root-order-3"})
+
+    def test_candidate_queries_bound_both_tables_and_skip_id_gaps(self):
+        old = self.create_task("older")
+        self.create_task("finished", is_finished=True)
+        new = self.create_task("newer")
+        type(new).objects.filter(pk=new.pk).update(id=old.pk + 1000000)
+        self.create_task("young", started_ago=60)
+
+        with mock.patch(_SUPP + ".TASK_PAGE_SIZE", 2), CaptureQueriesContext(connection) as queries:
+            cases = self.scan(batch=2)
+
+        self.assertEqual([case.root_pipeline_id for case in cases], ["newer", "older"])
+        statements = [q["sql"].upper() for q in queries if "START_TIME" in q["sql"].upper()]
+        self.assertEqual(len(statements), 2)
+        for sql in statements:
+            self.assertNotIn(" JOIN ", sql)
+            self.assertIn(" IN (", sql)
+
+    def test_sparse_candidates_resume_without_skipping_new_tasks(self):
+        self.create_task("old")
+        for index in range(5):
+            self.create_task("young-{}".format(index), started_ago=60)
+
+        with mock.patch.multiple(_SUPP, TASK_PAGE_SIZE=2, TASK_PAGE_LIMIT=2, RECENT_PAGES=1):
+            self.assertEqual(self.scan(), [])
+            self.create_task("new")
+            self.assertEqual([case.root_pipeline_id for case in self.scan()], ["new", "old"])
+
+    def test_zero_batch_does_not_scan(self):
+        with self.assertNumQueries(0):
+            self.assertEqual(self.scan(batch=0), [])
+
+    def test_full_batch_in_history_resumes_after_last_returned_task(self):
+        for name in ("oldest", "older", "recent"):
+            self.create_task(name)
+        self.create_task("young", started_ago=60)
+        with mock.patch.multiple(_SUPP, TASK_PAGE_SIZE=2, TASK_PAGE_LIMIT=2, RECENT_PAGES=1):
+            self.assertEqual([c.root_pipeline_id for c in self.scan(batch=2)], ["recent", "older"])
+            self.assertEqual([c.root_pipeline_id for c in self.scan(batch=2)], ["recent", "oldest"])
 
     def test_min_running_seconds_is_configurable(self):
         self.create_task("root-tunable", started_ago=120)
