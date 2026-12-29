@@ -1071,6 +1071,7 @@
                         }
                     })
                     let exit = false
+                    const connectedTargets = new Set()
                     Object.values(matchLines).forEach(values => {
                         // 删除旧的连线，创建新的连线
                         const result = this.updateConnector({
@@ -1095,11 +1096,12 @@
                             exit = true
                         }
                         this.$emit('onLineChange', 'add', startLine)
+                        this.$nextTick(() => this.$refs.jsFlow.createConnector(startLine))
+                        // 多条分支插入同一汇聚网关时，共用的出口只绘制一次。
+                        if (connectedTargets.has(endLine.target.id)) return
+                        connectedTargets.add(endLine.target.id)
                         this.$emit('onLineChange', 'add', endLine)
-                        this.$nextTick(() => {
-                            this.$refs.jsFlow.createConnector(startLine)
-                            this.$refs.jsFlow.createConnector(endLine)
-                        })
+                        this.$nextTick(() => this.$refs.jsFlow.createConnector(endLine))
                     })
                     // 删除节点两端插入连线的端点,isCreate为true时表示从左侧菜单栏直接拖拽创建，插入端点还存在在画布里面
                     const nodeDom = document.querySelector(!isCreate ? `#${location.id}` : '.canvas-flow-wrap')
