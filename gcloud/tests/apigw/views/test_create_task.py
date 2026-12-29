@@ -44,10 +44,12 @@ TEST_PIPELINE_TREE = {
             "name": "node1",
             "type": "ServiceActivity",
             "optional": False,
-            "component": {"code": "demo", "data": {}},
+            "component": {"code": "demo", "data": {"input": {"value": "${key1}"}}},
         }
     },
-    "constants": {"key1": {"value": ""}},
+    "gateways": {},
+    "outputs": [],
+    "constants": {"${key1}": {"value": "", "source_type": "custom", "index": 0}},
 }
 
 
@@ -361,7 +363,7 @@ class CreateTaskAPITest(APITest):
                     data=json.dumps(
                         {
                             "name": "name",
-                            "constants": {"key1": "value1", "key2": "value2"},
+                            "constants": {"${key1}": "value1", "key2": "value2"},
                             "pipeline_tree": TEST_PIPELINE_TREE,
                             "flow_type": "common",
                         }
@@ -378,8 +380,8 @@ class CreateTaskAPITest(APITest):
                     creator=TEST_USERNAME,
                     description="",
                     pipeline_tree={
-                        "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
-                        "constants": {"key1": {"value": "value1"}},
+                        **TEST_PIPELINE_TREE,
+                        "constants": {"${key1}": {"value": "value1", "source_type": "custom", "index": 0}},
                     },
                 )
 
@@ -394,7 +396,7 @@ class CreateTaskAPITest(APITest):
                     flow_type="common",
                     current_flow="execute_task",
                     engine_ver=2,
-                    extra_info='{"keys_in_constants_parameter":["key1","key2"]}',
+                    extra_info='{"keys_in_constants_parameter":["${key1}","key2"]}',
                 )
 
                 data = json.loads(response.content)
@@ -1182,9 +1184,11 @@ class CreateTaskAPITest(APITest):
         导致无法匹配两个独立选项。此处断言创建后的 value 已转换为 ["v1", "v2"]。
         """
         pipeline_tree = {
-            "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
+            **copy.deepcopy(TEST_PIPELINE_TREE),
             "constants": {
-                "key1": {
+                "${key1}": {
+                    "source_type": "custom",
+                    "index": 0,
                     "is_meta": True,
                     "custom_type": "text_value_select",
                     "value": {
@@ -1219,7 +1223,7 @@ class CreateTaskAPITest(APITest):
             self.assertTrue(data["result"], msg=data)
 
             called_pipeline_tree = TaskFlowInstance.objects.create_pipeline_instance.call_args[1]["pipeline_tree"]
-            self.assertEqual(called_pipeline_tree["constants"]["key1"]["value"], ["v1", "v2"])
+            self.assertEqual(called_pipeline_tree["constants"]["${key1}"]["value"], ["v1", "v2"])
 
             TaskFlowInstance.objects.create_pipeline_instance.reset_mock()
 
@@ -1246,9 +1250,11 @@ class CreateTaskAPITest(APITest):
     def test_create_task__text_value_select_single_default_keep_string(self):
         """文本值下拉框单选默认值未传覆盖参数时，应保持原字符串，不做拆分。"""
         pipeline_tree = {
-            "activities": copy.deepcopy(TEST_PIPELINE_TREE["activities"]),
+            **copy.deepcopy(TEST_PIPELINE_TREE),
             "constants": {
-                "key1": {
+                "${key1}": {
+                    "source_type": "custom",
+                    "index": 0,
                     "is_meta": True,
                     "custom_type": "text_value_select",
                     "value": {
@@ -1283,7 +1289,7 @@ class CreateTaskAPITest(APITest):
             self.assertTrue(data["result"], msg=data)
 
             called_pipeline_tree = TaskFlowInstance.objects.create_pipeline_instance.call_args[1]["pipeline_tree"]
-            self.assertEqual(called_pipeline_tree["constants"]["key1"]["value"], "v1")
+            self.assertEqual(called_pipeline_tree["constants"]["${key1}"]["value"], "v1")
 
             TaskFlowInstance.objects.create_pipeline_instance.reset_mock()
 

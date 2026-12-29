@@ -399,6 +399,13 @@ def build_pipeline_tree_from_template(
         if key in override_constants:
             constant["value"] = deepcopy(override_constants[key])
 
+    if not exclude_task_nodes_id:
+        # 未剔除节点时不需要改写拓扑，但仍须按最终入参清理未引用的模板变量。
+        try:
+            PipelineTemplateWebPreviewer.remove_useless_constants(exclude_task_nodes_id, template_tree)
+        except Exception as e:
+            raise PipelineException(_("根据模板构建任务流程树失败: {error}").format(error=e)) from e
+
     if validate_web_tree:
         validate_web_pipeline_tree(template_tree)
     validate_executor_proxy(template_tree, username, template_pipeline_tree=origin_template_tree)

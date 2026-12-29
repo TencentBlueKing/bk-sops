@@ -238,6 +238,23 @@ class CreateTaskFlowInstanceSerializerTreeBindingTestCase(SimpleTestCase):
         self.assertEqual(rebuilt["constants"]["${hidden_var}"]["value"], "default_hidden")
         self.assertNotIn("${extra_var}", rebuilt["constants"])
 
+    def test_full_template_prunes_unused_group_and_preserves_indirect_inputs(self):
+        tree = _build_two_node_tree()
+        constants = tree["constants"]
+        constants["${set_group}"] = dict(
+            constants["${visible_var}"], key="${set_group}", index=2, custom_type="set_group_selector", value="missing"
+        )
+        constants["${source}"] = dict(constants["${visible_var}"], key="${source}", index=3, value="used")
+        submitted = copy.deepcopy(tree)
+        submitted["constants"]["${visible_var}"]["value"] = "${source}"
+        submitted["constants"].pop("${set_group}")
+        rebuilt = self._make_serializer()._build_pipeline_tree_from_template(
+            self._make_template(tree), submitted, "alice"
+        )
+        self.assertEqual(set(rebuilt["constants"]), {"${visible_var}", "${hidden_var}", "${source}"})
+        self.assertEqual(set(rebuilt["activities"]), set(tree["activities"]))
+        self.assertIn("${set_group}", tree["constants"])
+
     def test_allows_excluding_optional_node_and_rejects_excluding_required_node(self):
         template_tree = _build_two_node_tree(act1_optional=False, act2_optional=True)
         template = self._make_template(template_tree)

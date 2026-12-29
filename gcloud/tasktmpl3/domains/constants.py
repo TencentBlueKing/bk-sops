@@ -10,7 +10,6 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import copy
 import logging
 import re
 from typing import List
@@ -109,42 +108,41 @@ def preview_node_inputs(
     parent_params: dict = {},
     subprocess_simple_inputs: bool = False,
 ):
-    def get_need_render_context_keys():
-        # 如果遇到子流程，到最后一层才会实际去解析需要渲染的变量
-        node_info = pipeline["activities"][node_id]
-        node_inputs = copy.deepcopy(node_info.get("component", {}).get("inputs", {}))
-        pipeline_inputs = copy.deepcopy(pipeline["data"].get("inputs", {}))
-        pipeline_inputs.update(parent_params)
-        keys = get_references(pipeline_inputs, node_inputs)
-        return keys
-
-    # 对于子流程内的节点，拿不到当前node_id的type和code
-    node_type = pipeline["activities"].get(node_id, {}).get("type")
-    node_code = pipeline["activities"].get(node_id, {}).get("component", {}).get("code")
-    # 只优化普通节点的渲染过程
-    if node_type == NodeType.ServiceActivity.value and node_code != "subprocess_plugin":
-        need_render_context_keys = get_need_render_context_keys()
+    # 旧快照可能包含未引用的动态变量。逐层按当前子流程的入参分析依赖，
+    # 目标节点在更深层时，不能用它的 ID 在父流程查找。
+    activity = pipeline["activities"][subprocess_stack[0] if subprocess_stack else node_id]
+    node_type = activity.get("type")
+    node_code = activity.get("component", {}).get("code")
+    pipeline_inputs = {**pipeline["data"].get("inputs", {}), **parent_params}
+    if node_type == NodeType.SubProcess.value:
+        raw_inputs = activity["params"]
+    elif node_type == NodeType.ServiceActivity.value:
+        raw_inputs = activity["component"]["inputs"]
     else:
-        need_render_context_keys = list(pipeline["data"].get("inputs", {}).keys()) + list(parent_params.keys())
+        raise Exception(f"can not preview inputs for node type: {node_type}")
+
+    if node_code == "subprocess_plugin":
+        # 独立子流程插件使用内嵌流程定义，沿用原有渲染方式。
+        need_render_context_keys = pipeline_inputs.keys()
+        if subprocess_simple_inputs:
+            raw_inputs = raw_inputs["subprocess"]["value"]["pipeline"]["constants"]
+    else:
+        # get_references 会把间接依赖追加到输入字典，不能改写快照或把依赖作为参数返回。
+        need_render_context_keys = get_references(pipeline_inputs, raw_inputs.copy())
 
     context_values = [
         ContextValue(key=key, type=VAR_CONTEXT_MAPPING[info["type"]], value=info["value"], code=info.get("custom_type"))
-        for key, info in list(pipeline["data"].get("inputs", {}).items()) + list(parent_params.items())
+        for key, info in pipeline_inputs.items()
         if key in need_render_context_keys
     ]
 
     context = Context(runtime, context_values, root_pipeline_data)
 
+    inputs = Template({key: info["value"] for key, info in raw_inputs.items()}).render(context.hydrate(deformat=True))
     if subprocess_stack:
-        # 如果子流程依赖了父流程的变量，那么需要把父流程的变量传递到下一层子流程中
         subprocess = subprocess_stack[0]
-        child_pipeline = pipeline["activities"][subprocess]["pipeline"]
-        parent_hydrated_context = context.hydrate(deformat=True)
-        # 子流程需要有选择的渲染父流程的变量
-        param_data = {key: info["value"] for key, info in pipeline["activities"][subprocess]["params"].items()}
-        # 获取子流程的参数
-        hydrated_param_data = Template(param_data).render(parent_hydrated_context)
-        formatted_param_data = {key: {"value": value, "type": "plain"} for key, value in hydrated_param_data.items()}
+        child_pipeline = activity["pipeline"]
+        formatted_param_data = {key: {"value": value, "type": "plain"} for key, value in inputs.items()}
         existing_context_values = {
             context_value.key: {"type": "plain", "value": context_value.value}
             for context_value in runtime.get_context(subprocess)
@@ -161,21 +159,6 @@ def preview_node_inputs(
             subprocess_simple_inputs=subprocess_simple_inputs,
         )
 
-    if node_type == NodeType.ServiceActivity.value:
-        # 如果是独立子流程
-        if node_code == "subprocess_plugin" and subprocess_simple_inputs:
-            raw_inputs = pipeline["activities"][node_id]["component"]["inputs"]["subprocess"]["value"]["pipeline"][
-                "constants"
-            ]
-        else:
-            raw_inputs = pipeline["activities"][node_id]["component"]["inputs"]
-    elif node_type == NodeType.SubProcess.value:
-        raw_inputs = pipeline["activities"][node_id]["params"]
-    else:
-        raise Exception(f"can not preview inputs for node type: {node_type}")
-    raw_inputs = {key: info["value"] for key, info in raw_inputs.items()}
-    hydrated_context = context.hydrate(deformat=True)
-    inputs = Template(raw_inputs).render(hydrated_context)
     return inputs
 
 
