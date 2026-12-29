@@ -361,8 +361,9 @@
                     const { state: oldState, retry: oldRetry } = oldVal
                     const stateChanged = state !== oldState
                     const retryChanged = retry !== oldRetry
-                    const followPreview = this.followLatestLoop && this.canRefreshPreview && previewExecutionChanged(val, oldVal)
-                    if (followPreview) {
+                    const reachedTerminal = stateChanged && ['FINISHED', 'FAILED'].includes(state)
+                    const previewChanged = this.canRefreshPreview && previewExecutionChanged(val, oldVal)
+                    if (this.followLatestLoop && (reachedTerminal || previewChanged)) {
                         this.loadNodeInfo(true)
                     } else if ((state === 'FAILED' && !stateChanged && retryChanged) || (oldState === 'READY' && stateChanged)) {
                         this.loadNodeInfo()
