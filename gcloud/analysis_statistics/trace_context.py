@@ -27,10 +27,17 @@ CONTEXT_KEY = "_apm_context"
 GATEWAY_CREATE_METHODS = (TaskCreateMethod.API.value, TaskCreateMethod.MCP.value)
 
 
-def eligible(task):
+def eligible(task, starter=None):
     if not settings.TASK_EXECUTION_TRACE_ENABLED or task.is_child_taskflow:
         return False
     method = task.create_method
+    if method == TaskCreateMethod.APP.value and task.template_source != ONETIME:
+        if starter is not None:
+            return isinstance(starter, dict) and starter.get("source") in GATEWAY_CREATE_METHODS
+        # 普通页面任务无需反序列化业务参数。
+        if CONTEXT_KEY not in (task.extra_info or ""):
+            return False
+        return read_context(task.extra_info).get("start_source") in GATEWAY_CREATE_METHODS
     return method != TaskCreateMethod.PERIODIC.value and (
         task.template_source == ONETIME or method in GATEWAY_CREATE_METHODS or method == TaskCreateMethod.CLOCKED.value
     )
@@ -98,8 +105,8 @@ def without_trace_context(value):
 
 
 def record_start(task, starter):
-    """仅启动成功后合并归属。并发更新时放弃本次写入，不覆盖其他业务字段。"""
-    if not starter or not eligible(task):
+    """仅实际取得启动权的请求可合并归属，不覆盖并发写入的业务字段。"""
+    if not starter or not eligible(task, starter):
         return
     try:
         extra = json.loads(task.extra_info) if task.extra_info else {}
@@ -134,7 +141,33 @@ def record_start(task, starter):
             else:
                 logger.warning("Skipped concurrent task trace update for %s", task.pk)
     except Exception:
-        logger.exception("Failed to record successful task start %s", task.pk)
+        logger.exception("Failed to record task start %s", task.pk)
+
+
+def record_manual_start(task, starter):
+    """引擎可能在 run_pipeline 返回前完成归档，须在下发前记录启动方。"""
+    try:
+        previous = task.extra_info
+        record_start(task, starter)
+        written = task.extra_info
+    except Exception:
+        logger.exception("Failed to prepare manual task trace for %s", task.pk)
+        return None
+    if written == previous:
+        return None
+
+    def rollback():
+        # 在释放启动权前撤销本次写入，避免重试沿用失败请求的链路。
+        try:
+            with transaction.atomic():
+                if type(task).objects.filter(pk=task.pk, extra_info=written).update(extra_info=previous):
+                    task.extra_info = previous
+                else:
+                    logger.warning("Skipped concurrent task trace rollback for %s", task.pk)
+        except Exception:
+            logger.exception("Failed to roll back task start trace for %s", task.pk)
+
+    return rollback
 
 
 def clocked_extra_info(clocked, message):

@@ -29,7 +29,7 @@ from pipeline.eri.runtime import BambooDjangoRuntime
 import env
 import metrics
 from api.ai_sops_agent import AgentRequestType, BKSopsAgentClient
-from gcloud.constants import CallbackStatus
+from gcloud.constants import CallbackStatus, TaskCreateMethod
 from gcloud.core.trace import CallFrom, start_trace
 from gcloud.shortcuts.message import ATOM_FAILED, TASK_FINISHED, CmsiSender, send_task_flow_message
 from gcloud.taskflow3.domains.callback import TaskCallBacker
@@ -78,11 +78,17 @@ def prepare_and_start_task(self, task_id, project_id, username):
     ):
         # Celery 4.4 协议 2 在 Worker 中将自定义消息头展开到 request，直接 apply 则保留 headers。
         starter = self.request.get("sops_start_context") or (self.request.headers or {}).get("sops_start_context")
-        result = task.task_action("start", username)
-        if starter and settings.TASK_EXECUTION_TRACE_ENABLED and result.get("result"):
-            from gcloud.analysis_statistics.trace_context import record_start
+        tracing = starter and settings.TASK_EXECUTION_TRACE_ENABLED
+        if tracing and task.create_method == TaskCreateMethod.APP.value:
+            from gcloud.analysis_statistics.trace_context import record_manual_start
 
-            record_start(task, starter)
+            result = task.task_action("start", username, before_run=lambda: record_manual_start(task, starter))
+        else:
+            result = task.task_action("start", username)
+            if tracing and result.get("result"):
+                from gcloud.analysis_statistics.trace_context import record_start
+
+                record_start(task, starter)
         logger.info(
             "[prepare_and_start_task] celery start task (task_id={}, project_id={}) result: {}".format(
                 task_id, project_id, result
