@@ -37,7 +37,8 @@ export function previewOutputConfig (outputs, constants, nodeId) {
 
 // 仅在实时状态已结束、同一节点的详情仍在运行时补查，避免重复拉取正式输出。
 export function previewRefreshDelay (detail, current, retry) {
-    if (!detail.output_stream_enabled || detail.id !== current.id || detail.state !== 'RUNNING') return
+    if (detail.id !== current.id || detail.state !== 'RUNNING') return
+    if (current.state === 'SKIP' && !detail.output_stream_enabled) return
     if (['FINISHED', 'FAILED', 'SKIP'].includes(current.state)) return RETRY_DELAYS[retry]
 }
 

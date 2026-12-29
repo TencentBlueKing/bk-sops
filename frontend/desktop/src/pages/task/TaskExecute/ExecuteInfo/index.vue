@@ -51,6 +51,7 @@
                     </NodeCanvas>
                     <NodeExecuteInfo
                         v-if="nodeActivity"
+                        ref="nodeExecuteInfo"
                         v-bkloading="{ isLoading: (loading || executeInfoLoading) && !refreshingPreview, opacity: 1, zIndex: 100 }"
                         :key="executeInfoRandomKey"
                         :loading="loading"
@@ -425,16 +426,19 @@
                     }
                 }
             },
-            // 首次详情晚于终态返回，或终态刷新失败时，状态监听不会再次触发。
+            // 独立子任务可能先于父节点完成，此时状态已结束，详情仍在运行，状态监听不会再次触发。
             schedulePreviewRefresh (request, retry) {
-                const { id } = this.executeInfo
-                if (!this.canRefreshPreview || !this.followLatestLoop || id !== this.nodeDetailConfig.node_id) return
-                const delay = previewRefreshDelay(this.executeInfo, this.realTimeState, retry)
+                const getDelay = () => {
+                    if (!this.followLatestLoop || this.$refs.nodeExecuteInfo?.isHistoryRecord
+                        || this.executeInfo.id !== this.nodeDetailConfig.node_id) return
+                    if (this.executeInfo.output_stream_enabled && !this.canRefreshPreview) return
+                    return previewRefreshDelay(this.executeInfo, this.realTimeState, retry)
+                }
+                const delay = getDelay()
                 if (!delay) return
                 this.previewRefreshTimer = setTimeout(() => {
-                    if (request === this.nodeDetailRequest && this.followLatestLoop && this.canRefreshPreview
-                        && previewRefreshDelay(this.executeInfo, this.realTimeState, retry)) {
-                        this.loadNodeInfo(true, retry + 1)
+                    if (request === this.nodeDetailRequest && getDelay()) {
+                        return this.loadNodeInfo(true, retry + 1)
                     }
                 }, delay)
             },
