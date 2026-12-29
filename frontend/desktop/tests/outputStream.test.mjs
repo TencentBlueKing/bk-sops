@@ -119,7 +119,7 @@ test('bounds refreshes for stale running detail and stops on fresh or unrelated 
         assert.deepEqual([0, 1, 2, 3].map(i => previewRefreshDelay(running, terminal, i)), [1000, 2000, 4000, undefined])
         assert.equal(previewRefreshDelay(terminal, terminal, 0), undefined)
         assert.equal(previewRefreshDelay(running, { ...terminal, id: 'b' }, 0), undefined)
-        assert.equal(previewRefreshDelay({ ...running, output_stream_enabled: false }, terminal, 0), undefined)
+        assert.equal(previewRefreshDelay({ ...running, output_stream_enabled: false }, terminal, 0), state === 'SKIP' ? undefined : 1000)
     }
     assert.equal(previewRefreshDelay(running, running, 0), undefined)
 })

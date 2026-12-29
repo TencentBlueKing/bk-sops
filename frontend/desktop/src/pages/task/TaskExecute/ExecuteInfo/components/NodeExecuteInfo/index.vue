@@ -206,6 +206,9 @@
             }
         },
         computed: {
+            isHistoryRecord () {
+                return this.theExecuteRecord > 0 && this.theExecuteRecord < this.historyInfo.length
+            },
             ...mapState({
                 'atomFormConfig': state => state.atomForm.config,
                 'atomOutputConfig': state => state.atomForm.outputConfig,
@@ -273,7 +276,7 @@
                     this.isRecordLoading = true
                     const record = await this.getExecuteRecord(this.executeInfo, request)
                     if (request !== this.recordRequest) return
-                    const selectedHistory = this.followLatestLoop && this.theExecuteRecord < this.historyInfo.length
+                    const selectedHistory = this.followLatestLoop && this.isHistoryRecord
                         && Number(this.theExecuteTime) === Number(record.loop)
                         ? this.executeRecord.history_id
                         : null
