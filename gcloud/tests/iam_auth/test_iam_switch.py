@@ -1333,7 +1333,8 @@ class IAMSwitchTest(TestCase):
     def test_switch_refuses_mismatched_model_without_writing(self, api):
         model, roles = load_models()
         for field, bad_value in (
-            ("callback_url", "https://wrong.test"),
+            ("id", "other-system"),
+            ("name", ""),
             ("clients", []),
             ("ancestors", ["wrong"]),
             ("resource_type_id", "wrong"),
@@ -1344,12 +1345,14 @@ class IAMSwitchTest(TestCase):
                     (model["system"], model["resource_types"], model["actions"], roles)
                 )
                 obj = {
-                    "callback_url": system,
+                    "id": system,
+                    "name": system,
                     "clients": system,
                     "ancestors": resources[0],
                     "resource_type_id": actions[0],
                     "actions": role_list[0],
                 }[field]
+                system["callback_url"] = "https://old.example.test/"
                 obj[field] = bad_value
                 api.side_effect = [system] + [
                     {"count": len(items), "results": items} for items in (resources, actions, role_list)

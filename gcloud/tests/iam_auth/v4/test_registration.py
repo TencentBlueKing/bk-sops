@@ -19,6 +19,7 @@ from gcloud.iam_auth.api_v4.resources import (
     ListRoleResource,
     RetrieveSystemResource,
     UpdateRoleResource,
+    UpdateSystemResource,
 )
 from gcloud.iam_auth.conf import ACTION_RESOURCE_TYPES
 from gcloud.iam_auth.exceptions import IAMV4ProtocolError, IAMV4Unavailable
@@ -44,6 +45,49 @@ class BaseModelRegistrationContractTest(SimpleTestCase):
         response.status_code = status
         response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
         return response
+
+    def model_pages(self):
+        return [
+            {"count": len(rows), "results": rows}
+            for rows in (self.model["resource_types"], self.model["actions"], self.roles)
+        ]
+
+    @mock.patch("gcloud.iam_auth.model_registration._api_request")
+    def test_switch_syncs_only_callback_once(self, api):
+        expected = self.model["system"]["callback_url"]
+        for old_url, managers in (("https://old.example.test/", ["owner"]), ("", None)):
+            with self.subTest(old_url=old_url):
+                api.reset_mock()
+                current = dict(
+                    self.model["system"],
+                    name="Imported",
+                    description="Keep me",
+                    clients=[settings.APP_CODE, "another-client"],
+                    callback_url=old_url,
+                )
+                current.pop("managers", None)
+                if managers is not None:
+                    current["managers"] = managers
+                updated = dict(current, callback_url=expected)
+                api.side_effect = [current, *self.model_pages(), None, updated, *self.model_pages()]
+
+                ensure_switch_model("tenant-a")
+                ensure_switch_model("tenant-a")
+
+                self.assertEqual([c.args[0].method for c in api.call_args_list], ["GET"] * 4 + ["PUT"] + ["GET"] * 4)
+                resource, payload = api.call_args_list[4].args
+                self.assertIsInstance(resource, UpdateSystemResource)
+                expected_payload = dict(updated, tenant_id="tenant-a")
+                expected_payload["system_id"] = expected_payload.pop("id")
+                self.assertEqual(payload, expected_payload)
+
+    @mock.patch("gcloud.iam_auth.model_registration._api_request")
+    def test_switch_stops_when_callback_update_fails(self, api):
+        current = dict(self.model["system"], callback_url="https://old.example.test/")
+        api.side_effect = [current, *self.model_pages(), IAMV4Unavailable("update failed")]
+        with self.assertRaises(IAMV4Unavailable):
+            ensure_switch_model("tenant-a")
+        self.assertIsInstance(api.call_args.args[0], UpdateSystemResource)
 
     @override_settings(BK_IAM_V4_API_URL="https://iam.example.test/stage")
     @mock.patch("requests.sessions.Session.send")

@@ -170,7 +170,7 @@ def register_roles(tenant_id):
 
 
 def ensure_switch_model(tenant_id):
-    """Resume interrupted V4 setup without changing any imported object."""
+    """Validate imported bindings, sync the gateway callback and fill missing objects."""
     model, roles = load_models()
     validate_models(model, roles)
     system = model["system"]
@@ -184,8 +184,6 @@ def ensure_switch_model(tenant_id):
         clients = current.get("clients")
         if not isinstance(clients, list) or not all(client in clients for client in system["clients"]):
             raise IAMV4ProtocolError("IAM V4 system clients do not include this application")
-        if current.get("callback_url") != system["callback_url"]:
-            raise IAMV4ProtocolError("IAM V4 callback_url mismatch")
 
     # Check all bindings before writing. A role conflict must not leave new resources behind.
     pending = []
@@ -212,6 +210,21 @@ def ensure_switch_model(tenant_id):
             if actual is not None and binding(actual) != binding(item):
                 raise IAMV4ProtocolError(f"IAM V4 {key} binding mismatch: {item['id']}")
         pending.append((create_resource, key, expected, rows))
+
+    if current is not None and current.get("callback_url") != system["callback_url"]:
+        # IAM requires a full PUT. Preserve imported metadata and additional clients.
+        if not current.get("name"):
+            raise IAMV4ProtocolError("IAM V4 system name is missing")
+        payload = {
+            **params,
+            "name": current["name"],
+            "description": current.get("description", ""),
+            "clients": current["clients"],
+            "callback_url": system["callback_url"],
+        }
+        if "managers" in current:
+            payload["managers"] = current["managers"]
+        _api_request(UpdateSystemResource(), payload)
 
     for create_resource, key, expected, rows in pending:
         _create_missing(params, create_resource, key, expected, rows)
