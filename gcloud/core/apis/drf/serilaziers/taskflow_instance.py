@@ -25,6 +25,7 @@ from gcloud.contrib.appmaker.models import AppMaker
 from gcloud.core.apis.drf.serilaziers import ProjectSerializer
 from gcloud.core.apis.drf.serilaziers.taskflow import TaskSerializer
 from gcloud.core.models import Project
+from gcloud.taskflow3.meta import restore_missing_meta
 from gcloud.taskflow3.models import TaskFlowInstance
 from gcloud.taskflow3.utils import build_pipeline_tree_from_template
 from gcloud.tasktmpl3.models import TaskTemplate
@@ -96,7 +97,7 @@ class RetrieveTaskFlowInstanceSerializer(TaskFlowInstanceSerializer):
     constants_info = serializers.SerializerMethodField()
 
     def get_pipeline_tree(self, obj):
-        return json.dumps(obj.pipeline_tree)
+        return json.dumps(restore_missing_meta(obj.pipeline_tree, obj.pipeline_instance))
 
     def get_template_name(self, obj):
         try:
