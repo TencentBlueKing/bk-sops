@@ -27,17 +27,37 @@ CONTEXT_KEY = "_apm_context"
 GATEWAY_CREATE_METHODS = (TaskCreateMethod.API.value, TaskCreateMethod.MCP.value)
 
 
+def _agent_for_app(caller):
+    if not isinstance(caller, str) or not caller:
+        return ""
+    return settings.TASK_TRACE_AGENT_APPS.get(caller) or (caller if caller.startswith("ai-") else "")
+
+
+def _manual_start_eligible(source, caller, context):
+    # CLI 标识和 traceparent 均不能证明 Agent 身份。归档时仍以实际启动应用校验。
+    if source == TaskCreateMethod.MCP.value:
+        return True
+    return (
+        source == TaskCreateMethod.API.value
+        and bool(context.get("agent") and context.get("executor"))
+        and context["agent"] == _agent_for_app(caller)
+    )
+
+
 def eligible(task, starter=None):
     if not settings.TASK_EXECUTION_TRACE_ENABLED or task.is_child_taskflow:
         return False
     method = task.create_method
     if method == TaskCreateMethod.APP.value and task.template_source != ONETIME:
         if starter is not None:
-            return isinstance(starter, dict) and starter.get("source") in GATEWAY_CREATE_METHODS
+            return isinstance(starter, dict) and _manual_start_eligible(
+                starter.get("source"), starter.get("caller"), starter
+            )
         # 普通页面任务无需反序列化业务参数。
         if CONTEXT_KEY not in (task.extra_info or ""):
             return False
-        return read_context(task.extra_info).get("start_source") in GATEWAY_CREATE_METHODS
+        context = read_context(task.extra_info)
+        return _manual_start_eligible(context.get("start_source"), context.get("starter_app"), context)
     return method != TaskCreateMethod.PERIODIC.value and (
         task.template_source == ONETIME or method in GATEWAY_CREATE_METHODS or method == TaskCreateMethod.CLOCKED.value
     )
@@ -50,7 +70,7 @@ def request_context(request):
     source = "mcp" if is_mcp_request(request) else "api"
     context = {"source": source, "caller": caller}
     # 仅信任网关认证后的应用身份。虚拟 MCP 应用不等同于原始智能体。
-    agent = settings.TASK_TRACE_AGENT_APPS.get(caller) or (caller if caller.startswith("ai-") else "")
+    agent = _agent_for_app(caller)
     if agent:
         context.update(agent=agent, executor=request.user.username)
     remote = TraceContextTextMapPropagator().extract(
