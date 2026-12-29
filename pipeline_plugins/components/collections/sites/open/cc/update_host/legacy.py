@@ -23,7 +23,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import CCPluginIPMixin, cc_format_prop_data
 
 logger = logging.getLogger("celery")
@@ -84,6 +83,9 @@ class CCUpdateHostService(BasePluginService, CCPluginIPMixin):
 
         # 更新主机属性
         cc_host_property = data.get_one_of_inputs("cc_host_property")
+        if cc_host_property == "bk_supplier_account":
+            data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请选择其他更新属性"))
+            return False
         if cc_host_property == "bk_isp_name":
             bk_isp_name = cc_format_prop_data(
                 tenant_id,

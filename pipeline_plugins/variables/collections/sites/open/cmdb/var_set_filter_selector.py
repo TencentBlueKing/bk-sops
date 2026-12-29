@@ -21,9 +21,9 @@ from pipeline.core.data.var import LazyVariable
 from gcloud.conf import settings
 from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
-from gcloud.core.models import EnvironmentVariables
 from gcloud.core.task_tenant import resolve_task_tenant
 from gcloud.exceptions import ApiRequestError
+from gcloud.utils.cmdb import get_default_supplier_account
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.variables.base import FieldExplain, SelfExplainVariable
 
@@ -40,8 +40,11 @@ def cc_filter_set_variables(tenant_id, operator, bk_biz_id, bk_obj_id, bk_obj_va
     :param bk_obj_value: 过滤属性值
     :return:
     """
+    if bk_obj_id == "bk_supplier_account":
+        raise ApiRequestError(_("配置平台已移除 bk_supplier_account，请修改集群筛选属性后重试"))
     client = get_client_by_username(operator, stage=settings.BK_APIGW_STAGE_NAME)
     obj_value_list = bk_obj_value.split(",")
+    supplier_account = get_default_supplier_account()
     results = []
     # 多个过滤属性值时循环请求接口
     for obj_value in obj_value_list:
@@ -53,7 +56,7 @@ def cc_filter_set_variables(tenant_id, operator, bk_biz_id, bk_obj_id, bk_obj_va
         result = client.api.search_set(
             kwargs,
             path_params={
-                "bk_supplier_account": EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", 0),
+                "bk_supplier_account": supplier_account,
                 "bk_biz_id": bk_biz_id,
             },
             headers={"X-Bk-Tenant-Id": tenant_id},
@@ -64,7 +67,7 @@ def cc_filter_set_variables(tenant_id, operator, bk_biz_id, bk_obj_id, bk_obj_va
             ).format(kwargs=kwargs, result=result)
             logger.error(err_msg)
             raise ApiRequestError(err_msg)
-        results += result["data"]["info"]
+        results.extend({"bk_supplier_account": supplier_account, **item} for item in result["data"]["info"])
     if not results:
         return [], set()
     bk_attributes = reduce(set.intersection, [set(result.keys()) for result in results])

@@ -28,6 +28,7 @@ from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     cc_list_select_node_inst_id,
     get_module_set_id,
+    prepare_update_rows,
 )
 from pipeline_plugins.components.utils import chunk_table_data, convert_num_to_str
 
@@ -72,7 +73,12 @@ class CCBatchModuleUpdateService(BasePluginService):
         cc_template_break_line = data.get_one_of_inputs("cc_template_break_line") or ","
         cc_tag_method = data.get_one_of_inputs("cc_tag_method")
 
-        cc_module_update_data = convert_num_to_str(cc_module_update_data)
+        try:
+            rows = prepare_update_rows(cc_module_update_data, "cc_module_select_text")
+        except ValueError as error:
+            data.set_outputs("ex_data", str(error))
+            return False
+        cc_module_update_data = convert_num_to_str(rows)
 
         attr_list = []
         # 如果用户选择了单行扩展

@@ -23,7 +23,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     cc_format_prop_data,
     cc_format_tree_mode_id,
@@ -96,6 +95,9 @@ class CCUpdateModuleService(BasePluginService):
         module_list = list(filter(lambda x: x.startswith("module"), module_list))
         cc_module_select = cc_format_tree_mode_id(module_list)
         cc_module_property = data.get_one_of_inputs("cc_module_property")
+        if cc_module_property == "bk_supplier_account":
+            data.set_outputs("ex_data", _("配置平台已移除 bk_supplier_account，请选择其他更新属性"))
+            return False
         if cc_module_property == "bk_module_type":
             bk_module_type = cc_format_prop_data(
                 tenant_id,

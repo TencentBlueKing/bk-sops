@@ -24,7 +24,7 @@ from gcloud.constants import Type
 from gcloud.core.api_adapter.user_info import get_bk_username_by_tenant
 from gcloud.core.models import Project
 from gcloud.core.task_tenant import resolve_task_tenant
-from gcloud.utils.cmdb import get_business_host, get_business_host_by_hosts_ids
+from gcloud.utils.cmdb import get_business_host, get_business_host_by_hosts_ids, get_default_supplier_account
 from gcloud.utils.ip import extract_ip_from_ip_str, get_ip_by_regex, get_plat_ip_by_regex
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base.utils.adapter import cc_get_inner_ip_by_module_id
@@ -376,7 +376,6 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
             "bk_os_type",
             "bk_mac",
             "bk_bak_operator",
-            "bk_supplier_account",
             "bk_sn",
             "bk_cpu_module",
         ]
@@ -394,9 +393,13 @@ class VarCmdbAttributeQuery(LazyVariable, SelfExplainVariable):
         else:
             hosts_list = self._handle_value_with_ipv4(tenant_id, username, bk_biz_id, HOST_FIELDS, self.value)
             ipv6_list = []
+        if not hosts_list:
+            return {}
         hosts = {}
+        supplier_account = get_default_supplier_account()
         for host in hosts_list:
             ip = host["bk_host_innerip_v6"] if host.get("bk_host_innerip_v6") in ipv6_list else host["bk_host_innerip"]
+            host.setdefault("bk_supplier_account", supplier_account)
             # bk_cloud_id as a dict is not needed
             if "bk_cloud_id" in host:
                 host.pop("bk_cloud_id")

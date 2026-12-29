@@ -25,6 +25,11 @@ logger = logging.getLogger("root")
 logger_celery = logging.getLogger("celery")
 
 
+def get_default_supplier_account():
+    """CMDB 7.3 不再保证返回供应商账号，旧模板按字符串读取该属性。"""
+    return str(EnvironmentVariables.objects.get_var("BKAPP_DEFAULT_SUPPLIER_ACCOUNT", "0") or "0")
+
+
 def get_business_host_topo(tenant_id, username, bk_biz_id, host_fields, ip_list=None, property_filters=None):
     """获取业务下所有主机信息
     :param tenant_id: 租户ID

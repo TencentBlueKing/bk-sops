@@ -202,6 +202,22 @@ class VarSetGroupSelectorTestCase(TestCase):
             set_field,
         )
 
+    @patch(GET_CLIENT_BY_USERNAME)
+    def test_supplier_output_with_old_and_new_models(self, get_client):
+        api = get_client.return_value.api
+        for fields in ([], [{"bk_property_id": "bk_supplier_account"}]):
+            api.search_object_attribute.return_value = {"result": True, "data": fields}
+            api.execute_dynamic_group.return_value = {
+                "result": True,
+                "data": {"count": 2, "info": [{"bk_set_id": 1}, {"bk_set_id": 2, "bk_supplier_account": "old"}]},
+            }
+            value = VarSetGroupSelector(pipeline_data=self.pipeline_data, value=self.value, name="test", context={})
+            result = value.get_value()
+            self.assertEqual(result.bk_supplier_account, ["0", "old"])
+            self.assertEqual(result.flat__bk_supplier_account, "0,old")
+            for args, kwargs in api.execute_dynamic_group.call_args_list:
+                self.assertEqual(args[0]["fields"], ["bk_set_id"])
+
     @patch(GET_CLIENT_BY_USERNAME, return_value=INPUT_OUTPUT_SUCCESS_CLIENT)
     def test_input_output_success_case(self, mock_get_client_by_user_return):
         """

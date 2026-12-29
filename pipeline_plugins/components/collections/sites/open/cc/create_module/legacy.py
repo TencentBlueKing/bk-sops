@@ -23,7 +23,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     ModuleCreateMethod,
@@ -160,7 +159,7 @@ class CCCreateModuleService(BasePluginService):
             cc_module_info = {
                 module_property: module_prop_value
                 for module_property, module_prop_value in cc_module_info_untreated.items()
-                if module_prop_value
+                if module_prop_value and module_property != "bk_supplier_account"
             }
 
             if cc_create_method == ModuleCreateMethod.CATEGORY.value and "bk_module_name" not in cc_module_info:

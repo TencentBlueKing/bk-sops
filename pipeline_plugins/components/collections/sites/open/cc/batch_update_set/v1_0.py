@@ -22,6 +22,7 @@ from gcloud.core.models import EnvironmentVariables
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
+from pipeline_plugins.components.collections.sites.open.cc.base import prepare_update_rows
 from pipeline_plugins.components.utils import chunk_table_data, convert_num_to_str
 
 logger = logging.getLogger("celery")
@@ -94,7 +95,12 @@ class CCBatchUpdateSetService(BasePluginService):
         cc_set_select_method = data.get_one_of_inputs("cc_set_select_method")
         cc_set_update_data_list = data.get_one_of_inputs("cc_set_update_data")
         cc_set_template_break_line = data.get_one_of_inputs("cc_set_template_break_line") or ","
-        cc_set_update_data = convert_num_to_str(cc_set_update_data_list)
+        try:
+            rows = prepare_update_rows(cc_set_update_data_list, "bk_set_name")
+        except ValueError as error:
+            data.set_outputs("ex_data", str(error))
+            return False
+        cc_set_update_data = convert_num_to_str(rows)
         attr_list = []
         # 如果用户选择了单行扩展
         if cc_set_select_method == "auto":

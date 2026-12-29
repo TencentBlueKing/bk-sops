@@ -25,7 +25,6 @@ from gcloud.conf import settings
 from gcloud.utils.handlers import handle_api_error
 from packages.bkapi.bk_cmdb.shortcuts import get_client_by_username
 from pipeline_plugins.base import BasePluginService
-from pipeline_plugins.base.utils.inject import supplier_account_for_business
 from pipeline_plugins.components.collections.sites.open.cc.base import (
     BkObjType,
     SelectMethod,
@@ -176,6 +175,7 @@ class CCCreateSetService(BasePluginService):
 
         set_list = []
         for set_params in cc_set_info:
+            set_params.pop("bk_supplier_account", None)
             chunk_result = chunk_table_data(set_params)
             if not chunk_result["result"]:
                 data.set_outputs("ex_data", chunk_result["message"])
