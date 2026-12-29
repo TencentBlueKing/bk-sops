@@ -31,9 +31,11 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from pipeline.contrib.diagnostics.cases import upsert_case
+from pipeline.contrib.diagnostics.cursor import load_cursor, save_cursor
 from pipeline.contrib.diagnostics.models import DiagnosticCase
 from pipeline.contrib.diagnostics.types import DiagnosticHit
 from pipeline.eri.models import Process
+from pipeline.models import PipelineInstance
 
 from gcloud.core.models import EngineConfig
 from gcloud.taskflow3.models import TaskFlowInstance
@@ -46,16 +48,18 @@ DEFAULT_SUPPLEMENT_BATCH = 200
 DEFAULT_MIN_RUNNING_SECONDS = 3600
 DEFAULT_MAX_RUNNING_SECONDS = 7 * 24 * 3600
 DEFAULT_CLOSE_BATCH = 500
+TASK_PAGE_SIZE = 1000
+RECENT_PAGES = 20
+TASK_PAGE_LIMIT = 40
+SUPPLEMENT_CURSOR = "supplement_task"
 
 # "运行中"的判据。engine_ver 限 v2：v1 任务不用 eri_process，无存活进程属正常。
 # is_expired 排除：运行时数据被定期清理的任务本就没有进程，不是卡住。
+RUNNING_PIPELINE_FILTER = {"is_started": True, "is_finished": False, "is_revoked": False, "is_expired": False}
 RUNNING_TASK_FILTER = {
     "is_deleted": False,
     "engine_ver": EngineConfig.ENGINE_VER_V2,
-    "pipeline_instance__is_started": True,
-    "pipeline_instance__is_finished": False,
-    "pipeline_instance__is_revoked": False,
-    "pipeline_instance__is_expired": False,
+    **{"pipeline_instance__" + key: value for key, value in RUNNING_PIPELINE_FILTER.items()},
 }
 
 
@@ -77,25 +81,50 @@ def _max_running_seconds(value=None):
 
 
 def _running_root_ids(batch, started_after, started_before):
-    """取候选 root：运行中且启动时间落在治理窗口内，新任务优先。
+    """优先查最新任务，候选不足时按上次的断点继续查旧任务。返回候选和本轮成功后应保存的断点。"""
+    if batch <= 0:
+        return [], None
 
-    按 id 倒序：id 自增与启动时间强相关，倒序即"最新优先"，且窗口内的行集中在 id 高位，
-    limit 能在扫过少量行后终止。不排序会退化成按 PK 正序返回，窗口外的历史长驻任务有几十万条，
-    limit 得扫穿这段前缀才凑够一批；也不能按 start_time 排序，该列无索引会退化成 filesort 全量物化。
-
-    每轮只看最新的 batch 条候选：任务跨过时长下界时就会被捞到，立案后案例一直在，
-    之后变老排不进取样也不影响，因此"最新优先"不会漏掉持续卡住的任务。
-    """
-    ids = (
-        TaskFlowInstance.objects.filter(
-            pipeline_instance__start_time__lt=started_before,
-            pipeline_instance__start_time__gte=started_after,
-            **RUNNING_TASK_FILTER
-        )
-        .order_by("-id")
-        .values_list("pipeline_instance__instance_id", flat=True)[:batch]
+    # start_time 没有索引，直接关联后 LIMIT 仍可能从流程实例全表扫描并排序。
+    # 先按任务主键翻页，再按页内流程主键查状态。任务条件在取页后判断，避免稀疏时扫穿任务表。
+    tasks = TaskFlowInstance.objects.order_by("-id").values_list(
+        "id", "pipeline_instance_id", "is_deleted", "engine_ver"
     )
-    return [rid for rid in ids if rid]
+    roots = []
+    before = None
+    for page_index in range(TASK_PAGE_LIMIT):
+        if page_index == RECENT_PAGES:
+            cursor = load_cursor(SUPPLEMENT_CURSOR)
+            if cursor and cursor.position_id:
+                before = min(before, cursor.position_id)
+
+        page = list((tasks if before is None else tasks.filter(id__lt=before))[:TASK_PAGE_SIZE])
+        if not page:
+            break
+        eligible = [
+            (tid, pk) for tid, pk, deleted, ver in page if pk and not deleted and ver == EngineConfig.ENGINE_VER_V2
+        ]
+        running = dict(
+            PipelineInstance.objects.filter(
+                pk__in=[pk for _, pk in eligible],
+                start_time__lt=started_before,
+                start_time__gte=started_after,
+                **RUNNING_PIPELINE_FILTER
+            )
+            .order_by()
+            .values_list("pk", "instance_id")
+        )
+        for task_id, pk in eligible:
+            if running.get(pk):
+                roots.append(running[pk])
+                if len(roots) == batch:
+                    return roots, task_id if page_index >= RECENT_PAGES else None
+        if len(page) < TASK_PAGE_SIZE:
+            break
+        before = page[-1][0]
+    else:
+        return roots, before
+    return roots, 0 if page_index >= RECENT_PAGES else None
 
 
 def _roots_with_live_process(root_pipeline_ids):
@@ -134,7 +163,7 @@ def scan_running_tasks_without_live_process(batch=None, min_running_seconds=None
     started_before = now - datetime.timedelta(seconds=_min_running_seconds(min_running_seconds))
     started_after = now - datetime.timedelta(seconds=_max_running_seconds(max_running_seconds))
 
-    candidates = _running_root_ids(batch, started_after, started_before)
+    candidates, resume = _running_root_ids(batch, started_after, started_before)
     live_roots = _roots_with_live_process(candidates)
 
     cases = []
@@ -146,6 +175,8 @@ def scan_running_tasks_without_live_process(batch=None, min_running_seconds=None
         case = upsert_case(root_pipeline_id, "", _hit(root_pipeline_id))
         if case is not None:
             cases.append(case)
+    if resume is not None:
+        save_cursor(SUPPLEMENT_CURSOR, position_id=resume)
     return cases
 
 
