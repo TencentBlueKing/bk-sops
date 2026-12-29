@@ -313,13 +313,13 @@
                         }
                     })
                 }
-                getNodeState(this.nodeDisplayStatus.children)
+                getNodeState(this.nodeDisplayStatus.children || {})
                 return {
                     ...stateMapping,
                     ...Object.values(this.subprocessNodesState).reduce((acc, cur) => {
-                        const { auto_retry_infos: retryInfo = {}, children } = cur
-                        Object.keys(retryInfo).forEach(key => {
-                            children[key].retryInfo = retryInfo[key]
+                        const { auto_retry_infos: retryInfo, children } = cur
+                        Object.keys(retryInfo || {}).forEach(key => {
+                            if (children?.[key]) children[key].retryInfo = retryInfo[key]
                         })
                         return {
                             ...acc,
@@ -619,7 +619,7 @@
                         this.$set(this.subprocessNodesState, key, resp.data[key].data)
                     })
                     for (const [key, value] of Object.entries(resp.data)) {
-                        const { auto_retry_infos: retryInfo = {}, children, state } = value.data
+                        const { auto_retry_infos: retryInfo, children, state } = value.data
                         // 如果子任务暂停时，节点存在READY状态则将状态置为PENDING_TASK_CONTINUE
                         Object.values(children).forEach(item => {
                             item.state = state === 'SUSPENDED' && item.state === 'READY' ? 'PENDING_TASK_CONTINUE' : item.state
@@ -634,7 +634,7 @@
                         }
                         // 任务失败时如果又节点还没自动重试完，需轮询节点状态
                         if (state === 'FAILED') {
-                            continueRequest = Object.values(retryInfo).some(item => item.max_auto_retry_times > item.auto_retry_times)
+                            continueRequest = Object.values(retryInfo || {}).some(item => item.max_auto_retry_times > item.auto_retry_times)
                         }
                         if (!continueRequest) {
                             // 查询流程状态接口返回失败后再请求三次

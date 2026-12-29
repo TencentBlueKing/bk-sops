@@ -654,7 +654,7 @@
                         }
                         // 任务失败时如果又节点还没自动重试完，需轮询节点状态
                         if (this.state === 'FAILED') {
-                            const { auto_retry_infos: retryInfos = {} } = instanceStatus.data
+                            const retryInfos = instanceStatus.data.auto_retry_infos || {}
                             continueRunning = Object.values(retryInfos).some(item => item.max_auto_retry_times > item.auto_retry_times)
                         }
                         // 节点执行记录显示时，重新计算当前执行时间/判断是否还在执行中
@@ -1135,7 +1135,7 @@
                         status,
                         subprocessState: currentNode.subprocess_state,
                         skip: currentNode.skip,
-                        auto_retry_info: retryInfo[id] || {},
+                        auto_retry_info: retryInfo?.[id] || {},
                         retry: currentNode.retry,
                         error_ignored: currentNode.error_ignored,
                         error_ignorable: errorIgnorable,
