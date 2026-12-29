@@ -48,16 +48,25 @@ def eligible(task, starter=None):
     if not settings.TASK_EXECUTION_TRACE_ENABLED or task.is_child_taskflow:
         return False
     method = task.create_method
-    if method == TaskCreateMethod.APP.value and task.template_source != ONETIME:
+    if method == TaskCreateMethod.APP.value:
+        onetime = task.template_source == ONETIME
         if starter is not None:
+            if onetime:
+                return True
             return isinstance(starter, dict) and _manual_start_eligible(
                 starter.get("source"), starter.get("caller"), starter
             )
         # 普通页面任务无需反序列化业务参数。
         if CONTEXT_KEY not in (task.extra_info or ""):
-            return False
+            return onetime
         context = read_context(task.extra_info)
-        return _manual_start_eligible(context.get("start_source"), context.get("starter_app"), context)
+        # 手动模板任务必须能确认启动归属。保留不带启动标记的一次性任务原有采集范围。
+        if onetime and "start_tree_id" not in context:
+            return True
+        tree_id = context.get("start_tree_id")
+        if not tree_id or tree_id != task.pipeline_instance.tree_info_id:
+            return False
+        return onetime or _manual_start_eligible(context.get("start_source"), context.get("starter_app"), context)
     return method != TaskCreateMethod.PERIODIC.value and (
         task.template_source == ONETIME or method in GATEWAY_CREATE_METHODS or method == TaskCreateMethod.CLOCKED.value
     )
@@ -124,7 +133,7 @@ def without_trace_context(value):
     return json.dumps(data, separators=(",", ":")) if data else None
 
 
-def record_start(task, starter):
+def record_start(task, starter, *, start_tree_id=None):
     """仅实际取得启动权的请求可合并归属，不覆盖并发写入的业务字段。"""
     if not starter or not eligible(task, starter):
         return
@@ -132,6 +141,9 @@ def record_start(task, starter):
         extra = json.loads(task.extra_info) if task.extra_info else {}
         if not isinstance(extra, dict):
             return
+        if start_tree_id is not None:
+            # 手动创建没有网关创建者，重试不得合并上次失败的 Agent 或上游 Trace。
+            extra[CONTEXT_KEY] = {"start_tree_id": start_tree_id}
         context = extra.setdefault(CONTEXT_KEY, {})
         context.setdefault("source", task.create_method)
         context.setdefault(
@@ -164,11 +176,11 @@ def record_start(task, starter):
         logger.exception("Failed to record task start %s", task.pk)
 
 
-def record_manual_start(task, starter):
+def record_manual_start(task, starter, tree_id):
     """引擎可能在 run_pipeline 返回前完成归档，须在下发前记录启动方。"""
     try:
         previous = task.extra_info
-        record_start(task, starter)
+        record_start(task, starter, start_tree_id=tree_id)
         written = task.extra_info
     except Exception:
         logger.exception("Failed to prepare manual task trace for %s", task.pk)
@@ -180,10 +192,17 @@ def record_manual_start(task, starter):
         # 在释放启动权前撤销本次写入，避免重试沿用失败请求的链路。
         try:
             with transaction.atomic():
-                if type(task).objects.filter(pk=task.pk, extra_info=written).update(extra_info=previous):
+                rows = type(task).objects.filter(pk=task.pk)
+                if rows.filter(extra_info=written).update(extra_info=previous):
                     task.extra_info = previous
-                else:
-                    logger.warning("Skipped concurrent task trace rollback for %s", task.pk)
+                    return
+                # 业务字段有并发修改时只撤回本次上下文，绝不覆盖新业务值或其他启动方。
+                current = rows.values_list("extra_info", flat=True).first()
+                if read_context(current) != read_context(written):
+                    return
+                restored = without_trace_context(current)
+                if rows.filter(extra_info=current).update(extra_info=restored):
+                    task.extra_info = restored
         except Exception:
             logger.exception("Failed to roll back task start trace for %s", task.pk)
 

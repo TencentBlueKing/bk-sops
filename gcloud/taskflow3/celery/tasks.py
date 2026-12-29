@@ -82,7 +82,9 @@ def prepare_and_start_task(self, task_id, project_id, username):
         if tracing and task.create_method == TaskCreateMethod.APP.value:
             from gcloud.analysis_statistics.trace_context import record_manual_start
 
-            result = task.task_action("start", username, before_run=lambda: record_manual_start(task, starter))
+            result = task.task_action(
+                "start", username, before_run=lambda tree_id: record_manual_start(task, starter, tree_id)
+            )
         else:
             result = task.task_action("start", username)
             if tracing and result.get("result"):
