@@ -12,9 +12,11 @@ specific language governing permissions and limitations under the License.
 """
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+from django.db import OperationalError, connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot
 
@@ -70,6 +72,50 @@ class TestTaskflowinstancePostSaveStatistics(TestCase):
             self.assertTrue(tasks.taskflowinstance_post_save_statistics_task(self.task.pk, True))
         self.assertEqual(self.stats.get().finish_time, self.end)
         self.assertEqual(self.stats.get().elapsed_time, 5)
+
+    def test_first_archive_skips_delete_and_replay_replaces_nodes(self):
+        nodes = TaskflowExecutedNodeStatistics.objects.filter(instance_id=self.pipeline.pk)
+
+        def component(name):
+            return TaskflowExecutedNodeStatistics(
+                task_instance_id=self.task.pk,
+                instance_id=self.pipeline.pk,
+                node_id=name,
+                instance_create_time=self.end,
+                started_time=self.end,
+            )
+
+        with CaptureQueriesContext(connection) as queries:
+            tasks._replace_node_statistics(self.task, [component("first")])
+        self.assertFalse(any(q["sql"].startswith("DELETE") for q in queries))
+        tasks._replace_node_statistics(self.task, [component("second")])
+        self.assertEqual(nodes.get().node_id, "second")
+        tasks._replace_node_statistics(self.task, [])
+        self.assertFalse(nodes.exists())
+
+    @patch.object(tasks.time, "sleep")
+    def test_retry_only_node_write(self, sleep):
+        errors = [OperationalError(1213, "deadlock"), OperationalError(1205, "timeout"), []]
+        with patch.object(
+            TaskflowExecutedNodeStatistics.objects, "bulk_create", side_effect=errors
+        ) as write, patch.object(tasks, "_save_task_statistics") as save, patch.object(
+            tasks.random, "uniform", return_value=0
+        ):
+            self.assertTrue(self.archive())
+        save.assert_called_once()
+        self.assertEqual(write.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1), call(3)])
+
+    @patch.object(tasks.time, "sleep")
+    def test_retry_limit_and_unrelated_errors(self, sleep):
+        for code, attempts in ((1213, 4), (1054, 1)):
+            sleep.reset_mock()
+            with patch.object(
+                TaskflowExecutedNodeStatistics.objects, "bulk_create", side_effect=OperationalError(code, "failed")
+            ) as write:
+                self.assertFalse(self.archive())
+            self.assertEqual(write.call_count, attempts)
+            self.assertEqual(sleep.call_count, attempts - 1)
 
     def test_failed_replacement_preserves_previous_nodes(self):
         node = TaskflowExecutedNodeStatistics.objects.create(
