@@ -14,11 +14,13 @@ specific language governing permissions and limitations under the License.
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import TestCase
 from pipeline.models import PipelineInstance, PipelineTemplate, Snapshot
 
 from gcloud.core.apis.drf.serilaziers.taskflow_instance import RetrieveTaskFlowInstanceSerializer
+from gcloud.core.models import Project
 from gcloud.taskflow3.meta import restore_missing_meta
 from gcloud.taskflow3.models import TaskFlowInstance
 
@@ -77,6 +79,25 @@ class TaskMetaTest(TestCase):
             result = json.loads(serializer.get_pipeline_tree(task))
             self.assertEqual(result["constants"][KEY], dict(self.variable, meta=self.original))
             self.assertNotIn("meta", instance.execution_data["constants"][KEY])
+        instance.refresh_from_db()
+        self.assertNotIn("meta", instance.execution_data["constants"][KEY])
+
+    @patch("gcloud.taskflow3.models.NodeCommandDispatcher.get_outputs")
+    def test_gateway_detail_restores_both_constant_views_without_changing_outputs(self, get_outputs):
+        self.variable["name"] = "Choice"
+        get_outputs.return_value = {"result": True, "data": {KEY: "output"}}
+        instance = PipelineInstance.objects.create(
+            instance_id="gateway",
+            snapshot=self.snapshot,
+            execution_snapshot=Snapshot.objects.create_snapshot(self.tree),
+        )
+        task = TaskFlowInstance(id=1, project=Project(id=1, name="test"), pipeline_instance=instance)
+        detail = task.get_task_detail()
+        expected = dict(self.variable, meta=self.original)
+        self.assertEqual(detail["constants"][KEY], expected)
+        self.assertEqual(detail["pipeline_tree"]["constants"][KEY], expected)
+        self.assertEqual(detail["outputs"], [{"key": KEY, "name": "Choice", "value": "output"}])
+        self.assertNotIn("meta", instance.execution_data["constants"][KEY])
         instance.refresh_from_db()
         self.assertNotIn("meta", instance.execution_data["constants"][KEY])
 

@@ -1357,6 +1357,8 @@ class TaskFlowInstance(models.Model):
         return node_id in self.pipeline_instance.node_id_set
 
     def get_task_detail(self):
+        pipeline_tree = restore_missing_meta(self.pipeline_tree, self.pipeline_instance)
+        constants = pipeline_tree["constants"]
         data = {
             "id": self.id,
             "project_id": int(self.project.id),
@@ -1370,13 +1372,10 @@ class TaskFlowInstance(models.Model):
             "finish_time": format_datetime(self.finish_time),
             "executor": self.executor,
             "elapsed_time": self.elapsed_time,
-            "pipeline_tree": self.pipeline_tree,
+            "pipeline_tree": pipeline_tree,
+            "constants": constants,
             "task_url": self.url,
         }
-        exec_data = self.pipeline_instance.execution_data
-        # inputs data
-        constants = exec_data["constants"]
-        data["constants"] = constants
         # outputs data, if task has not executed, outputs is empty list
         instance_id = self.pipeline_instance.instance_id
 
