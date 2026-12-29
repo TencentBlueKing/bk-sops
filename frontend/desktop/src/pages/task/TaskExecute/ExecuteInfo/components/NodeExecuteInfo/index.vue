@@ -273,14 +273,13 @@
                     this.isRecordLoading = true
                     const record = await this.getExecuteRecord(this.executeInfo, request)
                     if (request !== this.recordRequest) return
-                    const followStream = record.outputStreamCapability?.protocol === OUTPUT_STREAM_PROTOCOL && this.followLatestLoop
-                    const selectedHistory = followStream && this.theExecuteRecord < this.historyInfo.length
+                    const selectedHistory = this.followLatestLoop && this.theExecuteRecord < this.historyInfo.length
                         && Number(this.theExecuteTime) === Number(record.loop)
                         ? this.executeRecord.history_id
                         : null
                     this.$emit('updateOutputStreamCapability', record.outputStreamCapability)
                     // 设置执行次数和循环次数
-                    if (this.theExecuteTime === undefined || followStream) {
+                    if (this.theExecuteTime === undefined || this.followLatestLoop) {
                         this.loop = record.loop
                         this.theExecuteTime = record.loop
                     }
