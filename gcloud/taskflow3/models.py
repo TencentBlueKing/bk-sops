@@ -58,6 +58,7 @@ from gcloud.project_constants.domains.context import get_project_constants_conte
 from gcloud.shortcuts.cmdb import get_business_attrinfo, get_business_group_members
 from gcloud.taskflow3.domains.context import TaskContext
 from gcloud.taskflow3.domains.dispatchers import NodeCommandDispatcher, TaskCommandDispatcher
+from gcloud.taskflow3.meta import restore_missing_meta
 from gcloud.taskflow3.utils import fetch_node_id__auto_retry_info_map, parse_node_timeout_configs
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.template_base.utils import (
@@ -655,8 +656,10 @@ class TaskFlowInstanceManager(models.Manager, TaskFlowStatisticsMixin):
             converter = PipelineTreeSubprocessConverter(pipeline_tree)
             converter.convert()
 
+        pipeline_template = template.pipeline_template if template else None
+        pipeline_tree = restore_missing_meta(pipeline_tree, pipeline_template)
         pipeline_instance, id_maps = PipelineInstance.objects.create_instance(
-            template.pipeline_template if template else None, pipeline_tree, spread=True, **pipeline_template_data
+            pipeline_template, pipeline_tree, spread=True, **pipeline_template_data
         )
 
         # create node in instance

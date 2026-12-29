@@ -350,6 +350,7 @@
                         return
                     }
                     this.pipelineData = previewData.data.pipeline_tree
+                    this.pipelineData.template_version = templateData.version
                     this.unreferenced = previewData.data.constants_not_referred
                     this.taskName = this.getDefaultTaskName()
                 } catch (e) {
