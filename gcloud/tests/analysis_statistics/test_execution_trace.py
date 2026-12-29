@@ -853,7 +853,25 @@ class TaskTraceTest(TraceFixtures, TestCase):
         self.assertNotIn("async_task.creator_app", root.attributes)
         self.assertNotIn("agent.info.code", root.attributes)
 
-    @override_settings(ENABLE_OTEL_TRACE=False)
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    @patch.object(tasks.report_execution_trace, "apply_async")
+    def test_manual_plain_api_never_enqueues_even_with_cli_and_traceparent(self, enqueue):
+        self.request.app.bk_app_code = "api-client"
+        self.request.META.update(HTTP_USER_AGENT="bk-cli/1.0", HTTP_X_AGENT_CODE="ai-test")
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        self.manual_start([SimpleNamespace(result=True, message="")])
+        self.assertEqual(self.context(), {})
+        self.assertTrue(self.task.pipeline_instance.is_started)
+        with patch.object(tasks.TaskCommandDispatcher, "get_task_status", return_value={"result": False}):
+            pipeline_archive_statistics_task("root")
+            # 旧版本留下的普通 API 启动记录也不能归入 Agent。
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(
+                extra_info=json.dumps({"_apm_context": {"start_source": "api", "starter_app": "api-client"}})
+            )
+            pipeline_archive_statistics_task("root")
+        enqueue.assert_not_called()
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={"mapped-client": "ai-mapped"})
     def test_manual_api_failed_start_and_retry(self):
         original = '{"other":1}'
         TaskFlowInstance.objects.filter(pk=self.task.pk).update(extra_info=original)
@@ -863,13 +881,13 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.assertEqual(self.context(), {})
             self.assertEqual(self.task.extra_info, original)
             self.assertFalse(self.task.pipeline_instance.is_started)
-        self.request.app.bk_app_code = "api-client"
+        self.request.app.bk_app_code = "mapped-client"
         self.request.META = {}
         self.manual_start([SimpleNamespace(result=True, message="")], "common")
         context = self.context()
         self.assertEqual(context["start_source"], "api")
-        self.assertEqual(context["starter_app"], "api-client")
-        self.assertNotIn("agent", context)
+        self.assertEqual(context["starter_app"], "mapped-client")
+        self.assertEqual(context["agent"], "ai-mapped")
         self.assertTrue(eligible(self.task))
         self.assertEqual(json.loads(self.task.extra_info)["other"], 1)
         self.request.app.bk_app_code = "ai-loser"
@@ -892,6 +910,13 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.task.extra_info = raw
             self.assertFalse(eligible(self.task))
         self.task.extra_info = '{"_apm_context":{"start_source":"api"}}'
+        self.assertFalse(eligible(self.task))
+        self.task.extra_info = json.dumps(
+            {"_apm_context": {"start_source": "api", "starter_app": "ordinary", "agent": "ai-other", "executor": "u"}}
+        )
+        self.assertFalse(eligible(self.task))
+        self.task.extra_info = '{"_apm_context":{"start_source":"mcp"}}'
+        self.assertTrue(eligible(self.task))
         with self.settings(TASK_EXECUTION_TRACE_ENABLED=False):
             self.assertFalse(eligible(self.task))
         for method in ("periodic", "mobile", "app_maker"):
