@@ -1,5 +1,5 @@
 specVersion: 3
-appVersion: "3.35.23"
+appVersion: "3.35.24"
 app:
   region: default
   bkAppCode: bk_sops
