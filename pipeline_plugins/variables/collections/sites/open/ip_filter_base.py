@@ -135,7 +135,11 @@ class GseAgentStatusIpFilter(IpFilterBase):
                     agent_result = result["result"]
                     if not agent_result["result"]:
                         message = handle_api_error(
-                            _("节点管理(nodeman)"), "nodeman.get_ipchooser_host_details", agent_kwargs, agent_result
+                            _("节点管理(nodeman)"),
+                            "nodeman.get_ipchooser_host_details",
+                            agent_kwargs,
+                            agent_result,
+                            tenant_id=self.tenant_id,
                         )
                         raise ApiRequestError(f"ERROR:{message}")
                     agent_data.extend(agent_result["data"])

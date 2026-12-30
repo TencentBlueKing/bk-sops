@@ -189,11 +189,12 @@ class BKNodemgrClientMethodsTestCase(TestCase):
         self.assertNotIn("bk_biz_id", kwargs["data"]["exact_include_conditions"])
 
     @patch("api.collections.nodemgr.handle_api_error", return_value="mocked error")
-    def test_host_agent_status_error_raises(self, _):
+    def test_host_agent_status_error_raises(self, handle_error):
         client = self._make_client()
         client.api.host_list.return_value = {"code": 100, "message": "boom"}
         with self.assertRaises(ApiRequestError):
             client.host_agent_status(biz_id=2, host_id_list=[1])
+        self.assertEqual(handle_error.call_args.kwargs["tenant_id"], "tenant-1")
 
     def test_package_list_with_plugin_name(self):
         client = self._make_client()

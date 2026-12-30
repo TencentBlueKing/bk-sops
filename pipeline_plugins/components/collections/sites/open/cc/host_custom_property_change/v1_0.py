@@ -160,7 +160,9 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not set_result.get("result"):
-                error_message = handle_api_error("蓝鲸配置平台(CC)", "cc.find_set_batch", set_kwargs, set_result)
+                error_message = handle_api_error(
+                    "蓝鲸配置平台(CC)", "cc.find_set_batch", set_kwargs, set_result, tenant_id=tenant_id
+                )
                 data.set_outputs("ex_data", error_message)
                 self.logger.error(error_message)
                 return False
@@ -184,7 +186,9 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not module_result.get("result"):
-                error_message = handle_api_error("蓝鲸配置平台(CC)", "cc.find_module_batch", module_kwargs, module_result)
+                error_message = handle_api_error(
+                    "蓝鲸配置平台(CC)", "cc.find_module_batch", module_kwargs, module_result, tenant_id=tenant_id
+                )
                 data.set_outputs("ex_data", error_message)
                 self.logger.error(error_message)
                 return False
@@ -208,7 +212,9 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not host_result.get("result"):
-                error_message = handle_api_error("蓝鲸配置平台(CC)", "cc.get_host_base_info", host_kwargs, host_result)
+                error_message = handle_api_error(
+                    "蓝鲸配置平台(CC)", "cc.get_host_base_info", host_kwargs, host_result, tenant_id=tenant_id
+                )
                 data.set_outputs("ex_data", error_message)
                 self.logger.error(error_message)
                 return False
@@ -253,7 +259,7 @@ class CCHostCustomPropertyChangeService(BasePluginService, CCPluginIPMixin):
             headers={"X-Bk-Tenant-Id": tenant_id},
         )
         if not result["result"]:
-            message = cc_handle_api_error("cc.batch_update_host", kwargs, result)
+            message = cc_handle_api_error("cc.batch_update_host", kwargs, result, tenant_id=tenant_id)
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False

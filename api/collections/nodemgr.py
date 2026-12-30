@@ -66,6 +66,7 @@ class BKNodemgrClient(BKNodemgrApiClient):
         self.update_bkapi_authorization(**auth)
 
         # 多租户场景下透传租户 ID
+        self.tenant_id = tenant_id
         if tenant_id:
             self.update_headers({"X-Bk-Tenant-Id": str(tenant_id)})
 
@@ -162,7 +163,9 @@ class BKNodemgrClient(BKNodemgrApiClient):
                 }
             )
             if response.get("code") != 0:
-                message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.host_list", exact_conditions, response)
+                message = handle_api_error(
+                    _("节点管理(NODEMGR)"), "nodemgr.host_list", exact_conditions, response, tenant_id=self.tenant_id
+                )
                 raise ApiRequestError(message)
 
             items = response.get("data", {}).get("items") or []

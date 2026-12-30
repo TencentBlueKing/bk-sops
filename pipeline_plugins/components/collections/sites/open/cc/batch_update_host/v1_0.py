@@ -162,7 +162,7 @@ class CCBatchUpdateHostService(BasePluginService, CCPluginIPMixin):
         if cc_result["result"]:
             return True
         else:
-            message = cc_handle_api_error("cc.batch_update_host", cc_kwargs, cc_result)
+            message = cc_handle_api_error("cc.batch_update_host", cc_kwargs, cc_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False

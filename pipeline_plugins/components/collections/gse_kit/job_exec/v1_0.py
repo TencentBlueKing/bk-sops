@@ -69,7 +69,9 @@ class GsekitJobExecService(BasePluginService):
         self.logger.info("gsekit job {id} with status {status}".format(id=job_task_id, status=job_task_status))
 
         if not job_task_status["result"]:
-            err_message = handle_api_error("gsekit", "gsekit.check_job_task_status", job_task_id, job_task_status)
+            err_message = handle_api_error(
+                "gsekit", "gsekit.check_job_task_status", job_task_id, job_task_status, tenant_id=tenant_id
+            )
             data.set_outputs("ex_data", err_message)
             return False
 
@@ -209,7 +211,9 @@ class GsekitJobExecService(BasePluginService):
             self.logger.error(
                 "unexpect gsekit job task: {}, gsekit response: {}".format(expression_scope_param, job_result)
             )
-            err_message = handle_api_error("gsekit", "gsekit.create_job", expression_scope_param, job_result)
+            err_message = handle_api_error(
+                "gsekit", "gsekit.create_job", expression_scope_param, job_result, tenant_id=tenant_id
+            )
             data.set_outputs("ex_data", err_message)
             return False
 

@@ -76,7 +76,11 @@ class CCHostLockBaseService(HostLockTypeService, CCPluginIPMixin):
             return True
 
         message = handle_api_error(
-            __group_name__, "cc.{method}".format(method=method), cc_host_lock_kwargs, cc_host_lock_result
+            __group_name__,
+            "cc.{method}".format(method=method),
+            cc_host_lock_kwargs,
+            cc_host_lock_result,
+            tenant_id=tenant_id,
         )
         data.set_outputs("ex_data", message)
         self.logger.error(message)

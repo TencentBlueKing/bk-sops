@@ -88,7 +88,9 @@ class CCReplaceFaultMachineService(BasePluginService, CCPluginIPMixin):
             headers={"X-Bk-Tenant-Id": tenant_id},
         )
         if not search_attr_result["result"]:
-            message = cc_handle_api_error("cc.search_object_attribute", search_attr_kwargs, search_attr_result)
+            message = cc_handle_api_error(
+                "cc.search_object_attribute", search_attr_kwargs, search_attr_result, tenant_id=tenant_id
+            )
             self.logger.error(message)
             data.outputs.ex_data = message
             return False
@@ -139,7 +141,9 @@ class CCReplaceFaultMachineService(BasePluginService, CCPluginIPMixin):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not update_result["result"]:
-                message = cc_handle_api_error("cc.batch_update_host", batch_update_kwargs, update_result)
+                message = cc_handle_api_error(
+                    "cc.batch_update_host", batch_update_kwargs, update_result, tenant_id=tenant_id
+                )
                 self.logger.error(message)
                 data.outputs.ex_data = message
                 return False
@@ -155,7 +159,7 @@ class CCReplaceFaultMachineService(BasePluginService, CCPluginIPMixin):
         )
         if not fault_transfer_result["result"]:
             message = cc_handle_api_error(
-                "cc.transfer_host_to_faultmodule", fault_transfer_kwargs, fault_transfer_result
+                "cc.transfer_host_to_faultmodule", fault_transfer_kwargs, fault_transfer_result, tenant_id=tenant_id
             )
             self.logger.error(message)
             data.set_outputs("ex_data", message)
@@ -181,7 +185,7 @@ class CCReplaceFaultMachineService(BasePluginService, CCPluginIPMixin):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not transfer_result["result"]:
-                message = cc_handle_api_error("cc.transfer_host_module", kwargs, transfer_result)
+                message = cc_handle_api_error("cc.transfer_host_module", kwargs, transfer_result, tenant_id=tenant_id)
                 self.logger.error(message)
                 data.outputs.ex_data = "{msg}\n{success}".format(
                     msg=message, success=_("成功替换的机器: %s") % ",".join(success)

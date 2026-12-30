@@ -188,7 +188,7 @@ class BaseJobPushLocalFilesService(JobScheduleService, GetJobTargetServerMixin):
             push_result = push_object["result"]
             if not push_result["result"]:
                 err_message = job_handle_api_error(
-                    push_result["job_api"], push_result["kwargs"], push_result["response"]
+                    push_result["job_api"], push_result["kwargs"], push_result["response"], tenant_id=tenant_id
                 )
                 self.logger.error(err_message)
                 data.outputs.requests_error += "{}\n".format(err_message)

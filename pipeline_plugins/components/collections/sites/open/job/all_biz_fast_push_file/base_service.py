@@ -141,7 +141,9 @@ class BaseAllBizJobFastPushFileService(JobScheduleService, GetJobTargetServerMix
                 job_inst_name.append(job_result["data"]["job_instance_name"])
                 job_inst_url.append(get_job_instance_url(biz_cc_id, job_instance_id_list))
             else:
-                message = job_handle_api_error("jobv3.fast_transfer_file", params_list[index], job_result)
+                message = job_handle_api_error(
+                    "jobv3.fast_transfer_file", params_list[index], job_result, tenant_id=tenant_id
+                )
                 self.logger.error(message)
                 data.outputs.requests_error += "{}\n".format(message)
         if data.outputs.requests_error:

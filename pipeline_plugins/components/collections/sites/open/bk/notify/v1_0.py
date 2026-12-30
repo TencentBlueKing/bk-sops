@@ -141,7 +141,7 @@ class NotifyService(BasePluginService):
                     content=content,
                 )
             except Exception:
-                message = bk_handle_api_error("cmsi.{}".format(operation_name), kwargs, result)
+                message = bk_handle_api_error("cmsi.{}".format(operation_name), kwargs, result, tenant_id=tenant_id)
                 self.logger.error(message)
                 error_flag = True
                 error += "%s;" % message

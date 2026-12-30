@@ -317,14 +317,14 @@ def get_notify_receivers(tenant_id, username, biz_cc_id, receiver_group, more_re
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
     if not cc_result["result"]:
-        message = handle_api_error("CMDB", "cc.search_business", kwargs, cc_result)
+        message = handle_api_error("CMDB", "cc.search_business", kwargs, cc_result, tenant_id=tenant_id)
         logger.error(message)
         result = {"result": False, "message": message, "data": None}
         return result
 
     biz_count = cc_result["data"]["count"]
     if biz_count != 1:
-        logger.error(handle_api_error("CMDB", "cc.search_business", kwargs, cc_result))
+        logger.error(handle_api_error("CMDB", "cc.search_business", kwargs, cc_result, tenant_id=tenant_id))
         message = _(f"业务人员信息查询失败: 从[配置平台]中查询业务[ID: {biz_cc_id}] 人员信息失败, 请检查业务存在以及拥有访问权限 | get_notify_receivers")
         logger.error(message)
         result = {

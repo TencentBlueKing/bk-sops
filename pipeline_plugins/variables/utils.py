@@ -74,7 +74,7 @@ def get_module_list(tenant_id, username, bk_biz_id, kwargs=None):
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
     if not module_list_result["result"]:
-        message = handle_api_error("cc", "cc.find_module_batch", kwargs, module_list_result)
+        message = handle_api_error("cc", "cc.find_module_batch", kwargs, module_list_result, tenant_id=tenant_id)
         logger.error(message)
         raise ApiRequestError(message)
     return module_list_result["data"]
@@ -172,7 +172,9 @@ def get_biz_internal_module(tenant_id, username, bk_biz_id):
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
     if not get_biz_internal_module_return["result"]:
-        message = handle_api_error("cc", "cc.get_biz_internal_module", params, get_biz_internal_module_return)
+        message = handle_api_error(
+            "cc", "cc.get_biz_internal_module", params, get_biz_internal_module_return, tenant_id=tenant_id
+        )
         logger.error(message)
         raise ApiRequestError(message)
     result = []

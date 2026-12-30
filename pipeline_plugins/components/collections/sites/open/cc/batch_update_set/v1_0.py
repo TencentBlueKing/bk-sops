@@ -123,7 +123,9 @@ class CCBatchUpdateSetService(BasePluginService):
             headers={"X-Bk-Tenant-Id": tenant_id},
         )
         if not attr_result["result"]:
-            message = handle_api_error("cc", "cc.search_object_attribute", search_attr_kwargs, attr_result)
+            message = handle_api_error(
+                "cc", "cc.search_object_attribute", search_attr_kwargs, attr_result, tenant_id=tenant_id
+            )
             logger.error(message)
             data.set_outputs("ex_data", message)
             return False

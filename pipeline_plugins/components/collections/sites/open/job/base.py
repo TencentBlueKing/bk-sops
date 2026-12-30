@@ -208,6 +208,7 @@ def get_job_instance_log(
             "jobv3.get_job_instance_status",
             get_job_instance_status_kwargs,
             get_job_instance_status_return,
+            tenant_id=tenant_id,
         )
         service_logger.warning(message)
         return {"result": False, "message": message}
@@ -277,6 +278,7 @@ def get_job_instance_log(
                 "jobv3.get_job_instance_ip_log_kwargs",
                 get_job_instance_ip_log_kwargs,
                 get_job_instance_ip_log_kwargs_return,
+                tenant_id=tenant_id,
             )
             service_logger.warning(message)
             return {"result": False, "message": message}
@@ -370,6 +372,7 @@ def get_job_tagged_ip_dict(
             "jobv3.get_job_instance_status",
             kwargs,
             result,
+            tenant_id=tenant_id,
         )
         service_logger.warning(message)
         return False, message
@@ -475,6 +478,7 @@ def get_job_tagged_ip_dict_complex(
             "jobv3.get_job_instance_status",
             kwargs,
             result,
+            tenant_id=tenant_id,
         )
         service_logger.warning(message)
         return False, message
@@ -660,6 +664,7 @@ class JobService(BasePluginService):
                         "jobv3.get_job_instance_global_var_value",
                         get_var_kwargs,
                         global_var_result,
+                        tenant_id=tenant_id,
                     )
                     self.logger.error(message)
                     data.outputs.ex_data = message
@@ -978,6 +983,7 @@ class Jobv3Service(BasePluginService):
                         "jobv3.get_job_instance_global_var_value",
                         get_var_kwargs,
                         global_var_result,
+                        tenant_id=tenant_id,
                     )
                     self.logger.error(message)
                     data.outputs.ex_data = message
@@ -1158,6 +1164,7 @@ class GetJobHistoryResultMixin(object):
                 "jobv3.get_job_instance_status",
                 job_kwargs,
                 job_result,
+                tenant_id=tenant_id,
             )
             self.logger.error(message)
             data.outputs.ex_data = message

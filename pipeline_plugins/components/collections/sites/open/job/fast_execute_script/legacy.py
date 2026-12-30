@@ -194,7 +194,7 @@ class JobFastExecuteScriptService(JobService, GetJobTargetServerMixin):
             data.outputs.job_inst_url = get_job_instance_url(biz_cc_id, job_instance_id)
             return True
         else:
-            message = job_handle_api_error("jobv3.fast_execute_script", job_kwargs, job_result)
+            message = job_handle_api_error("jobv3.fast_execute_script", job_kwargs, job_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             return False

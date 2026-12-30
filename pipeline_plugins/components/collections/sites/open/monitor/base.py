@@ -119,7 +119,7 @@ class MonitorBaseService(BasePluginService):
     def send_request(self, tenant_id, request_body, data, client):
         response = client.api.add_shield(request_body, headers={"X-Bk-Tenant-Id": tenant_id})
         if not response["result"]:
-            message = monitor_handle_api_error("monitor.create_shield", request_body, response)
+            message = monitor_handle_api_error("monitor.create_shield", request_body, response, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             shield_id = ""

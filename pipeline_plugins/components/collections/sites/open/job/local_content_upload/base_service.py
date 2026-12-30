@@ -164,7 +164,7 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
             data.outputs.job_inst_url = get_job_instance_url(biz_cc_id, job_instance_id)
             return True
         else:
-            message = job_handle_api_error("jobv3.push_config_file", job_kwargs, job_result)
+            message = job_handle_api_error("jobv3.push_config_file", job_kwargs, job_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             return False
@@ -184,7 +184,11 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
         )
         if not get_job_instance_log_return["result"]:
             err_message = handle_api_error(
-                "JOB", "jobv3.get_job_instance_status", get_job_instance_log_kwargs, get_job_instance_log_return
+                "JOB",
+                "jobv3.get_job_instance_status",
+                get_job_instance_log_kwargs,
+                get_job_instance_log_return,
+                tenant_id=tenant_id,
             )
             data.set_outputs("ex_data", err_message)
             return False
@@ -195,7 +199,11 @@ class BaseJobLocalContentUploadService(BasePluginService, GetJobTargetServerMixi
                 return True
             elif job_status > 3:
                 err_message = handle_api_error(
-                    "JOB", "jobv3.get_job_instance_status", get_job_instance_log_kwargs, get_job_instance_log_return
+                    "JOB",
+                    "jobv3.get_job_instance_status",
+                    get_job_instance_log_kwargs,
+                    get_job_instance_log_return,
+                    tenant_id=tenant_id,
                 )
                 data.set_outputs("ex_data", err_message)
                 return False

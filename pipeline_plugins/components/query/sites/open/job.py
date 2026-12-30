@@ -375,7 +375,7 @@ def jobv3_get_job_plan_detail(request, biz_cc_id, job_plan_id):
     jobv3_result = client.api.get_job_plan_detail(kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
     if not jobv3_result["result"]:
         check_and_raise_raw_auth_fail_exception(jobv3_result)
-        message = handle_api_error("jobv3", "get_job_plan_detail", kwargs, jobv3_result)
+        message = handle_api_error("jobv3", "get_job_plan_detail", kwargs, jobv3_result, tenant_id=tenant_id)
         logger.error(message)
         result = {"result": False, "message": message}
         return JsonResponse(result)

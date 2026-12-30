@@ -106,7 +106,9 @@ def cmdb_search_host(request, bk_biz_id):
 
     cloud_area_result = client.api.search_cloud_area({}, headers={"X-Bk-Tenant-Id": tenant_id})
     if not cloud_area_result["result"]:
-        message = handle_api_error(_("配置平台(CMDB)"), "cc.search_cloud_area", {}, cloud_area_result)
+        message = handle_api_error(
+            _("配置平台(CMDB)"), "cc.search_cloud_area", {}, cloud_area_result, tenant_id=tenant_id
+        )
         result = {"result": False, "code": ERROR_CODES.API_GSE_ERROR, "message": message}
         return JsonResponse(result)
 
@@ -203,7 +205,11 @@ def cmdb_search_host(request, bk_biz_id):
                         agent_result = result["result"]
                         if not agent_result["result"]:
                             message = handle_api_error(
-                                _("节点管理(nodeman)"), "nodeman.get_ipchooser_host_details", agent_kwargs, agent_result
+                                _("节点管理(nodeman)"),
+                                "nodeman.get_ipchooser_host_details",
+                                agent_kwargs,
+                                agent_result,
+                                tenant_id=tenant_id,
                             )
                             result = {"result": False, "code": ERROR_CODES.API_GSE_ERROR, "message": message}
                             return JsonResponse(result)
@@ -224,7 +230,9 @@ def cmdb_search_host(request, bk_biz_id):
                 headers={"X-Bk-Tenant-Id": tenant_id},
             )
             if not host_lock_status_result["result"]:
-                message = handle_api_error(_("配置平台(CMDB)"), "cc.search_host_lock", {}, host_lock_status_result)
+                message = handle_api_error(
+                    _("配置平台(CMDB)"), "cc.search_host_lock", {}, host_lock_status_result, tenant_id=tenant_id
+                )
                 result = {"result": False, "code": ERROR_CODES.API_GSE_ERROR, "message": message}
                 return JsonResponse(result)
             host_lock_status_data = {int(k): v for k, v in host_lock_status_result["data"].items()}
@@ -249,7 +257,9 @@ def cmdb_get_mainline_object_topo(request, bk_biz_id):
     client = get_client_by_username(request.user.username, stage=settings.BK_APIGW_STAGE_NAME)
     cc_result = client.api.get_mainline_object_topo(kwargs, headers={"X-Bk-Tenant-Id": request.user.tenant_id})
     if not cc_result["result"]:
-        message = handle_api_error(_("配置平台(CMDB)"), "cc.get_mainline_object_topo", kwargs, cc_result)
+        message = handle_api_error(
+            _("配置平台(CMDB)"), "cc.get_mainline_object_topo", kwargs, cc_result, tenant_id=request.user.tenant_id
+        )
         if cc_result.get("code", 0) == HTTP_AUTH_FORBIDDEN_CODE:
             logger.warning(message)
             raise RawAuthFailedException(permissions=cc_result.get("permission", []))

@@ -136,7 +136,7 @@ class CCCreateSetBySetTemplateService(BasePluginService):
                     headers={"X-Bk-Tenant-Id": tenant_id},
                 )
                 if not cc_result["result"]:
-                    message = cc_handle_api_error("cc.create_set", cc_kwargs, cc_result)
+                    message = cc_handle_api_error("cc.create_set", cc_kwargs, cc_result, tenant_id=tenant_id)
                     self.logger.error(message)
                     result["fail"].append(message)
                 else:
