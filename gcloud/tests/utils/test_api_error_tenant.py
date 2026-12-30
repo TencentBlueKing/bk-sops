@@ -11,9 +11,11 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+import requests
+from django.test import SimpleTestCase, override_settings
 
 from api.utils.request import batch_request
 from gcloud.exceptions import ApiRequestError
@@ -86,3 +88,53 @@ class ApiErrorTenantTest(SimpleTestCase):
         self.current.return_value = "other"
         handle_api_error("CMDB", "search", {}, self.denied)
         self.client.assert_called_once_with("other")
+
+
+@override_settings(ENABLE_MULTI_TENANT_MODE=True, SYSTEM_USE_API_ACCOUNT="mock")
+class ExternalApplyRequestTest(SimpleTestCase):
+    cases = (("bk_cmdb", "find_business_resource"), ("bk_job", "access_business"))
+
+    def request_link(self, system, action):
+        resource = {"system_id": "bk_cmdb", "type": "biz", "instances": [[{"type": "biz", "id": "9"}]]}
+        permission = {"system_id": system, "actions": [{"id": action, "related_resource_types": [resource]}]}
+        denied = {"result": False, "code": HTTP_AUTH_FORBIDDEN_CODE, "permission": permission}
+        api = Mock(path="/search", return_value=denied)
+        with self.assertRaisesRegex(ApiRequestError, "https://iam.example.test/apply"):
+            batch_request(api, {}, headers={"X-Bk-Tenant-Id": "tencent"})
+        return permission
+
+    @override_settings(
+        IAM_VERSION="v3", IAM_V3_GATEWAY="https://iam.example.test", IAM_V3_APP_CODE="mock", IAM_V3_APP_SECRET="mock"
+    )
+    @patch("iam.api.client.http_post", autospec=True)
+    def test_v3_preserves_external_application(self, post):
+        post.return_value = (True, "", {"code": 0, "data": {"url": "https://iam.example.test/apply"}})
+        for system, action in self.cases:
+            with self.subTest(system=system):
+                post.reset_mock()
+                permission = self.request_link(system, action)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.kwargs["headers"]["X-Bk-Tenant-Id"], "tencent")
+                self.assertEqual(post.call_args.args[1], permission)
+
+    @override_settings(IAM_VERSION="v4", BK_IAM_V4_API_URL="https://iam.example.test")
+    @patch("requests.sessions.Session.send")
+    def test_v4_converts_external_application(self, send):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"data":{"url":"https://iam.example.test/apply"}}'
+        send.return_value = response
+        for system, action in self.cases:
+            with self.subTest(system=system):
+                send.reset_mock()
+                self.request_link(system, action)
+                send.assert_called_once()
+                request = send.call_args.args[0]
+                self.assertEqual(request.headers["X-Bk-Tenant-Id"], "tencent")
+                self.assertEqual(
+                    json.loads(request.body),
+                    {
+                        "system_id": system,
+                        "permissions": [{"action_id": action, "resources": [{"type": "biz", "id": "9"}]}],
+                    },
+                )

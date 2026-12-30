@@ -122,7 +122,7 @@ def permissions_from_external_payload(application):
     if not isinstance(application, dict) or not isinstance(application.get("actions"), list):
         raise IAMV4ProtocolError("permission payload is invalid")
     system_id = application.get("system_id")
-    if system_id != "bk_job":
+    if system_id not in ("bk_job", "bk_cmdb"):
         raise IAMV4ProtocolError("external permission system is invalid")
 
     permissions = OrderedDict()
@@ -133,6 +133,9 @@ def permissions_from_external_payload(application):
         related_types = action.get("related_resource_types", [])
         if not isinstance(related_types, list):
             raise IAMV4ProtocolError("related resource types must be a list")
+        # CMDB currently supports only business access for explicit business instances.
+        if system_id == "bk_cmdb" and (action["id"] != "find_business_resource" or not related_types):
+            raise IAMV4ProtocolError("unsupported CMDB permission")
         for related in related_types:
             if not isinstance(related, dict):
                 raise IAMV4ProtocolError("permission resource type is invalid")
@@ -148,10 +151,13 @@ def permissions_from_external_payload(application):
             instances = related.get("instances", [])
             if not isinstance(resource_type, str) or not resource_type or not isinstance(instances, list):
                 raise IAMV4ProtocolError("permission resource type is invalid")
+            if system_id == "bk_cmdb" and (resource_type != "biz" or not instances):
+                raise IAMV4ProtocolError("CMDB business instances are required")
             for chain in instances:
                 if (
                     not isinstance(chain, list)
                     or not chain
+                    or (system_id == "bk_cmdb" and len(chain) != 1)
                     or not all(
                         isinstance(node, dict)
                         and isinstance(node.get("type"), str)

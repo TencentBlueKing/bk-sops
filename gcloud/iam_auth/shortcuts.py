@@ -86,9 +86,9 @@ class PermissionAdapter:
         return Q(**{"{}__in".format(orm_field): ids})
 
     def get_apply_url(self, application):
-        """Plugin errors can carry another system's V3 permission application."""
+        """Plugin errors can carry another system's permission application."""
         try:
-            if settings.IAM_VERSION == "v3" and application.get("system_id") not in (None, settings.BK_IAM_SYSTEM_ID):
+            if isinstance(application, dict) and application.get("system_id") not in (None, settings.BK_IAM_SYSTEM_ID):
                 return True, "", ApplyService().generate_external_url(self.tenant_id, application)
             checks = checks_from_permission_payload(application, self.tenant_id)
             url = ApplyService().generate_url(self.tenant_id, checks)
