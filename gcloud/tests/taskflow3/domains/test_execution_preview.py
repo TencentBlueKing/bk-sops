@@ -294,6 +294,19 @@ class ExecutionPreviewTestCase(TestCase):
         )
         self.assertGreaterEqual(close_idle.call_count, 2)
 
+    def test_output_stream_prefers_valid_last_event_id_over_original_query(self):
+        query = dict(self.query, after_sequence="1")
+        with mock.patch.object(execution_preview.env, "ENABLE_NODE_EXECUTION_PREVIEW", True), mock.patch.object(
+            execution_preview, "_resolve_request", return_value=("n1", "1", "next")
+        ), mock.patch.object(execution_preview, "iter_output_stream", return_value=[]) as stream:
+            for header, expected in (("2", 2), ("invalid", 1), ("0", 1), (None, 1)):
+                with self.subTest(header=header):
+                    stream.reset_mock()
+                    list(
+                        execution_preview.iter_node_output_stream(3, query, tenant_id="tenant-a", last_event_id=header)
+                    )
+                    stream.assert_called_once_with("n1", "1", "next", tenant_id="tenant-a", after_sequence=expected)
+
     def test_preview_detail_cache_is_scoped_and_expires(self):
         with mock.patch.object(execution_preview, "PluginServiceApiClient") as client:
             detail = client.return_value.get_detail_response.return_value.__enter__.return_value
