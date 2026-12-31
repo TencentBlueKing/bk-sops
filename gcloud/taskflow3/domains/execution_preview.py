@@ -213,7 +213,8 @@ def iter_node_output_stream(project_id, query, *, last_event_id=None):
         yield sse("end", {"reason": "busy"})
         return
     try:
-        after_sequence = parse_after_sequence(query.get("after_sequence") or last_event_id)
+        # EventSource 自动重连时 URL 不变，最新游标在 Last-Event-ID 中。
+        after_sequence = parse_after_sequence(last_event_id) or parse_after_sequence(query.get("after_sequence"))
         yield from iter_output_stream(*_resolve_request(project_id, query), after_sequence=after_sequence)
     except ExecutionPreviewUnavailable as exc:
         yield sse("unsupported", {"reason": str(exc)})
