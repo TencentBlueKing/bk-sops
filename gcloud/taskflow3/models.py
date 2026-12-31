@@ -1243,7 +1243,7 @@ class TaskFlowInstance(models.Model):
             parent_task.change_parent_task_node_state_to_running()
         return True
 
-    def task_action(self, action, username):
+    def task_action(self, action, username, *, before_run=None):
         if self.current_flow != "execute_task":
             return {
                 "result": False,
@@ -1259,6 +1259,7 @@ class TaskFlowInstance(models.Model):
             queue=self._get_task_celery_queue(self.engine_ver),
         )
 
+        dispatcher.before_run = before_run
         try:
             return dispatcher.dispatch(action, username)
         except Exception as e:

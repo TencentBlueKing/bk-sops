@@ -103,6 +103,7 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         self.pipeline_instance = pipeline_instance
         self.project_id = project_id
         self.queue = queue
+        self.before_run = None
 
     def dispatch(self, command: str, operator: str) -> dict:
         if self.engine_ver not in self.VALID_ENGINE_VER:
@@ -193,16 +194,18 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
         update_success = PipelineInstance.objects.filter(
             instance_id=self.pipeline_instance.instance_id, is_started=False
         ).update(start_time=timezone.now(), is_started=True, executor=executor)
-        self.pipeline_instance.calculate_tree_info()
-        PipelineInstance.objects.filter(instance_id=self.pipeline_instance.instance_id).update(
-            tree_info_id=self.pipeline_instance.tree_info.id
-        )
-
         if not update_success:
             message = _("任务操作失败: 已启动的任务不可再次启动 | start_v2")
             logger.error(message)
             return {"result": False, "message": message, "code": err_code.INVALID_OPERATION.code}
 
+        # 每次成功取得启动权才生成新的 TreeInfo，失败的重复请求不能替换当前启动标识。
+        self.pipeline_instance.calculate_tree_info()
+        PipelineInstance.objects.filter(instance_id=self.pipeline_instance.instance_id).update(
+            tree_info_id=self.pipeline_instance.tree_info.id
+        )
+
+        rollback = None
         try:
             # convert web pipeline to pipeline
             pipeline = format_web_data_to_pipeline(self.pipeline_instance.execution_data)
@@ -233,7 +236,9 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             root_pipeline_context = {"${_system}": system_obj}
             root_pipeline_context.update(get_project_constants_context(self.project_id))
 
-            # run pipeline
+            # 只有赢得启动权的请求才能写入启动来源，不在引擎调用期间持有数据库事务。
+            if self.before_run:
+                rollback = self.before_run(self.pipeline_instance.tree_info_id)
             result = bamboo_engine_api.run_pipeline(
                 runtime=BambooDjangoRuntime(),
                 pipeline=pipeline,
@@ -245,6 +250,8 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             )
         except Exception as e:
             logger.exception("run pipeline failed")
+            if rollback:
+                rollback()
             self._reset_failed_start()
             message = _(f"任务启动失败: 引擎启动失败, 请重试. 如持续失败可联系管理员处理. {e} | start_v2")
             logger.error(message)
@@ -255,6 +262,8 @@ class TaskCommandDispatcher(EngineCommandDispatcher):
             }
 
         if not result.result:
+            if rollback:
+                rollback()
             self._reset_failed_start()
             logger.error("run_pipeline fail: {}, exception: {}".format(result.message, result.exc_trace))
         else:

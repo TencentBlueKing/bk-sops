@@ -13,7 +13,7 @@ specific language governing permissions and limitations under the License.
 
 import inspect
 import json
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import timedelta
 from threading import BoundedSemaphore, get_ident
 from types import SimpleNamespace
@@ -33,7 +33,7 @@ from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.trace import SpanKind, StatusCode
 from pipeline.eri.models import ExecutionHistory, Process, State
-from pipeline.models import PipelineInstance, Snapshot
+from pipeline.models import PipelineInstance, Snapshot, TreeInfo
 
 from gcloud.analysis_statistics import execution_trace, tasks
 from gcloud.analysis_statistics.tasks import pipeline_archive_statistics_task, report_execution_trace
@@ -117,6 +117,9 @@ class TraceFixtures:
 
 @override_settings(TASK_EXECUTION_TRACE_ENABLED=True)
 class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
+    def test_real_worker_manual_gateway_start(self):
+        self.run_start_race(manual=True)
+
     def test_real_worker_keeps_winning_starter(self):
         self.run_start_race()
 
@@ -144,11 +147,16 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
     )
     @override_settings(TASK_TRACE_ENDPOINT="http://127.0.0.1:4317")
     @patch.object(execution_trace, "TaskSpanExporter")
-    def run_start_race(self, factory, *, combined_caller=None, legacy=False):
+    def run_start_race(self, factory, *, combined_caller=None, legacy=False, manual=False):
         PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
         creator = combined_caller or "creator"
         self.request.app.bk_app_code = creator
-        self.capture_task()
+        if manual:
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(
+                create_method="app", template_source="project", extra_info='{"keys_in_constants_parameter":["key"]}'
+            )
+        else:
+            self.capture_task()
         # 两条消息都在引擎启动前准备好，实际归属取决于消费结果。
         messages = []
         for caller, trace_id in (("ai-winner", "1"), ("ai-loser", "2")):
@@ -173,11 +181,15 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
 
         worker_threads = []
 
-        def claim(action, username):
+        def claim(action, username, before_run=None):
             worker_threads.append(get_ident())
             won = PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id, is_started=False).update(
                 is_started=True
             )
+            if won and before_run:
+                tree = TreeInfo.objects.create()
+                PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(tree_info=tree)
+                before_run(tree.pk)
             return {"result": bool(won)}
 
         self.state("job", 0, 20)
@@ -238,7 +250,10 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
                     with self.settings(TASK_TRACE_QUEUE=trace_queue), patch.object(
                         tasks, "report_execution_trace", apply_async=publish
                     ):
-                        self.assertTrue(archive.delay("root").get(timeout=10))
+                        with patch.object(
+                            tasks.TaskCommandDispatcher, "get_task_status", return_value={"result": False}
+                        ):
+                            self.assertEqual(archive.delay("root").get(timeout=10), not manual)
                         self.assertEqual(len(exports), 1)
                         results.append(exports[0].get(timeout=10))
         self.assertEqual(results, [None, None, None])
@@ -257,7 +272,7 @@ class TaskTraceWorkerTest(TraceFixtures, TransactionTestCase):
         self.assertEqual(json.loads(self.task.extra_info)["keys_in_constants_parameter"], ["key"])
         self.assertEqual(context.get("agent"), "ai-winner")
         self.assertEqual(context["starter_app"], "ai-winner")
-        self.assertEqual(context["creator_app"], creator)
+        self.assertEqual(context["creator_app"], None if manual else creator)
         self.assertEqual(context["trace_id"], "1" * 32)
         self.assertEqual(context["parent_id"], "3" * 16)
 
@@ -786,6 +801,200 @@ class TaskTraceTest(TraceFixtures, TestCase):
             self.assertEqual(result(), ("complete", None))
         db.execute("UPDATE task_spans SET effective_duration_ms=42 WHERE rowid=2")
         self.assertEqual(result(), ("conflict", None))
+
+    def manual_start(self, run, source="project"):
+        from gcloud.taskflow3.domains.dispatchers import task as dispatcher
+
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(
+            create_method="app", template_source=source, current_flow="execute_task"
+        )
+        with ExitStack() as stack:
+            for name in ("pre_taskflow_start", "taskflow_started", "format_web_data_to_pipeline", "SystemObject"):
+                stack.enter_context(patch.object(dispatcher, name))
+            for name in ("get_pipeline_context", "get_project_constants_context"):
+                stack.enter_context(patch.object(dispatcher, name, return_value={}))
+            # 保留引擎每次启动创建新 TreeInfo 的行为，只省略测试快照缺失的流程图遍历。
+            stack.enter_context(patch.object(PipelineInstance, "_get_node_id_set"))
+            stack.enter_context(patch.object(dispatcher.bamboo_engine_api, "run_pipeline", side_effect=run))
+            stack.enter_context(patch("gcloud.taskflow3.celery.tasks.start_trace", return_value=ExitStack()))
+            prepare_and_start_task.apply(
+                args=[self.task.pk, self.project.pk, "user", self.project.tenant_id],
+                throw=True,
+                **start_options(self.request),
+            )
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    @patch.object(execution_trace, "export_task")
+    def test_manual_mcp_short_task_archives_before_start_returns(self, send):
+        # 复现手动创建的项目流程，约 570ms 结束，归档和采集均先于启动调用返回。
+        self.request.app.bk_app_code = "v_mcp_shared"
+        self.task = self.create_task("brief", {"message": activity("wechat_work_send_message")})
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        self.state("message", 0.217, 0.474, root="brief")
+
+        def finish(**kwargs):
+            PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(
+                start_time=self.start, finish_time=self.start + timedelta(milliseconds=570), is_finished=True
+            )
+            pipeline_archive_statistics_task("brief")
+            return SimpleNamespace(result=True, message="")
+
+        with patch.object(tasks.TaskCommandDispatcher, "get_task_status", return_value={"result": False}), patch.object(
+            tasks.report_execution_trace, "apply_async", side_effect=lambda args, **kw: report_execution_trace(*args)
+        ) as enqueue:
+            self.manual_start(finish)
+        enqueue.assert_called_once()
+        send.assert_called_once()
+        task, context, collected = send.call_args[0]
+        node, root = execution_trace.build_spans(task, context, Resource({}), collected)
+        self.assertEqual(root.end_time - root.start_time, 570000000)
+        self.assertEqual(root.context.trace_id, int("a" * 32, 16))
+        self.assertEqual(root.parent.span_id, int("b" * 16, 16))
+        self.assertEqual(node.parent.span_id, root.context.span_id)
+        self.assertEqual(root.attributes["async_task.create_method"], "app")
+        self.assertEqual(root.attributes["async_task.start_source"], "mcp")
+        self.assertEqual(root.attributes["async_task.starter_app"], "v_mcp_shared")
+        self.assertNotIn("async_task.creator_app", root.attributes)
+        self.assertNotIn("agent.info.code", root.attributes)
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    @patch.object(tasks.report_execution_trace, "apply_async")
+    def test_manual_plain_api_never_enqueues_even_with_cli_and_traceparent(self, enqueue):
+        self.request.app.bk_app_code = "api-client"
+        self.request.META.update(HTTP_USER_AGENT="bk-cli/1.0", HTTP_X_AGENT_CODE="ai-test")
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        self.manual_start([SimpleNamespace(result=True, message="")])
+        self.assertEqual(self.context(), {})
+        self.assertTrue(self.task.pipeline_instance.is_started)
+        with patch.object(tasks.TaskCommandDispatcher, "get_task_status", return_value={"result": False}):
+            pipeline_archive_statistics_task("root")
+            # 旧版本留下的普通 API 启动记录也不能归入 Agent。
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(
+                extra_info=json.dumps({"_apm_context": {"start_source": "api", "starter_app": "api-client"}})
+            )
+            pipeline_archive_statistics_task("root")
+        enqueue.assert_not_called()
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={"mapped-client": "ai-mapped"})
+    def test_manual_api_failed_start_and_retry(self):
+        original = '{"other":1}'
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(extra_info=original)
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        for failure in (RuntimeError("failed"), SimpleNamespace(result=False, message="failed", exc_trace="")):
+            self.manual_start([failure], "common")
+            self.assertEqual(self.context(), {})
+            self.assertEqual(self.task.extra_info, original)
+            self.assertFalse(self.task.pipeline_instance.is_started)
+        self.request.app.bk_app_code = "mapped-client"
+        self.request.META = {}
+        self.manual_start([SimpleNamespace(result=True, message="")], "common")
+        context = self.context()
+        self.assertEqual(context["start_source"], "api")
+        self.assertEqual(context["starter_app"], "mapped-client")
+        self.assertEqual(context["agent"], "ai-mapped")
+        self.assertTrue(eligible(self.task))
+        self.assertEqual(json.loads(self.task.extra_info)["other"], 1)
+        self.request.app.bk_app_code = "ai-loser"
+        self.manual_start([RuntimeError("must not run")], "common")
+        self.assertEqual(self.context(), context)
+        self.assertTrue(eligible(self.task))
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    def test_manual_failed_start_preserves_concurrent_business_update(self):
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+
+        def fail(**kwargs):
+            data = json.loads(TaskFlowInstance.objects.get(pk=self.task.pk).extra_info)
+            data["business"] = 42
+            TaskFlowInstance.objects.filter(pk=self.task.pk).update(extra_info=json.dumps(data))
+            return SimpleNamespace(result=False, message="failed", exc_trace="")
+
+        self.manual_start(fail)
+        self.assertEqual(self.context(), {})
+        self.assertEqual(json.loads(self.task.extra_info), {"business": 42})
+        self.assertFalse(self.task.pipeline_instance.is_started)
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    @patch.object(tasks.report_execution_trace, "apply_async")
+    @patch.object(execution_trace, "export_task")
+    def test_manual_plain_retry_rejects_failed_agent_even_if_rollback_lost(self, send, enqueue):
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        saved = []
+
+        def fail(**kwargs):
+            saved.append(TaskFlowInstance.objects.get(pk=self.task.pk).extra_info)
+            raise RuntimeError("failed")
+
+        self.manual_start(fail)
+        # 模拟撤回写库失败，或其他业务回写了失败尝试期间读取的完整旧值。
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(extra_info=saved[0])
+        self.request.app.bk_app_code = "ordinary"
+        self.manual_start([SimpleNamespace(result=True, message="")])
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_finished=True)
+        self.assertEqual(self.context()["agent"], "ai-test")
+        self.assertTrue(self.task.pipeline_instance.is_started)
+        self.assertFalse(eligible(self.task))
+        with patch.object(tasks.TaskCommandDispatcher, "get_task_status", return_value={"result": False}):
+            pipeline_archive_statistics_task("root")
+        enqueue.assert_not_called()
+        report_execution_trace(self.task.pk)
+        send.assert_not_called()
+
+    @override_settings(ENABLE_OTEL_TRACE=False, TASK_TRACE_AGENT_APPS={})
+    def test_manual_mcp_retry_does_not_inherit_failed_agent(self):
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        saved = []
+
+        def fail(**kwargs):
+            saved.append(TaskFlowInstance.objects.get(pk=self.task.pk).extra_info)
+            raise RuntimeError("failed")
+
+        self.manual_start(fail)
+        TaskFlowInstance.objects.filter(pk=self.task.pk).update(extra_info=saved[0])
+        self.request.app.bk_app_code = "v_mcp_shared"
+        self.request.META["HTTP_TRACEPARENT"] = "00-" + "c" * 32 + "-" + "d" * 16 + "-01"
+        self.manual_start([SimpleNamespace(result=True, message="")])
+        ctx = self.context()
+        self.assertTrue(eligible(self.task))
+        self.assertEqual(ctx["trace_id"], "c" * 32)
+        self.assertNotIn("agent", ctx)
+        self.assertNotIn("executor", ctx)
+        self.assertNotIn("agent.info.code", self.spans(ctx)[-1].attributes)
+
+    @override_settings(ENABLE_OTEL_TRACE=False)
+    def test_manual_trace_write_failure_does_not_block_engine(self):
+        PipelineInstance.objects.filter(pk=self.task.pipeline_instance_id).update(is_started=False, is_finished=False)
+        with patch("gcloud.analysis_statistics.trace_context.record_start", side_effect=OperationalError("offline")):
+            self.manual_start([SimpleNamespace(result=True, message="")])
+        self.assertEqual(self.context(), {})
+        self.assertTrue(self.task.pipeline_instance.is_started)
+        self.assertFalse(eligible(self.task))
+
+    def test_manual_gateway_scope(self):
+        self.task.template_source = "project"
+        self.task.create_method = "app"
+        for raw in (None, "invalid", "[]", '{"_apm_context":{"start_source":"web"}}'):
+            self.task.extra_info = raw
+            self.assertFalse(eligible(self.task))
+        self.task.extra_info = '{"_apm_context":{"start_source":"api"}}'
+        self.assertFalse(eligible(self.task))
+        self.task.extra_info = json.dumps(
+            {"_apm_context": {"start_source": "api", "starter_app": "ordinary", "agent": "ai-other", "executor": "u"}}
+        )
+        self.assertFalse(eligible(self.task))
+        self.task.extra_info = '{"_apm_context":{"start_source":"mcp"}}'
+        self.assertFalse(eligible(self.task))
+        self.task.pipeline_instance.tree_info_id = 23
+        self.task.extra_info = '{"_apm_context":{"start_source":"mcp","start_tree_id":23}}'
+        self.assertTrue(eligible(self.task))
+        with self.settings(TASK_EXECUTION_TRACE_ENABLED=False):
+            self.assertFalse(eligible(self.task))
+        for method in ("periodic", "mobile", "app_maker"):
+            self.task.create_method = method
+            self.assertFalse(eligible(self.task))
+        self.task.create_method = "app"
+        self.task.is_child_taskflow = True
+        self.assertFalse(eligible(self.task))
 
     def test_scope(self):
         for method, source, expected in [
