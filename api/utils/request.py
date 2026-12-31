@@ -79,6 +79,8 @@ def batch_request(
         cur_page_param = "start"
         page_size_param = "limit"
 
+    tenant_id = (headers or {}).get("X-Bk-Tenant-Id")
+
     # 请求第一次获取总数
     if is_page_merge:
         _data = {**{cur_page_param: 0, page_size_param: 1}, **params}
@@ -88,7 +90,7 @@ def batch_request(
         result = func(_data, path_params=path_params, headers=headers)
 
     if not result["result"]:
-        message = handle_api_error("[batch_request]", func.path, params, result)
+        message = handle_api_error("[batch_request]", func.path, params, result, tenant_id=tenant_id)
         logger.error(message)
         if check_iam_auth_fail:
             check_and_raise_raw_auth_fail_exception(result, message)
@@ -133,8 +135,10 @@ def batch_request(
     for params_and_future in params_and_future_list:
         result = params_and_future["future"].get()
 
-        if not result:
-            message = handle_api_error("[batch_request]", func.path, params_and_future["params"], result)
+        if not result or result.get("result") is False:
+            message = handle_api_error(
+                "[batch_request]", func.path, params_and_future["params"], result, tenant_id=tenant_id
+            )
             logger.error(message)
             if check_iam_auth_fail:
                 check_and_raise_raw_auth_fail_exception(result, message)
@@ -143,7 +147,9 @@ def batch_request(
         try:
             data.extend(get_data(result))
         except Exception as e:
-            message = handle_api_error("[batch_request get_data]", func.path, params_and_future["params"], result)
+            message = handle_api_error(
+                "[batch_request get_data]", func.path, params_and_future["params"], result, tenant_id=tenant_id
+            )
             logger.exception(f"{e}: {message}")
             raise ApiRequestError(message)
 

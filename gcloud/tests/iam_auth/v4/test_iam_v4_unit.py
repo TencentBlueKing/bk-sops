@@ -957,9 +957,28 @@ class ExternalPermissionApplyTest(SimpleTestCase):
 
     @mock.patch("gcloud.iam_auth.apply_service._api_request")
     def test_external_permission_rejects_other_systems(self, api_request):
-        payload = {"system_id": "bk_cmdb", "actions": [{"id": "view_business"}]}
+        payload = {"system_id": "other", "actions": [{"id": "view_business"}]}
         with self.assertRaises(IAMV4ProtocolError):
             ApplyService().generate_external_url("t1", payload)
+        api_request.assert_not_called()
+
+    @mock.patch("gcloud.iam_auth.apply_service._api_request")
+    def test_cmdb_requires_business_access_and_explicit_business_instances(self, api_request):
+        biz = {"type": "biz", "id": "9"}
+        resource = {"system_id": "bk_cmdb", "type": "biz", "instances": [[biz]]}
+        action = {"id": "find_business_resource", "related_resource_types": [resource]}
+        for invalid in (
+            dict(action, id="view_business"),
+            dict(action, related_resource_types=[]),
+            dict(action, related_resource_types=[dict(resource, system_id="bk_job")]),
+            dict(
+                action, related_resource_types=[dict(resource, type="host", instances=[[{"type": "host", "id": "1"}]])]
+            ),
+            dict(action, related_resource_types=[dict(resource, instances=[])]),
+            dict(action, related_resource_types=[dict(resource, instances=[[biz, biz]])]),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(IAMV4ProtocolError):
+                ApplyService().generate_external_url("t1", {"system_id": "bk_cmdb", "actions": [invalid]})
         api_request.assert_not_called()
 
     @mock.patch("gcloud.iam_auth.apply_service._api_request")

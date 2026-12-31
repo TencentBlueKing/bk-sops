@@ -143,7 +143,7 @@ class CCUpdateHostService(BasePluginService, CCPluginIPMixin):
             headers={"X-Bk-Tenant-Id": tenant_id},
         )
         if not result["result"]:
-            message = cc_handle_api_error("cc.search_object_attribute", kwargs, result)
+            message = cc_handle_api_error("cc.search_object_attribute", kwargs, result, tenant_id=tenant_id)
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False
@@ -166,7 +166,7 @@ class CCUpdateHostService(BasePluginService, CCPluginIPMixin):
         if cc_result["result"]:
             return True
         else:
-            message = cc_handle_api_error("cc.update_host", cc_kwargs, cc_result)
+            message = cc_handle_api_error("cc.update_host", cc_kwargs, cc_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False

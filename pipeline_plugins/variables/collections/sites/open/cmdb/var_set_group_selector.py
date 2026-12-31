@@ -43,7 +43,7 @@ def get_set_property(tenant_id, operator):
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
     if not cc_result["result"]:
-        message = handle_api_error("cc", "search_object_attribute", kwargs, cc_result)
+        message = handle_api_error("cc", "search_object_attribute", kwargs, cc_result, tenant_id=tenant_id)
         logger.error(message)
         raise ApiRequestError(message)
     # 保留历史模板的输出字段，即使新版模型已移除供应商账号。

@@ -31,7 +31,9 @@ def nodeman_get_cloud_area(request):
     client = get_client_by_username(username=request.user.username, stage=settings.BK_APIGW_STAGE_NAME)
     cloud_area_result = client.api.cloud_list(headers={"X-Bk-Tenant-Id": request.user.tenant_id})
     if not cloud_area_result["result"]:
-        message = handle_api_error(_("节点管理(NODEMAN)"), "nodeman.cloud_list", {}, cloud_area_result)
+        message = handle_api_error(
+            _("节点管理(NODEMAN)"), "nodeman.cloud_list", {}, cloud_area_result, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(cloud_area_result, message)
         return JsonResponse(
@@ -50,7 +52,9 @@ def nodeman_get_ap_list(request):
     client = get_client_by_username(username=request.user.username, stage=settings.BK_APIGW_STAGE_NAME)
     ap_list = client.api.ap_list(headers={"X-Bk-Tenant-Id": request.user.tenant_id})
     if not ap_list["result"]:
-        message = handle_api_error(_("节点管理(NODEMAN)"), "nodeman.ap_list", {}, ap_list)
+        message = handle_api_error(
+            _("节点管理(NODEMAN)"), "nodeman.ap_list", {}, ap_list, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         return JsonResponse({"result": ap_list["result"], "code": ap_list.get("code", "-1"), "message": message})
 
@@ -68,7 +72,9 @@ def nodeman_get_plugin_list(request, category):
     plugin_list = client.api.plugin_list({"category": category}, headers={"X-Bk-Tenant-Id": request.user.tenant_id})
 
     if not plugin_list["result"]:
-        message = handle_api_error(_("节点管理(NODEMAN)"), "nodeman.plugin_process", {}, plugin_list)
+        message = handle_api_error(
+            _("节点管理(NODEMAN)"), "nodeman.plugin_process", {}, plugin_list, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(plugin_list, message)
         return JsonResponse(
@@ -91,7 +97,9 @@ def nodeman_get_plugin_version(request, plugin, os_type):
     )
 
     if not plugin_version_list["result"]:
-        message = handle_api_error(_("节点管理(NODEMAN)"), "nodeman.plugin_package", {}, plugin_version_list)
+        message = handle_api_error(
+            _("节点管理(NODEMAN)"), "nodeman.plugin_package", {}, plugin_version_list, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(plugin_version_list, message)
         return JsonResponse(
@@ -120,7 +128,13 @@ def nodeman_get_install_channel(request, cloud_id: int):
     install_channel_result = client.api.install_channel_list(headers={"X-Bk-Tenant-Id": request.user.tenant_id})
 
     if not install_channel_result["result"]:
-        message = handle_api_error(_("节点管理(NODEMAN)"), "nodeman.install_channel", {}, install_channel_result)
+        message = handle_api_error(
+            _("节点管理(NODEMAN)"),
+            "nodeman.install_channel",
+            {},
+            install_channel_result,
+            tenant_id=request.user.tenant_id,
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(install_channel_result, message)
         return JsonResponse(

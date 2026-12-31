@@ -42,7 +42,9 @@ class GsekitFlushProcessService(BasePluginService):
             bk_biz_id, headers={"X-Bk-Tenant-Id": tenant_id}, path_params={"bk_biz_id": bk_biz_id}
         )
         if not flush_result["result"]:
-            err_message = handle_api_error("gsekit", "gsekit.flush_process", bk_biz_id, flush_result)
+            err_message = handle_api_error(
+                "gsekit", "gsekit.flush_process", bk_biz_id, flush_result, tenant_id=tenant_id
+            )
             data.set_outputs("ex_data", err_message)
             return False
         return True

@@ -108,7 +108,7 @@ class CCBatchDeleteSetService(BasePluginService):
             headers={"X-Bk-Tenant-Id": tenant_id},
         )
         if not cc_result["result"]:
-            message = cc_handle_api_error("cc.batch_delete_set", cc_kwargs, cc_result)
+            message = cc_handle_api_error("cc.batch_delete_set", cc_kwargs, cc_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False

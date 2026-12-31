@@ -204,7 +204,7 @@ class JobExecuteTaskServiceBase(JobService, GetJobTargetServerMixin):
             data.outputs.job_inst_name = job_result["data"]["job_instance_name"]
             return True
         else:
-            message = job_handle_api_error("jobv3.execute_job_plan", job_kwargs, job_result)
+            message = job_handle_api_error("jobv3.execute_job_plan", job_kwargs, job_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             return False

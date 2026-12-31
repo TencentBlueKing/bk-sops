@@ -92,7 +92,7 @@ class ApproveService(BasePluginService):
             kwargs, headers={"X-Bk-Tenant-Id": tenant_id, "SYSTEM-TOKEN": settings.SECRET_KEY}
         )
         if not result["result"]:
-            message = handle_api_error(__group_name__, "itsm.create_ticket", kwargs, result)
+            message = handle_api_error(__group_name__, "itsm.create_ticket", kwargs, result, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             return False

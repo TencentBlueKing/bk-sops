@@ -57,7 +57,9 @@ def nodemgr_get_networkarea(request):
         response = client.networkarea_list(offset=offset, limit=limit)
 
         if response.get("code", -1) != 0:
-            message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.networkarea_list", {}, response)
+            message = handle_api_error(
+                _("节点管理(NODEMGR)"), "nodemgr.networkarea_list", {}, response, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(response, message)
 
@@ -88,7 +90,9 @@ def nodemgr_get_networkunit(request, networkarea_id: int):
         response = client.networkunit_list(networkarea_id=int(networkarea_id), offset=offset, limit=limit)
 
         if response.get("code", -1) != 0:
-            message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.networkunit_list", {}, response)
+            message = handle_api_error(
+                _("节点管理(NODEMGR)"), "nodemgr.networkunit_list", {}, response, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(response, message)
 
@@ -114,7 +118,9 @@ def nodemgr_get_os_type(request, node_role: str):
 
     response = client.package_distinct(node_role=node_role)
     if response.get("code", -1) != 0:
-        message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.package_distinct", {}, response)
+        message = handle_api_error(
+            _("节点管理(NODEMGR)"), "nodemgr.package_distinct", {}, response, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(response, message)
 
@@ -135,7 +141,9 @@ def nodemgr_get_release_version(request, node_role: str):
     while True:
         response = client.package_list(node_role=node_role, offset=offset, limit=limit)
         if response.get("code", -1) != 0:
-            message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.package_list", {}, response)
+            message = handle_api_error(
+                _("节点管理(NODEMGR)"), "nodemgr.package_list", {}, response, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(response, message)
 
@@ -164,7 +172,9 @@ def nodemgr_get_plugin(request, biz_id: int):
     while True:
         response = client.plugin_list(biz_id=[int(biz_id)], offset=offset, limit=limit)
         if response.get("code", -1) != 0:
-            message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.plugin_list", {}, response)
+            message = handle_api_error(
+                _("节点管理(NODEMGR)"), "nodemgr.plugin_list", {}, response, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(response, message)
 
@@ -194,7 +204,9 @@ def nodemgr_get_plugin_version(request, plugin_pkg_name: str):
     while True:
         response = client.package_list(node_role="plugin", offset=offset, limit=limit, plugin_pkg_name=plugin_pkg_name)
         if response.get("code", -1) != 0:
-            message = handle_api_error(_("节点管理(NODEMGR)"), "nodemgr.plugin_list", {}, response)
+            message = handle_api_error(
+                _("节点管理(NODEMGR)"), "nodemgr.plugin_list", {}, response, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(response, message)
 

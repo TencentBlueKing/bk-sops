@@ -172,7 +172,7 @@ class CCCreateSetService(BasePluginService):
                     headers={"X-Bk-Tenant-Id": tenant_id},
                 )
                 if not cc_result["result"]:
-                    message = cc_handle_api_error("cc.create_set", set_data, cc_result)
+                    message = cc_handle_api_error("cc.create_set", set_data, cc_result, tenant_id=tenant_id)
                     self.logger.error(message)
                     data.set_outputs("ex_data", message)
                     return False

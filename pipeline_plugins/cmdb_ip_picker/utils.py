@@ -669,7 +669,9 @@ def get_cmdb_topo_tree(tenant_id, username, bk_biz_id):
         headers=headers,
     )
     if not topo_result["result"]:
-        message = handle_api_error(_("配置平台(CMDB)"), "cc.search_biz_inst_topo", kwargs, topo_result)
+        message = handle_api_error(
+            _("配置平台(CMDB)"), "cc.search_biz_inst_topo", kwargs, topo_result, tenant_id=tenant_id
+        )
         result = {"result": False, "code": ERROR_CODES.API_CMDB_ERROR, "message": message, "data": []}
         return result
 
@@ -682,7 +684,9 @@ def get_cmdb_topo_tree(tenant_id, username, bk_biz_id):
         headers=headers,
     )
     if not inter_result["result"]:
-        message = handle_api_error(_("配置平台(CMDB)"), "cc.get_biz_internal_module", kwargs, inter_result)
+        message = handle_api_error(
+            _("配置平台(CMDB)"), "cc.get_biz_internal_module", kwargs, inter_result, tenant_id=tenant_id
+        )
         result = {"result": False, "code": ERROR_CODES.API_CMDB_ERROR, "message": message, "data": []}
         return result
 

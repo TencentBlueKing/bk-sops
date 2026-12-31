@@ -192,7 +192,9 @@ class CCCreateModuleService(BasePluginService):
                     headers={"X-Bk-Tenant-Id": tenant_id},
                 )
                 if not cc_create_module_return["result"]:
-                    message = cc_handle_api_error("cc.create_module", cc_module_info, cc_create_module_return)
+                    message = cc_handle_api_error(
+                        "cc.create_module", cc_module_info, cc_create_module_return, tenant_id=tenant_id
+                    )
                     self.logger.error(message)
                     data.set_outputs("ex_data", message)
                     return False

@@ -186,7 +186,7 @@ class NodemanCreateTaskService(NodeManBaseService):
         action = kwargs.pop("action")
         result = getattr(client.api, action)(kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
 
-        return self.get_job_result(result, data, action, kwargs)
+        return self.get_job_result(result, data, action, kwargs, tenant_id=tenant_id)
 
     def inputs_format(self):
         return [

@@ -58,7 +58,7 @@ def cc_search_set_module_name_by_id(tenant_id, operator, bk_biz_id, bk_set_id, b
     if set_result["result"] and set_result["data"]["info"]:
         set_module_info["set_name"] = set_result["data"]["info"][0]["bk_set_name"]
     else:
-        err_msg = handle_api_error("CC", "search_set", set_kwargs, set_result)
+        err_msg = handle_api_error("CC", "search_set", set_kwargs, set_result, tenant_id=tenant_id)
         logger.error(err_msg)
         raise ApiRequestError(err_msg)
 

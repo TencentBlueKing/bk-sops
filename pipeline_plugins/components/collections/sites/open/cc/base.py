@@ -306,7 +306,7 @@ def cc_format_prop_data(tenant_id, executor, obj_id, prop_id, language):
 
     cc_result = client.api.search_object_attribute(cc_kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
     if not cc_result["result"]:
-        message = cc_handle_api_error("cc.search_object_attribute", cc_kwargs, cc_result)
+        message = cc_handle_api_error("cc.search_object_attribute", cc_kwargs, cc_result, tenant_id=tenant_id)
         ret["result"] = False
         ret["message"] = message
         return ret
@@ -439,7 +439,9 @@ def cc_list_match_node_inst_id(tenant_id, executor, biz_cc_id, path_list):
         headers={"X-Bk-Tenant-Id": tenant_id},
     )
     if not search_biz_inst_topo_return["result"]:
-        message = cc_handle_api_error("cc.search_biz_inst_topo", kwargs, search_biz_inst_topo_return)
+        message = cc_handle_api_error(
+            "cc.search_biz_inst_topo", kwargs, search_biz_inst_topo_return, tenant_id=tenant_id
+        )
         return {"result": False, "message": message}
     topo_tree = search_biz_inst_topo_return["data"]
 
@@ -499,7 +501,9 @@ def cc_list_select_node_inst_id(
     # 获取主线模型业务拓扑
     get_mainline_object_topo_return = client.api.get_mainline_object_topo(kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
     if not get_mainline_object_topo_return["result"]:
-        message = cc_handle_api_error("cc.get_mainline_object_topo", kwargs, get_mainline_object_topo_return)
+        message = cc_handle_api_error(
+            "cc.get_mainline_object_topo", kwargs, get_mainline_object_topo_return, tenant_id=tenant_id
+        )
         return {"result": False, "message": message}
 
     clean_path_list = []
@@ -663,7 +667,9 @@ class BaseTransferHostToModuleService(BasePluginService, CCPluginIPMixin, metacl
         if transfer_result["result"]:
             return True
         else:
-            message = cc_handle_api_error("cc.{}".format(transfer_cmd), transfer_kwargs, transfer_result)
+            message = cc_handle_api_error(
+                "cc.{}".format(transfer_cmd), transfer_kwargs, transfer_result, tenant_id=tenant_id
+            )
             self.logger.error(message)
             data.set_outputs("ex_data", message)
             return False

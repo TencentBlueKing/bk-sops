@@ -52,7 +52,9 @@ def cc_search_object_attribute(request, obj_id, biz_cc_id):
     kwargs = {"bk_obj_id": obj_id, "bk_biz_id": int(biz_cc_id)}
     cc_result = client.api.search_object_attribute(kwargs, headers=headers)
     if not cc_result["result"]:
-        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, cc_result)
+        message = handle_api_error(
+            "cc", "cc.search_object_attribute", kwargs, cc_result, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(cc_result, message)
         result = {"result": False, "data": [], "message": message}
@@ -77,7 +79,9 @@ def cc_search_object_attribute_all(request, obj_id, biz_cc_id):
     kwargs = {"bk_obj_id": obj_id, "bk_biz_id": int(biz_cc_id)}
     cc_result = client.api.search_object_attribute(kwargs, headers=headers)
     if not cc_result["result"]:
-        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, cc_result)
+        message = handle_api_error(
+            "cc", "cc.search_object_attribute", kwargs, cc_result, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(cc_result, message)
         result = {"result": False, "data": [], "message": message}
@@ -117,7 +121,9 @@ def cc_search_create_object_attribute(request, obj_id, biz_cc_id):
     kwargs = {"bk_obj_id": obj_id, "bk_biz_id": int(biz_cc_id)}
     cc_result = client.api.search_object_attribute(kwargs, headers=headers)
     if not cc_result["result"]:
-        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, cc_result)
+        message = handle_api_error(
+            "cc", "cc.search_object_attribute", kwargs, cc_result, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(cc_result, message)
         result = {"result": False, "data": [], "message": message}
@@ -152,7 +158,9 @@ def cc_list_service_category(request, biz_cc_id, bk_parent_id):
     kwargs = {"bk_biz_id": int(biz_cc_id)}
     list_service_category_return = client.api.list_service_category(kwargs, headers=headers)
     if not list_service_category_return["result"]:
-        message = handle_api_error("cc", "cc.list_service_category", kwargs, list_service_category_return)
+        message = handle_api_error(
+            "cc", "cc.list_service_category", kwargs, list_service_category_return, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(list_service_category_return, message)
         return JsonResponse({"result": False, "data": [], "message": message})
@@ -193,7 +201,9 @@ def cc_get_service_category_topo(request, biz_cc_id):
     kwargs = {"bk_biz_id": int(biz_cc_id)}
     list_service_category_return = client.api.list_service_category(kwargs, headers=headers)
     if not list_service_category_return["result"]:
-        message = handle_api_error("cc", "cc.list_service_category", kwargs, list_service_category_return)
+        message = handle_api_error(
+            "cc", "cc.list_service_category", kwargs, list_service_category_return, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(list_service_category_return, message)
         return JsonResponse({"result": False, "data": [], "message": message})
@@ -311,7 +321,7 @@ def cc_search_topo(request, obj_id, category, biz_cc_id):
         headers=headers,
     )
     if not cc_result["result"]:
-        message = handle_api_error("cc", "cc.search_biz_inst_topo", kwargs, cc_result)
+        message = handle_api_error("cc", "cc.search_biz_inst_topo", kwargs, cc_result, tenant_id=request.user.tenant_id)
         logger.error(message)
         check_and_raise_raw_auth_fail_exception(cc_result, message)
         result = {"result": False, "data": [], "message": message}
@@ -327,7 +337,9 @@ def cc_search_topo(request, obj_id, category, biz_cc_id):
             headers=headers,
         )
         if not inter_result["result"]:
-            message = handle_api_error("cc", "cc.get_biz_internal_module", kwargs, inter_result)
+            message = handle_api_error(
+                "cc", "cc.get_biz_internal_module", kwargs, inter_result, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(inter_result, message)
             result = {"result": False, "data": [], "message": message}
@@ -482,7 +494,7 @@ def cc_search_status_options(request, biz_cc_id):
             for option in data["option"]:
                 options.append({"text": option["name"], "value": option["id"]})
     if not options:
-        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, result)
+        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, result, tenant_id=request.user.tenant_id)
         logger.error(message)
         result = {"result": False, "data": [], "message": message}
         return JsonResponse(result)
@@ -526,7 +538,9 @@ def cc_find_host_by_topo(request, biz_cc_id):
     for result in result_list:
         func_result = result["result"]
         if not func_result["result"]:
-            message = handle_api_error("cc", "find_host_by_topo", result["params"], func_result)
+            message = handle_api_error(
+                "cc", "find_host_by_topo", result["params"], func_result, tenant_id=request.user.tenant_id
+            )
             failed_request_message.append(message)
         else:
             data.append(

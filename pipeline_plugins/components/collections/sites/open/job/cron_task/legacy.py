@@ -99,7 +99,7 @@ class JobCronTaskService(BasePluginService):
         job_save_result = client.api.save_cron(job_kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
         self.logger.info("job_result: {result}, job_kwargs: {kwargs}".format(result=job_save_result, kwargs=job_kwargs))
         if not job_save_result["result"]:
-            message = job_handle_api_error("jobv3.save_cron", job_kwargs, job_save_result)
+            message = job_handle_api_error("jobv3.save_cron", job_kwargs, job_save_result, tenant_id=tenant_id)
             self.logger.error(message)
             data.outputs.ex_data = message
             return False
@@ -127,6 +127,7 @@ class JobCronTaskService(BasePluginService):
                         "jobv3.update_cron_status",
                         job_update_cron_kwargs,
                         job_update_result,
+                        tenant_id=tenant_id,
                     )
                 )
                 self.logger.error(message)

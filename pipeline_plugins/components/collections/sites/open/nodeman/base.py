@@ -58,7 +58,7 @@ def get_host_id_by_inner_ip(tenant_id, executor, logger, bk_cloud_id: int, bk_bi
     result = client.api.search_host_plugin(kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
 
     if not result["result"]:
-        error = handle_api_error(__group_name__, "nodeman.search_host_plugin", kwargs, result)
+        error = handle_api_error(__group_name__, "nodeman.search_host_plugin", kwargs, result, tenant_id=tenant_id)
         logger.error(error)
         return {}
 
@@ -80,7 +80,7 @@ def get_host_id_by_inner_ipv6(tenant_id, executor, logger, bk_cloud_id: int, bk_
     }
     result = client.api.search_host_plugin(kwargs, headers={"X-Bk-Tenant-Id": tenant_id})
     if not result["result"]:
-        error = handle_api_error(__group_name__, "nodeman.search_host_plugin", kwargs, result)
+        error = handle_api_error(__group_name__, "nodeman.search_host_plugin", kwargs, result, tenant_id=tenant_id)
         logger.error(error)
         return {}
 
@@ -94,7 +94,9 @@ def get_nodeman_public_key(tenant_id, executor, logger):
     client = get_client_by_username(username=executor, stage=settings.BK_APIGW_STAGE_NAME)
     pub_key_response = client.api.fetch_public_keys({"names": ["DEFAULT"]}, headers={"X-Bk-Tenant-Id": tenant_id})
     if not pub_key_response["result"]:
-        error = handle_api_error(__group_name__, "nodeman.get_rsa_public_key", executor, pub_key_response)
+        error = handle_api_error(
+            __group_name__, "nodeman.get_rsa_public_key", executor, pub_key_response, tenant_id=tenant_id
+        )
         logger.error(error)
         return False, None
     try:
@@ -162,7 +164,9 @@ class NodeManBaseService(BasePluginService):
             job_id = result["data"].get(plugin, None) or result["data"].get("job_id", None)
             data.outputs.job_url = [get_nodeman_job_url(job_id, host_id) for host_id in host]
 
-        return self.get_job_result(result, data, "plugin_operate", params, job_is_plugin=job_is_plugin)
+        return self.get_job_result(
+            result, data, "plugin_operate", params, job_is_plugin=job_is_plugin, tenant_id=tenant_id
+        )
 
     def get_ip_list(self, ip_str):
         if settings.ENABLE_IPV6:
@@ -230,7 +234,7 @@ class NodeManBaseService(BasePluginService):
             ),
         ]
 
-    def get_job_result(self, result, data, action, kwargs, set_output_job_id=True, job_is_plugin=False):
+    def get_job_result(self, result, data, action, kwargs, set_output_job_id=True, job_is_plugin=False, tenant_id=None):
         """获取任务id及结果"""
         if not result["result"]:
             # 接口失败详细日志都存在 data 中，需要打印出来
@@ -241,7 +245,7 @@ class NodeManBaseService(BasePluginService):
             result["message"] += message
 
             error = handle_api_error(
-                system=__group_name__, api_name="nodeman.%s" % action, params=kwargs, result=result
+                system=__group_name__, api_name="nodeman.%s" % action, params=kwargs, result=result, tenant_id=tenant_id
             )
             data.set_outputs("ex_data", error)
             self.logger.error(error)
@@ -280,7 +284,9 @@ class NodeManBaseService(BasePluginService):
         job_result = client.api.job_details(headers={"X-Bk-Tenant-Id": tenant_id}, path_params={"id": job_id})
 
         # 获取执行结果
-        if not self.get_job_result(job_result, data, "nodeman.job_details", job_kwargs, set_output_job_id=False):
+        if not self.get_job_result(
+            job_result, data, "nodeman.job_details", job_kwargs, set_output_job_id=False, tenant_id=tenant_id
+        ):
             self.finish_schedule()
             return False
 
@@ -317,7 +323,9 @@ class NodeManBaseService(BasePluginService):
 
                 if not result["result"]:
                     result["message"] += json.dumps(result["data"], ensure_ascii=False)
-                    error = handle_api_error(__group_name__, "nodeman.get_job_log", log_kwargs, result)
+                    error = handle_api_error(
+                        __group_name__, "nodeman.get_job_log", log_kwargs, result, tenant_id=tenant_id
+                    )
                     data.set_outputs("ex_data", error)
                     self.finish_schedule()
                     return False

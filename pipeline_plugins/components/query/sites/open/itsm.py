@@ -111,7 +111,9 @@ class ITSMNodeTransitionView(APIView):
         # 获取单据信息查询节点id
         ticket_info_result = client.api.get_ticket_info({"sn": sn}, headers={"X-Bk-Tenant-Id": request.user.tenant_id})
         if not ticket_info_result["result"]:
-            message = handle_api_error("itsm", "get_ticket_info", request.data, ticket_info_result)
+            message = handle_api_error(
+                "itsm", "get_ticket_info", request.data, ticket_info_result, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(ticket_info_result, message)
             result = {"result": False, "message": message}
@@ -157,7 +159,7 @@ class ITSMNodeTransitionView(APIView):
 
         # 判断api请求结果是否成功
         if not itsm_result["result"]:
-            message = handle_api_error("itsm", "node_transition", kwargs, itsm_result)
+            message = handle_api_error("itsm", "node_transition", kwargs, itsm_result, tenant_id=request.user.tenant_id)
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(itsm_result, message)
             result = {"result": False, "message": message}
@@ -193,7 +195,9 @@ class ITSMNodeTransitionNewView(ITSMNodeTransitionView):
             task_id = processor["task_id"]
             break
         if not ticket_info_result["result"]:
-            message = handle_api_error("bk-itsm4", "ticket_detail", request.data, ticket_info_result)
+            message = handle_api_error(
+                "bk-itsm4", "ticket_detail", request.data, ticket_info_result, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(ticket_info_result, message)
             result = {"result": False, "message": message}
@@ -211,7 +215,9 @@ class ITSMNodeTransitionNewView(ITSMNodeTransitionView):
         itsm_result = client.api.handle_approval_node(kwargs, headers={"X-Bk-Tenant-Id": request.user.tenant_id})
 
         if not itsm_result["result"]:
-            message = handle_api_error("bk-itsm4", "handle_approval_node", kwargs, itsm_result)
+            message = handle_api_error(
+                "bk-itsm4", "handle_approval_node", kwargs, itsm_result, tenant_id=request.user.tenant_id
+            )
             logger.error(message)
             check_and_raise_raw_auth_fail_exception(itsm_result, message)
             result = {"result": False, "message": message}

@@ -200,7 +200,9 @@ def cc_get_set_env(request, obj_id, biz_cc_id):
     cc_result = client.api.search_object_attribute(kwargs, headers={"X-Bk-Tenant-Id": request.user.tenant_id})
 
     if not cc_result["result"]:
-        message = handle_api_error("cc", "cc.search_object_attribute", kwargs, cc_result)
+        message = handle_api_error(
+            "cc", "cc.search_object_attribute", kwargs, cc_result, tenant_id=request.user.tenant_id
+        )
         logger.error(message)
         result = {"result": False, "data": [], "message": message}
         return JsonResponse(result)

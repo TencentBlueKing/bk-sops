@@ -31,11 +31,11 @@ def _api_result_error_text(result):
     return result.get("message") or result.get("bk_error_msg") or ""
 
 
-def handle_api_error(system, api_name, params, result):
+def handle_api_error(system, api_name, params, result, tenant_id=None):
     request_id = result.get("request_id", "")
     error_text = _api_result_error_text(result)
     error_code = result.get("code", result.get("bk_error_code"))
-    tenant_id = get_current_tenant_id()
+    tenant_id = tenant_id or get_current_tenant_id()
     iam = get_iam_client(tenant_id)
     if error_code == HTTP_AUTH_FORBIDDEN_CODE:
         permission = result.get("permission", {})
