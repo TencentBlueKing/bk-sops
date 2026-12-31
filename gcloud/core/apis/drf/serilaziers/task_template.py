@@ -11,10 +11,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import json
+from collections.abc import Mapping
 
+from django.db import connection
 from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import PipelineException
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from gcloud.common_template.models import CommonTemplate
 from gcloud.constants import DATETIME_FORMAT, TASK_CATEGORY
@@ -24,6 +27,27 @@ from gcloud.core.models import Project
 from gcloud.taskflow3.utils import validate_executor_proxy
 from gcloud.tasktmpl3.models import TaskTemplate
 from gcloud.utils.validate import OutboundCallbackValidator
+
+
+def _create_project_id(params):
+    if not isinstance(params, Mapping) or "project" not in params:
+        raise serializers.ValidationError({"project": [_("请提供项目 ID")]})
+    if hasattr(params, "getlist") and len(params.getlist("project")) != 1:
+        raise serializers.ValidationError({"project": [_("项目参数不能重复")]})
+
+    # 与原序列化器使用相同的整数解析规则，按项目主键类型限制取值范围。
+    max_id = connection.ops.integer_field_ranges[Project._meta.pk.get_internal_type()][1]
+    try:
+        return serializers.IntegerField(min_value=1, max_value=max_id).run_validation(params["project"])
+    except serializers.ValidationError as exc:
+        raise serializers.ValidationError({"project": exc.detail}) from exc
+
+
+def resolve_template_create_project_id(request):
+    project_id = _create_project_id(request.data)
+    if "project" in request.query_params and _create_project_id(request.query_params) != project_id:
+        raise serializers.ValidationError({"project": [_("请求中的项目参数不一致")]})
+    return project_id
 
 
 class BaseTaskTemplateSerializer(BaseTemplateSerializer):
@@ -152,6 +176,16 @@ class CreateTaskTemplateSerializer(BaseTaskTemplateSerializer):
             "webhook_configs",
             "enable_webhook",
         ]
+
+
+class AuthorizedTaskTemplateCreateSerializer(CreateTaskTemplateSerializer):
+    """仅供项目流程创建使用，更新和审计沿用原序列化器。"""
+
+    def validate_project(self, value):
+        project = self.context.get("authorized_project")
+        if project is None or project.pk != value or project.tenant_id != self.context["request"].user.tenant_id:
+            raise PermissionDenied
+        return project
 
 
 class ProjectInfoQuerySerializer(serializers.Serializer):
