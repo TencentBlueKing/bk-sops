@@ -39,6 +39,7 @@ from gcloud.core.apis.drf.filtersets import PropertyFilterSet
 from gcloud.core.apis.drf.permission import HAS_OBJECT_PERMISSION, IamPermission, IamPermissionInfo
 from gcloud.core.apis.drf.resource_helpers import ViewSetResourceHelper
 from gcloud.core.apis.drf.serilaziers.task_template import (
+    AuthorizedTaskTemplateCreateSerializer,
     CreateTaskTemplateSerializer,
     ProjectFilterQuerySerializer,
     ProjectInfoQuerySerializer,
@@ -47,10 +48,13 @@ from gcloud.core.apis.drf.serilaziers.task_template import (
     TemplateLabelQuerySerializer,
     TopCollectionTaskTemplateSerializer,
     WebhookConfigQuerySerializer,
+    resolve_template_create_project_id,
 )
 from gcloud.core.apis.drf.viewsets.base import GcloudCommonMixin, GcloudModelViewSet
+from gcloud.core.models import Project
 from gcloud.iam_auth import IAMMeta, get_iam_client, res_factory
 from gcloud.iam_auth.creator import local_creator_matches
+from gcloud.iam_auth.exceptions import IAMResourceNotFound
 from gcloud.label.models import Label, TemplateLabelRelation
 from gcloud.taskflow3.models import TaskConfig, TaskTemplate
 from gcloud.tasktmpl3.signals import post_template_save_commit
@@ -82,7 +86,6 @@ class TaskTemplatePermission(IamPermission):
         "partial_update": IamPermissionInfo(
             IAMMeta.FLOW_EDIT_ACTION, res_factory.resources_for_flow_obj, HAS_OBJECT_PERMISSION
         ),
-        "create": IamPermissionInfo(IAMMeta.FLOW_CREATE_ACTION, res_factory.resources_for_project, id_field="project"),
         "enable_independent_subprocess": IamPermissionInfo(
             IAMMeta.PROJECT_VIEW_ACTION, res_factory.resources_for_project, id_field="project_id"
         ),
@@ -99,6 +102,17 @@ class TaskTemplatePermission(IamPermission):
             IAMMeta.FLOW_CREATE_ACTION, res_factory.resources_for_project, id_field="project_id"
         ),
     }
+
+    def has_permission(self, request, view):
+        if view.action != "create":
+            return super().has_permission(request, view)
+
+        project = view.get_create_project(request)
+        self.iam_auth_check(
+            request, action=IAMMeta.FLOW_CREATE_ACTION, resources=res_factory.resources_for_project_obj(project)
+        )
+        view.authorized_project = project
+        return True
 
     def has_object_permission(self, request, view, obj):
         """Keep the V3 creator semantics without calling the removed V3 grant SDK."""
@@ -268,8 +282,32 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         )
         return Response(data)
 
+    @staticmethod
+    def create_project_not_found(project_id):
+        return IAMResourceNotFound(IAMMeta.PROJECT_RESOURCE, project_id)
+
+    @staticmethod
+    def available_create_projects(request):
+        tenant_id = getattr(request.user, "tenant_id", None)
+        if not tenant_id:
+            raise PermissionDenied
+        return Project.objects.filter(tenant_id=tenant_id, is_disable=False)
+
+    def get_create_project(self, request):
+        projects = self.available_create_projects(request)
+        project_id = resolve_template_create_project_id(request)
+        try:
+            return projects.get(pk=project_id)
+        except Project.DoesNotExist as exc:
+            raise self.create_project_not_found(project_id) from exc
+
     def create(self, request, *args, **kwargs):
-        serializer = CreateTaskTemplateSerializer(data=request.data, context={"request": request})
+        project = getattr(self, "authorized_project", None)
+        if project is None:
+            raise PermissionDenied
+        serializer = AuthorizedTaskTemplateCreateSerializer(
+            data=request.data, context={"request": request, "authorized_project": project}
+        )
         serializer.is_valid(raise_exception=True)
         name = serializer.validated_data.pop("name")
         creator = request.user.username
@@ -278,6 +316,9 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
         webhook_configs = serializer.validated_data.pop("webhook_configs", {})
         enable_webhook = serializer.validated_data.pop("enable_webhook", None)
         with transaction.atomic():
+            # 复查鉴权后的项目状态，避免同一项目下的创建请求争用排他锁。
+            if not self.available_create_projects(request).filter(pk=project.pk).exists():
+                raise self.create_project_not_found(project.pk)
             result = manager.create_pipeline(
                 name=name, creator=creator, pipeline_tree=pipeline_tree, description=description
             )
@@ -288,8 +329,10 @@ class TaskTemplateViewSet(GcloudModelViewSet, GcloudCommonMixin):
                 return Response({"detail": ErrorDetail(message, err_code.REQUEST_PARAM_INVALID.code)}, exception=True)
 
             serializer.validated_data["pipeline_template_id"] = result["data"].template_id
-            template_labels = serializer.validated_data.pop("template_labels")
+            template_labels = serializer.validated_data.pop("template_labels", [])
             self.perform_create(serializer)
+            if serializer.instance.project_id != project.pk:
+                raise PermissionDenied
             if enable_webhook is True and webhook_configs:
                 apply_result = apply_webhook_configs(webhook_configs, str(serializer.instance.id))
                 if not apply_result["result"]:

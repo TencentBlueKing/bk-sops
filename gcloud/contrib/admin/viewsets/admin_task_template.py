@@ -11,6 +11,9 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.utils.translation import gettext_lazy as _
+from rest_framework.exceptions import ValidationError
+
 from gcloud.contrib.admin.permission import IsAdminPermission
 from gcloud.contrib.admin.viewsets.mixins import TenantScopedAdminQuerysetMixin
 from gcloud.core.apis.drf.viewsets import TaskTemplateViewSet
@@ -21,3 +24,14 @@ class AdminTaskTemplateViewSet(TenantScopedAdminQuerysetMixin, TaskTemplateViewS
     queryset = TaskTemplate.objects.filter(pipeline_template__isnull=False)
     permission_classes = [IsAdminPermission]
     admin_tenant_lookup = "project__tenant_id"
+
+    @staticmethod
+    def create_project_not_found(project_id):
+        # 管理端原来由序列化器返回项目字段错误。
+        return ValidationError({"project": [_("project不存在")]})
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if self.action == "create":
+            # 管理端使用 ADMIN_EDIT_ACTION，复用普通创建的项目归属校验。
+            self.authorized_project = self.get_create_project(request)
