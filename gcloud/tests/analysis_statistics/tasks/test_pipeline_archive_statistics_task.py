@@ -31,7 +31,8 @@ taskflow = MockTaskFlowInstance(pipeline_instance=TEST_PIPELINE_INSTANCE, id=1)
 class TestPipelineArchiveStatisticsTask(TestCase):
     @mock.patch(TASKINSTANCE_GET, MagicMock(return_value=taskflow))
     @mock.patch(TASKFLOW_MODEL_TASK_COMMAND_DISPATCHER_GET_STATUS, MagicMock(return_value=TEST_STATUS_TREE))
-    @mock.patch(TASKFLOWEXECUTEDNODE_STATISTICS_FILTER, MagicMock(return_value=MockQuerySet()))
+    @mock.patch("gcloud.taskflow3.models.TaskFlowInstance.objects.select_for_update", MagicMock())
+    @mock.patch(TASKFLOWEXECUTEDNODE_STATISTICS_FILTER, MagicMock())
     @mock.patch(
         "gcloud.tasktmpl3.models.TaskTemplate.objects.filter",
         MagicMock(**{"return_value.first.return_value": MockTaskTemplate()}),

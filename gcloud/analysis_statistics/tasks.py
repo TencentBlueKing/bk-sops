@@ -13,6 +13,8 @@ specific language governing permissions and limitations under the License.
 
 
 import logging
+import random
+import time
 from copy import deepcopy
 from datetime import datetime
 from threading import BoundedSemaphore
@@ -24,7 +26,7 @@ from celery import current_app
 from celery.schedules import crontab
 from django.conf import settings
 from django.core.paginator import Paginator
-from django.db import transaction
+from django.db import OperationalError, transaction
 from pipeline.component_framework.constants import LEGACY_PLUGINS_VERSION
 from pipeline.contrib.statistics.utils import count_pipeline_tree_nodes
 from pipeline.core.constants import PE
@@ -354,6 +356,28 @@ def report_execution_trace(self, task_id):
         _trace_slots.release()
 
 
+def _replace_node_statistics(task, components):
+    delays = (1, 3, 10)
+    for attempt in range(len(delays) + 1):
+        try:
+            with transaction.atomic():
+                # 任务统计可能尚未创建，锁定已有的任务行，串行处理同一任务的重复归档。
+                TaskFlowInstance.objects.select_for_update().only("id").get(pk=task.id)
+                nodes = TaskflowExecutedNodeStatistics.objects.filter(instance_id=task.pipeline_instance.id)
+                # 首次归档不执行空 DELETE，避免并发插入时竞争同一索引间隙。
+                if nodes.exists():
+                    nodes.delete()
+                TaskflowExecutedNodeStatistics.objects.bulk_create(components)
+            return
+        except OperationalError as exc:
+            if not exc.args or exc.args[0] not in (1205, 1213) or attempt == len(delays):
+                raise
+            # 回滚后仅重试明细事务，不重复投递工时上报。
+            delay = delays[attempt] + random.uniform(0, 1)
+            logger.warning("Retrying node statistics task=%s errno=%s delay=%.2f", task.id, exc.args[0], delay)
+            time.sleep(delay)
+
+
 @current_app.task
 def pipeline_archive_statistics_task(instance_id):
     taskflow_instance = TaskFlowInstance.objects.get(pipeline_instance__instance_id=instance_id)
@@ -396,11 +420,7 @@ def pipeline_archive_statistics_task(instance_id):
             task_instance=taskflow_instance,
             engine_ver=engine_ver,
         )
-        # 同一实例的重复归档串行替换明细，构造或写入失败时保留上一份数据。
-        with transaction.atomic():
-            TaskflowStatistics.objects.select_for_update().filter(task_instance_id=taskflow_instance.id).first()
-            TaskflowExecutedNodeStatistics.objects.filter(instance_id=taskflow_instance.pipeline_instance.id).delete()
-            TaskflowExecutedNodeStatistics.objects.bulk_create(component_list)
+        _replace_node_statistics(taskflow_instance, component_list)
     except Exception:
         logger.exception(
             (
